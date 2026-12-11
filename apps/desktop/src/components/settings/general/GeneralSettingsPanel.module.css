@@ -1,0 +1,13 @@
+.segmented {
+  width: auto;
+  --ss-group-radius: 12px;
+  --ss-tab-radius: 8px;
+}
+.segmented button {
+  min-width: 54px;
+}
+.language {
+  width: 240px;
+  max-width: 100%;
+  border-radius: 12px;
+}

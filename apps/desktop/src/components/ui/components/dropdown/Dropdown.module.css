@@ -1,0 +1,179 @@
+.outline {
+  composes: outline from "../../styles/fields.module.css";
+}
+.ghost {
+  composes: ghost from "../../styles/fields.module.css";
+}
+.root {
+  position: relative;
+  min-width: 0;
+  font:
+    var(--ss-weight-regular) var(--ss-font-size-control) /
+    var(--ss-line-control) var(--ss-font);
+  color: var(--ss-text);
+}
+.trigger {
+  --dropdown-shadow: var(--ss-field-shadow);
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--ss-control-radius);
+  background: var(--ss-panel);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  box-shadow: var(--dropdown-shadow);
+  transition:
+    background-color var(--ss-motion),
+    box-shadow var(--ss-motion);
+}
+.trigger:hover:not(:disabled),
+.trigger[aria-expanded="true"] {
+  background: var(--ss-hover);
+  --dropdown-shadow: var(--ss-hover-shadow);
+}
+.trigger:focus-visible:where(:not([data-ss-input="pointer"] *)) {
+  background: var(--ss-focus-surface);
+}
+.trigger[aria-invalid="true"] {
+  border-color: var(--ss-red);
+}
+.trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.menu {
+  composes: layer from "../../styles/floating.module.css";
+  --ss-floating-limit: 220px;
+  animation: surface-in var(--ss-motion) ease both;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: var(--ss-z-floating);
+  max-height: 220px;
+  overflow: hidden;
+  border-radius: var(--ss-menu-radius, 12px);
+  padding: 0;
+  background: var(--ss-panel);
+  box-shadow: var(--ss-floating-shadow);
+  outline: none;
+}
+.scroll {
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overflow-x: hidden;
+}
+.option {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px;
+  border-radius: var(--ss-small-radius, 6px);
+  cursor: pointer;
+  transition: background-color var(--ss-motion);
+}
+.option[data-active="true"]:not([aria-disabled="true"]),
+.option:hover:not([aria-disabled="true"]) {
+  background: var(--ss-hover);
+}
+.option[aria-selected="true"] {
+  background: var(--ss-selected);
+  font-weight: 600;
+}
+.option[aria-selected="true"]:hover:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--ss-selected), var(--ss-text) 8%);
+}
+.option[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.root,
+.trigger {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.trigger {
+  text-align: start;
+}
+.option {
+  align-items: center;
+  min-width: 0;
+}
+.label {
+  composes: compact from "../../styles/typography.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chevron,
+.mark {
+  flex: none;
+  display: block;
+}
+.chevron {
+  width: 16px;
+  height: 16px;
+  transition: transform var(--ss-motion);
+}
+.trigger[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+.menu {
+  overflow-x: hidden;
+}
+.menu[data-ss-floating] {
+  width: var(--ss-floating-anchor-width);
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+.icon > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.trigger.sm {
+  min-height: 30px;
+  padding-block: 6px;
+}
+.trigger.lg {
+  min-height: 44px;
+  padding-block: 13px;
+}

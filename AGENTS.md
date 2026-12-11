@@ -87,6 +87,8 @@ Either way, the target is the same: each file and each function should be easy t
 
 ## Frameworks and Libraries
 
+- Use SoftSurfaceUI as the default UI component system in TideCode V2. Check `docs/softsurface/llms-quickstart.txt` and the installed component source before introducing a UI primitive. Install missing components through its CLI, then compose or customize the source-owned components and shared tokens when possible. Create project-specific components for real product-specific responsibilities, not duplicate UI primitives.
+
 Use the right tool for the problem.
 
 - Use the project's existing framework and architecture when they fit the task.

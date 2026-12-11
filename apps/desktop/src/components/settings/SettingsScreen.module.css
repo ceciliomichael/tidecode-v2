@@ -1,0 +1,16 @@
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 32px 24px 48px;
+}
+.navigationTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  font-weight: var(--ss-weight-strong);
+}
+@media (max-width: 600px) {
+  .content { padding: 20px 16px 32px; }
+}

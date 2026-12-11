@@ -1,0 +1,26 @@
+.layer[data-ss-floating][popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+  max-width: var(--ss-floating-width, calc(100vw - 16px));
+  max-height: min(
+    var(--ss-floating-limit, 400px),
+    var(--ss-floating-height, calc(100dvh - 16px))
+  );
+  color: var(--ss-text);
+  transform: none;
+  animation: appear var(--ss-motion) ease both;
+}
+.layer[data-ss-floating][popover]:not(:popover-open) {
+  display: none;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

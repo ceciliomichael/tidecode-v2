@@ -15,4 +15,24 @@ module.exports = {
       { allowConstantExport: true },
     ],
   },
+  overrides: [
+    {
+      files: ['src/components/ui/**/*.ts', 'src/components/ui/**/*.tsx'],
+      rules: {
+        '@typescript-eslint/no-unused-vars': [
+          'error',
+          { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+        ],
+      },
+    },
+    {
+      files: ['src/components/ui/components/sidebar/Sidebar.tsx'],
+      rules: {
+        'react-refresh/only-export-components': [
+          'warn',
+          { allowConstantExport: true, allowExportNames: ['useSidebar'] },
+        ],
+      },
+    },
+  ],
 }

@@ -1,0 +1,77 @@
+.header {
+  padding-bottom: 4px;
+}
+
+.header .search {
+  --ss-hover: var(--workspace-sidebar-raised);
+  --ss-field-focus: var(--workspace-sidebar-raised);
+  --ss-field-hover-shadow: none;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--workspace-sidebar-raised);
+  box-shadow: none;
+}
+
+.header .search.search.search {
+  background: var(--workspace-sidebar-raised);
+}
+
+.header .search::placeholder {
+  color: var(--workspace-subtle);
+}
+
+.projectRow {
+  --ss-control-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.projectSelector {
+  flex: 1;
+  min-width: 0;
+  --ss-field-focus: transparent;
+  --ss-field-hover-shadow: none;
+}
+
+.projectSelector button {
+  min-height: 40px;
+  border-radius: 12px;
+  font-weight: var(--ss-weight-strong);
+  color: var(--ss-text);
+}
+
+.projectSelector button[aria-expanded="true"]:hover:not(:disabled) {
+  --ss-field-focus: var(--ss-hover);
+}
+
+.history {
+  padding-top: 4px;
+}
+
+.empty {
+  margin: 10px 8px;
+  color: var(--workspace-subtle);
+  font-size: 12px;
+}
+
+.footer {
+  padding-bottom: 20px;
+}
+
+.footer [data-sidebar-item] {
+  color: var(--ss-text);
+}
+
+.projectForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

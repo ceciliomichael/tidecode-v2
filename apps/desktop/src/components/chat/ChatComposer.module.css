@@ -1,0 +1,57 @@
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--ss-panel);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-card-radius);
+  box-shadow: var(--chat-floating-shadow);
+}
+
+.composer .prompt {
+  --ss-hover: transparent;
+  --ss-field-focus: transparent;
+  --ss-focus-surface: transparent;
+  display: block;
+  min-height: 30px;
+  max-height: min(200px, 30vh);
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  resize: none;
+  font-size: var(--ss-font-size-body);
+  line-height: 22px;
+}
+
+.composer .prompt::placeholder {
+  color: var(--workspace-subtle);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.toolbar button:disabled {
+  --button-background: var(--ss-primary-disabled);
+  --button-shadow: none;
+  color: var(--ss-primary-disabled-text);
+  opacity: 1;
+}
+
+.toolbar button svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 400px) {
+  .composer {
+    padding: 8px;
+  }
+}

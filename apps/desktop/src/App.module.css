@@ -1,0 +1,44 @@
+.chatScreen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.chatScreen[hidden] {
+  display: none;
+}
+
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: min(var(--chat-width), calc(100% - 32px));
+  margin-inline: auto;
+}
+
+.footer {
+  width: 100%;
+  padding-bottom: 16px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.hint {
+  margin: 8px 0 0;
+  color: var(--workspace-subtle);
+  text-align: center;
+  font-size: 11px;
+}
+
+.archived {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-card-radius);
+  color: var(--ss-muted);
+}

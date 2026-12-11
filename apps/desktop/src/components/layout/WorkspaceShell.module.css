@@ -1,0 +1,138 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--workspace-shell);
+  color: var(--ss-text);
+}
+
+.titlebar {
+  display: flex;
+  align-items: center;
+  height: env(titlebar-area-height, 36px);
+  min-height: 30px;
+  flex-shrink: 0;
+  padding-inline: 16px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.wordmark {
+  width: 94px;
+  height: 25px;
+  background: var(--ss-accent);
+  mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  --ss-resizebar-size: 0px;
+}
+
+.body[data-sidebar-open="true"] {
+  --ss-resizebar-size: 6px;
+}
+
+.split {
+  width: 100%;
+  height: 100%;
+  transition: grid-template-columns var(--workspace-motion);
+}
+
+.split:has([data-dragging="true"]) {
+  transition: none;
+}
+
+.sidebarPanel {
+  opacity: 0;
+  transition: opacity var(--workspace-motion);
+}
+
+.body[data-sidebar-open="true"] .sidebarPanel {
+  opacity: 1;
+}
+
+.sidebar.sidebar {
+  height: 100%;
+  max-width: none;
+  --sidebar-animation: var(--workspace-motion);
+  --ss-hover: var(--workspace-hover);
+}
+
+.sidebarPanel .sidebar {
+  padding-top: 54px;
+}
+
+.resizeHandle.resizeHandle {
+  background: transparent;
+  border: 0;
+}
+
+.resizeHandle.resizeHandle:hover:not([aria-disabled="true"]),
+.resizeHandle.resizeHandle[data-dragging="true"] {
+  background: var(--ss-line);
+}
+
+.workspace.workspace {
+  display: flex;
+  flex-direction: column;
+  background: var(--ss-panel);
+  border: 1px solid var(--ss-line);
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  overflow: hidden;
+  transition: border-radius var(--workspace-motion), box-shadow var(--workspace-motion);
+}
+
+.body[data-sidebar-open="true"] .workspace {
+  border-radius: 28px 0 0 28px;
+  box-shadow: -1px 1px 4px #0000000a;
+}
+
+.controls {
+  --ss-hover: var(--workspace-hover);
+  --ss-control-radius: 12px;
+  position: absolute;
+  z-index: var(--ss-z-sticky);
+  top: 8px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+}
+
+.controls button {
+  transition: background var(--ss-motion), color var(--ss-motion), transform var(--ss-motion);
+}
+
+.controls button:hover {
+  transform: scale(1.06);
+}
+
+.newChat {
+  position: absolute;
+  left: var(--new-chat-left);
+  transition: left var(--workspace-motion);
+}
+
+.body:has([data-dragging="true"]) .newChat {
+  transition: none;
+}
+
+.body[data-sidebar-open="false"] .controls button {
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell,
+  .shell * {
+    transition-duration: 0s !important;
+  }
+}

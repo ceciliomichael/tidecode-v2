@@ -1,0 +1,87 @@
+.scrollArea {
+  flex: 1;
+  min-height: 0;
+  width: 98%;
+  margin-inline: auto;
+  overflow-y: auto;
+}
+
+.empty {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 18px;
+  background: var(--ss-panel-2);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-card-radius);
+}
+
+.mark svg {
+  width: 23px;
+  height: 23px;
+  stroke: var(--ss-text);
+  stroke-width: 1.5;
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.empty h1 {
+  margin: 0;
+  font-size: clamp(22px, 4vw, 28px);
+  font-weight: var(--ss-weight-strong);
+  letter-spacing: -0.04em;
+}
+
+.empty p {
+  margin: 6px 0 0;
+  color: var(--ss-muted);
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 24px 4px;
+}
+
+.userMessage {
+  align-self: flex-start;
+  max-width: 85%;
+  min-width: 0;
+  padding: 12px 16px;
+  background: var(--ss-panel);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-card-radius);
+  box-shadow: var(--chat-floating-shadow);
+  overflow-wrap: anywhere;
+}
+
+.assistantMessage + .userMessage {
+  margin-top: 22px;
+}
+
+.assistantMessage {
+  align-self: stretch;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-inline: 8px;
+}
+
+.userMessage p,
+.assistantMessage p {
+  margin: 0;
+  white-space: pre-wrap;
+}

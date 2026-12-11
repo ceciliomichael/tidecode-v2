@@ -1,0 +1,27 @@
+.header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 48px;
+  padding-inline: 20px;
+  border-bottom: 1px solid var(--ss-line);
+  transition: padding var(--workspace-motion);
+}
+
+.header h1 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--ss-font-size-body);
+  font-weight: var(--ss-weight-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-sidebar-open="false"] .header {
+  padding-inline-start: 104px;
+}
+
+[data-sidebar-open="false"][data-new-chat="false"] .header {
+  padding-inline-start: 64px;
+}
