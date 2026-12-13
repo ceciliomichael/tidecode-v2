@@ -1,9 +1,10 @@
 .row {
+  --sidebar-tile: 42px;
   display: flex;
   align-items: center;
   position: relative;
   min-width: 0;
-  min-height: 38px;
+  min-height: 44px;
   border: 1px solid transparent;
   border-radius: 12px;
   transition: background var(--ss-motion), border-color var(--ss-motion), box-shadow var(--ss-motion);
@@ -16,11 +17,22 @@
   border-color: var(--workspace-active-border);
   box-shadow: var(--chat-floating-shadow);
 }
+.threadTooltip {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+}
+
+.threadTooltip > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .row .thread[data-sidebar-item] {
   flex: 1;
   min-width: 0;
   width: auto;
-  min-height: 36px;
+  min-height: 42px;
   align-self: stretch;
   background: transparent;
   box-shadow: none;
@@ -32,7 +44,7 @@
   flex: none;
   padding-inline: 4px 8px;
   color: var(--workspace-subtle);
-  font-size: 11px;
+  font-size: var(--ss-font-size-small);
   white-space: nowrap;
   text-transform: capitalize;
 }

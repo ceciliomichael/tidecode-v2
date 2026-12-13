@@ -29,21 +29,33 @@
 }
 input.field {
   display: block;
-  min-height: 36px;
-  --ss-native-block-padding: 9px;
+  min-height: var(--ss-control-height-md);
+  --ss-native-block-padding: max(
+    0px,
+    calc((var(--ss-control-height-md) - var(--ss-line-control) - 2px) / 2)
+  );
   padding-block: calc(
       var(--ss-native-block-padding) -
-      var(--ss-native-text-shift)
+      var(--ss-native-text-shift, var(--ss-native-text-shift-auto))
     )
-    calc(var(--ss-native-block-padding) + var(--ss-native-text-shift));
+    calc(
+      var(--ss-native-block-padding) +
+      var(--ss-native-text-shift, var(--ss-native-text-shift-auto))
+    );
 }
 input.field.sm {
-  min-height: 30px;
-  --ss-native-block-padding: 6px;
+  min-height: var(--ss-control-height-sm);
+  --ss-native-block-padding: max(
+    0px,
+    calc((var(--ss-control-height-sm) - var(--ss-line-control) - 2px) / 2)
+  );
 }
 input.field.lg {
-  min-height: 44px;
-  --ss-native-block-padding: 13px;
+  min-height: var(--ss-control-height-lg);
+  --ss-native-block-padding: max(
+    0px,
+    calc((var(--ss-control-height-lg) - var(--ss-line-control) - 2px) / 2)
+  );
 }
 .field:hover:not(:disabled) {
   box-shadow: var(--ss-field-hover-shadow);

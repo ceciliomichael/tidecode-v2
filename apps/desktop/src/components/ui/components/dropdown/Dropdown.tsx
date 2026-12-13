@@ -21,6 +21,7 @@ import { useFormReset } from "../../utilities/useFormReset";
 import { useMergedRef } from "../../utilities/useMergedRef";
 import { Chevron } from "../../utilities/Chevron";
 import { useFloatingLayer } from "../../utilities/useFloatingLayer";
+import { TooltipLabel } from "../tooltip/internal/TooltipLabel";
 import s from "./Dropdown.module.css";
 export interface DropdownOption {
   value: string;
@@ -193,9 +194,9 @@ export function Dropdown({
             {leadingIcon}
           </span>
         )}
-        <span className={s.label} title={selectedLabel}>
+        <TooltipLabel className={s.label} hint={selectedLabel}>
           {selectedLabel}
-        </span>
+        </TooltipLabel>
         <Chevron className={s.chevron} />
       </button>
       {name && (
@@ -242,9 +243,9 @@ export function Dropdown({
                     {o.icon}
                   </span>
                 )}
-                <span className={s.label} title={o.label}>
+                <TooltipLabel className={s.label} hint={o.label}>
                   {o.label}
-                </span>
+                </TooltipLabel>
                 {o.value === value && (
                   <span className={s.mark} aria-hidden="true">
                     ✓

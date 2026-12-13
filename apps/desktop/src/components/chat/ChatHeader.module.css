@@ -2,10 +2,10 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  height: 48px;
+  height: 54px;
   padding-inline: 20px;
   border-bottom: 1px solid var(--ss-line);
-  transition: padding var(--workspace-motion);
+  transition: var(--workspace-header-transition, padding var(--workspace-motion));
 }
 
 .header h1 {
@@ -18,10 +18,57 @@
   white-space: nowrap;
 }
 
+.header .titleButton,
+.header input.titleInput {
+  min-width: 0;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  font-size: var(--ss-font-size-body);
+  font-weight: var(--ss-weight-strong);
+  color: var(--ss-text);
+}
+
+.header .titleButton {
+  max-width: 100%;
+  justify-content: flex-start;
+  cursor: pointer;
+}
+
+.titleLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header .titleButton:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ss-muted);
+}
+
+.header input.titleInput {
+  --ss-hover: transparent;
+  --ss-field-focus: transparent;
+  --ss-focus-surface: transparent;
+  flex: 1;
+  height: 40px;
+  user-select: text;
+}
+
+.header input.titleInput:focus {
+  background: transparent;
+  box-shadow: none;
+}
+
 [data-sidebar-open="false"] .header {
-  padding-inline-start: 104px;
+  padding-inline-start: 112px;
 }
 
 [data-sidebar-open="false"][data-new-chat="false"] .header {
-  padding-inline-start: 64px;
+  padding-inline-start: 68px;
 }

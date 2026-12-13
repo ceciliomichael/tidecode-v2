@@ -1,0 +1,313 @@
+import { getScrollAdapter, type ScrollAxis } from "./scrollAdapter";
+export type { ScrollAxis } from "./scrollAdapter";
+export type ScrollTargets = Record<ScrollAxis, HTMLElement | null>;
+
+interface ClipBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  radii: [number, number, number, number];
+}
+
+export interface ScrollThumb {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  range: number;
+  travel: number;
+  position: number;
+  scale: number;
+  rtl: boolean;
+  clip: ClipBox;
+}
+
+export const axes = ["vertical", "horizontal"] as const;
+const scrollOverflow = /^(auto|scroll|overlay)$/;
+const clipOverflow = /^(auto|scroll|overlay|hidden|clip)$/;
+
+export function isPage(target: HTMLElement) {
+  return target === document.scrollingElement;
+}
+
+export function getLayerHost(target: HTMLElement): HTMLElement {
+  for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+    if (node.matches("dialog[open]")) return node;
+    if (
+      CSS.supports("selector(:popover-open)") &&
+      node.matches(":popover-open")
+    )
+      return node;
+  }
+  return document.body;
+}
+
+function scrollable(target: HTMLElement, axis: ScrollAxis) {
+  const adapter = getScrollAdapter(target);
+  if (adapter) {
+    const { viewport, content } = adapter.read(axis);
+    return viewport > 0 && content > viewport + 1;
+  }
+  if (target instanceof HTMLSelectElement) return false;
+  const style = getComputedStyle(target);
+  const vertical = axis === "vertical";
+  const overflow = vertical ? style.overflowY : style.overflowX;
+  if (isPage(target)) {
+    const bodyStyle = getComputedStyle(document.body);
+    const bodyOverflow = vertical ? bodyStyle.overflowY : bodyStyle.overflowX;
+    if (
+      /^(hidden|clip)$/.test(overflow) ||
+      /^(hidden|clip)$/.test(bodyOverflow)
+    )
+      return false;
+  } else if (!scrollOverflow.test(overflow)) return false;
+  return vertical
+    ? target.scrollHeight > target.clientHeight + 1
+    : target.scrollWidth > target.clientWidth + 1;
+}
+
+export function findScrollTargets(hit: Element | null): ScrollTargets {
+  const result: ScrollTargets = { horizontal: null, vertical: null };
+  const page = document.scrollingElement;
+  // A virtual editor's internal DOM is not its scroll source of truth.
+  let start = hit;
+  for (let node = hit; node; node = node.parentElement) {
+    if (node instanceof HTMLElement && getScrollAdapter(node)) {
+      start = node;
+      break;
+    }
+    if (node instanceof HTMLElement && getLayerHost(node) === node) break;
+  }
+  for (let node = start; node; node = node.parentElement) {
+    if (!(node instanceof HTMLElement)) continue;
+    for (const axis of axes) {
+      if (!result[axis] && scrollable(node, axis)) result[axis] = node;
+    }
+    if (getLayerHost(node) === node && node !== document.body) return result;
+    if (result.vertical && result.horizontal) return result;
+  }
+  if (page instanceof HTMLElement && hit) {
+    for (const axis of axes) {
+      if (!result[axis] && scrollable(page, axis)) result[axis] = page;
+    }
+  }
+  return result;
+}
+
+function px(value: string) {
+  return Math.max(0, parseFloat(value) || 0);
+}
+
+function clientBox(target: HTMLElement) {
+  if (isPage(target)) {
+    return {
+      left: 0,
+      top: 0,
+      right: target.clientWidth,
+      bottom: target.clientHeight,
+      scaleX: 1,
+      scaleY: 1,
+    };
+  }
+  const rect = target.getBoundingClientRect();
+  const scaleX = target.offsetWidth ? rect.width / target.offsetWidth : 1;
+  const scaleY = target.offsetHeight ? rect.height / target.offsetHeight : 1;
+  const left = rect.left + target.clientLeft * scaleX;
+  const top = rect.top + target.clientTop * scaleY;
+  return {
+    left,
+    top,
+    right: left + target.clientWidth * scaleX,
+    bottom: top + target.clientHeight * scaleY,
+    scaleX,
+    scaleY,
+  };
+}
+
+// A scrollbar uses the full track. Only its paint is clipped by rounded
+// surfaces; using the radius as track padding leaves a gap at each end.
+function cornerRadii(element: HTMLElement, box: ReturnType<typeof clientBox>) {
+  const style = getComputedStyle(element);
+  const corners = [
+    style.borderTopLeftRadius,
+    style.borderTopRightRadius,
+    style.borderBottomRightRadius,
+    style.borderBottomLeftRadius,
+  ];
+  return corners.map((radius) => px(radius) * Math.min(box.scaleX, box.scaleY));
+}
+
+function roundedClip(
+  visible: Omit<ClipBox, "radii">,
+  surfaces: { box: ReturnType<typeof clientBox>; radii: number[] }[],
+): ClipBox {
+  const radii: ClipBox["radii"] = [0, 0, 0, 0];
+  for (const { box, radii: corners } of surfaces) {
+    const insets = [
+      Math.max(visible.left - box.left, visible.top - box.top),
+      Math.max(box.right - visible.right, visible.top - box.top),
+      Math.max(box.right - visible.right, box.bottom - visible.bottom),
+      Math.max(visible.left - box.left, box.bottom - visible.bottom),
+    ];
+    for (let i = 0; i < radii.length; i++) {
+      radii[i] = Math.max(radii[i], corners[i] - insets[i]);
+    }
+  }
+  return { ...visible, radii };
+}
+
+export function readThumb(
+  target: HTMLElement,
+  axis: ScrollAxis,
+): ScrollThumb | null {
+  if (!target.isConnected || !scrollable(target, axis)) return null;
+  const vertical = axis === "vertical";
+  const adapter = getScrollAdapter(target);
+  const metrics = adapter?.read(axis);
+  const box = clientBox(target);
+  const style = getComputedStyle(target);
+  const thickness = px(style.getPropertyValue("--ss-scrollbar-size")) || 4;
+  const { scaleX, scaleY } = box;
+  if (!scaleX || !scaleY) return null;
+  // Intersect the target's client box with the viewport and clipping ancestors.
+  // Top-layer surfaces escape their ordinary DOM ancestors.
+  const visible = {
+    left: Math.max(0, box.left),
+    top: Math.max(0, box.top),
+    right: Math.min(document.documentElement.clientWidth, box.right),
+    bottom: Math.min(document.documentElement.clientHeight, box.bottom),
+  };
+  const surfaces = isPage(target)
+    ? []
+    : [{ box, radii: cornerRadii(target, box) }];
+  const host = getLayerHost(target);
+  for (
+    let parent = target.parentElement;
+    parent && target !== host && !isPage(target);
+    parent = parent.parentElement
+  ) {
+    if (parent === document.body || parent === document.documentElement) break;
+    const parentStyle = getComputedStyle(parent);
+    const clip = clientBox(parent);
+    const clipsX = clipOverflow.test(parentStyle.overflowX);
+    const clipsY = clipOverflow.test(parentStyle.overflowY);
+    if (clipsX) {
+      visible.left = Math.max(visible.left, clip.left);
+      visible.right = Math.min(visible.right, clip.right);
+    }
+    if (clipsY) {
+      visible.top = Math.max(visible.top, clip.top);
+      visible.bottom = Math.min(visible.bottom, clip.bottom);
+    }
+    if (clipsX && clipsY)
+      surfaces.push({ box: clip, radii: cornerRadii(parent, clip) });
+    if (parent === host) break;
+  }
+  if (visible.right <= visible.left || visible.bottom <= visible.top)
+    return null;
+  const viewport =
+    metrics?.viewport ?? (vertical ? target.clientHeight : target.clientWidth);
+  const content =
+    metrics?.content ?? (vertical ? target.scrollHeight : target.scrollWidth);
+  const range = content - viewport;
+  const rtl = !adapter && !vertical && style.direction === "rtl";
+  const position =
+    metrics?.position ??
+    (vertical ? target.scrollTop : target.scrollLeft + (rtl ? range : 0));
+  const scale = vertical ? scaleY : scaleX;
+  const crossSize = thickness * (vertical ? scaleX : scaleY);
+  // Only real occupied space (resize handle or the other thumb)
+  // shortens a track. Rounded corners clip the paint rather than its travel.
+  const reserveCorner =
+    !vertical && scrollable(target, "vertical") ? thickness : 0;
+  const resizeInset =
+    target instanceof HTMLTextAreaElement && style.resize !== "none" ? 14 : 0;
+  const start = Math.max(
+    vertical ? visible.top : visible.left,
+    (vertical ? box.top : box.left) + (metrics?.insetStart ?? 0) * scale,
+  );
+  const end = Math.min(
+    vertical ? visible.bottom : visible.right,
+    (vertical ? box.bottom : box.right) -
+      Math.max(reserveCorner, resizeInset) * scale,
+  );
+  const cross = vertical ? box.right - crossSize : box.bottom - crossSize;
+  // Do not relocate a bar to an unrelated interior edge of a clipped scroller.
+  if (
+    vertical
+      ? cross < visible.left || box.right > visible.right + 0.5
+      : cross < visible.top || box.bottom > visible.bottom + 0.5
+  )
+    return null;
+  const length = end - start;
+  if (length <= 0 || range <= 0) return null;
+  const size = Math.min(
+    length,
+    Math.max(24 * scale, (viewport / content) * length),
+  );
+  const travel = length - size;
+  const offset = Math.min(1, Math.max(0, position / range)) * travel;
+  return {
+    left: vertical ? cross : start + offset,
+    top: vertical ? start + offset : cross,
+    width: vertical ? crossSize : size,
+    height: vertical ? size : crossSize,
+    range,
+    travel,
+    position,
+    scale,
+    rtl,
+    clip: roundedClip(visible, surfaces),
+  };
+}
+
+export function setScrollPosition(
+  target: HTMLElement,
+  axis: ScrollAxis,
+  position: number,
+  thumb: ScrollThumb,
+) {
+  const next = Math.min(thumb.range, Math.max(0, position));
+  const adapter = getScrollAdapter(target);
+  if (adapter) {
+    adapter.write(axis, next);
+    return;
+  }
+  if (axis === "vertical") target.scrollTop = next;
+  else target.scrollLeft = next - (thumb.rtl ? thumb.range : 0);
+}
+
+export function scrollTargetBy(target: HTMLElement, event: WheelEvent) {
+  const adapter = getScrollAdapter(target);
+  const unit =
+    event.deltaMode === 1
+      ? 16
+      : event.deltaMode === 2
+        ? (adapter?.read("vertical").viewport ?? target.clientHeight)
+        : 1;
+  if (!adapter) {
+    target.scrollBy({
+      top: event.deltaY * unit,
+      left: event.deltaX * unit,
+      behavior: "instant",
+    });
+    return;
+  }
+  const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+  const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
+  for (const [axis, delta] of [
+    ["horizontal", dx],
+    ["vertical", dy],
+  ] as const) {
+    if (!delta) continue;
+    const { viewport, content, position } = adapter.read(axis);
+    adapter.write(
+      axis,
+      Math.min(
+        Math.max(0, content - viewport),
+        Math.max(0, position + delta * unit),
+      ),
+    );
+  }
+}

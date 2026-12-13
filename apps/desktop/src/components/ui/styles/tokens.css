@@ -10,8 +10,7 @@
   --ss-switch-on-thumb: var(--ss-bg);
   --ss-switch-on-hover: var(--ss-muted);
   --ss-field-focus: #fff;
-  --ss-field-hover-shadow:
-    0 0 0 1px #00000029, inset 0 1px 2px #00000008, 0 2px 4px #0000000a;
+  --ss-field-hover-shadow: var(--ss-field-shadow);
   --ss-text: #171717;
   --ss-muted: #525252;
   --ss-line: #dedede;
@@ -46,7 +45,6 @@
   --ss-detail-radius: 4px;
   --ss-inline-radius: 3px;
   --ss-checkbox-radius: 5px;
-  --ss-tab-radius: 7px;
   --ss-drawer-radius: 0px;
   --ss-progress-radius: 99px;
   --ss-segment-radius: 2px;
@@ -59,6 +57,12 @@
   --ss-scrollbar-size: 4px;
   --ss-scrollbar-thumb: #888;
   --ss-scrollbar-thumb-hover: #666;
+  --ss-control-height-sm: 30px;
+  --ss-control-height-md: 36px;
+  --ss-control-height-lg: 44px;
+  --ss-icon-size-sm: 18px;
+  --ss-icon-size-md: 18px;
+  --ss-icon-size-lg: 22px;
   --ss-font-size-control: 13px;
   --ss-line-control: 16px;
   --ss-font-size-small: 11px;
@@ -76,7 +80,8 @@
     0 0 0 1px #00000014, 0 1px 3px #00000012, 0 4px 8px #00000006;
   --ss-field-shadow:
     0 0 0 1px #00000018, inset 0 1px 2px #00000008, 0 1px 2px #00000006;
-  --ss-hover-shadow: 0 0 0 1px #00000029, 0 3px 8px #00000014;
+  --ss-hover-shadow: var(--ss-field-shadow);
+  --ss-anchored-shadow-color: rgb(0 0 0 / 0.2);
   --ss-floating-shadow:
     0 0 0 1px #00000015, 0 8px 24px #00000018, 0 20px 48px #0000000d;
   --ss-font:
@@ -105,8 +110,7 @@
   --ss-switch-on-thumb: var(--ss-bg);
   --ss-switch-on-hover: var(--ss-muted);
   --ss-field-focus: #191919;
-  --ss-field-hover-shadow:
-    0 0 0 1px #ffffff24, inset 0 1px 3px #0004, 0 2px 5px #0005;
+  --ss-field-hover-shadow: var(--ss-field-shadow);
   --ss-text: #ededed;
   --ss-muted: #a3a3a3;
   --ss-line: #292929;
@@ -125,7 +129,8 @@
   --ss-panel-shadow: 0 0 0 1px #ffffff0e, 0 2px 4px #0006, 0 8px 20px #0003;
   --ss-field-shadow:
     0 0 0 1px #ffffff16, inset 0 1px 3px #0005, 0 1px 2px #0004;
-  --ss-hover-shadow: 0 0 0 1px #ffffff24, 0 3px 8px #0006;
+  --ss-hover-shadow: var(--ss-field-shadow);
+  --ss-anchored-shadow-color: rgb(0 0 0 / 0.48);
   --ss-floating-shadow:
     0 0 0 1px #ffffff15, 0 8px 24px #0009, 0 20px 48px #0006;
 }

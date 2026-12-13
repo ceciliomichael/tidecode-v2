@@ -17,7 +17,7 @@
 .outline.outline.outline[aria-expanded="true"],
 .ghost.ghost.ghost[aria-expanded="true"] {
   background: var(--ss-field-focus);
-  box-shadow: var(--ss-field-hover-shadow);
+  box-shadow: none;
   outline: none;
 }
 .outline.outline.outline:focus-visible:where(:not([data-ss-input="pointer"] *)),

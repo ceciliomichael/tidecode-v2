@@ -8,8 +8,8 @@
 .list {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
+  gap: var(--ss-tab-group-gap, 4px);
+  padding: var(--ss-tab-group-padding, 4px);
   border-radius: var(--ss-group-radius, 10px);
   background: var(--ss-panel-2);
   box-shadow: var(--ss-field-shadow);
@@ -20,13 +20,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 30px;
+  min-height: var(--ss-control-height-sm);
   border: 0;
-  border-radius: var(--ss-tab-radius, 7px);
+  border-radius: var(
+    --ss-tab-radius,
+    max(
+      0px,
+      calc(var(--ss-group-radius, 10px) - var(--ss-tab-group-padding, 4px))
+    )
+  );
   background: transparent;
-  padding: 7px 12px;
+  padding: var(--ss-tab-padding-block, 7px) 12px;
   font: inherit;
-  font-weight: 550;
+  font-weight: var(--ss-tab-weight, var(--ss-weight-medium));
   color: var(--ss-muted);
   cursor: pointer;
   box-shadow: var(--tab-shadow);
@@ -107,6 +113,9 @@
   box-shadow: none;
   padding: 0;
 }
+.list:is([data-variant="line"], [data-variant="ghost"]) button {
+  border-radius: var(--ss-tab-radius, var(--ss-control-radius));
+}
 .list button {
   position: relative;
   gap: 6px;
@@ -132,10 +141,10 @@
   --tab-shadow: 0 0 0 0 transparent;
 }
 .list[data-size="md"] button {
-  min-height: 36px;
+  min-height: var(--ss-control-height-md);
 }
 .list[data-size="lg"] button {
-  min-height: 44px;
+  min-height: var(--ss-control-height-lg);
 }
 .list[data-full-width="true"] {
   display: flex;

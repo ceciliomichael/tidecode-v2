@@ -20,9 +20,146 @@ export const ALL_PROJECTS = 'all'
 export const CHATS_PROJECT = 'chats'
 export const ARCHIVED_PROJECT = 'archived'
 
+const exampleBefore = [
+  ...Array.from({ length: 10 }, (_, i) => 'const initial' + (i + 1) + ' = ' + (i + 1)),
+  'const [fullWidth, setFullWidth] = useState(true)',
+  ...Array.from({ length: 85 }, (_, i) => 'const value' + (i + 1) + ' = ' + (i + 1)),
+  'const props = {',
+  '  fullWidth,',
+  '}',
+  ...Array.from({ length: 10 }, (_, i) => 'const final' + (i + 1) + ' = ' + (i + 1)),
+].join('\n')
+const exampleAfter = exampleBefore
+  .replace('useState(true)', 'useState(true)\nconst [selectionOnly, setSelectionOnly] = useState(false)')
+  .replace('  fullWidth,', '  fullWidth,\n  selectionOnly,')
+
 const mockResponse: ChatMessage = {
   role: 'assistant',
-  text: 'This is a mock response. Once the coding agent is connected, I can inspect your project, explain the approach, and help implement your request.',
+  fileDiffs: [
+    {
+      filename: 'actionCustomizations.tsx',
+      status: 'modified',
+      startLineNumber: 71,
+      oldContent: exampleBefore,
+      newContent: exampleAfter,
+    },
+    {
+      filename: 'example.ts',
+      status: 'modified',
+      startLineNumber: 5,
+      oldContent: "function update() {\n  const status = 'pending'\n  return status\n}",
+      newContent: "function update() {\n  const status = 'ready'\n  return status\n}",
+    },
+  ],
+  text: [
+    "## Markdown rendering preview",
+    "",
+    "This is a **mock assistant response**, not a real agent result. It demonstrates *formatted text*, ***combined emphasis***, ~~removed text~~, and `inline code`.",
+    "",
+    "# Heading 1",
+    "## Heading 2",
+    "### Heading 3",
+    "#### Heading 4",
+    "##### Heading 5",
+    "###### Heading 6",
+    "",
+    "## Implementation checklist",
+    "",
+    "1. Inspect the existing project.",
+    "2. Review the implementation.",
+    "   - Read relevant source files.",
+    "   - Identify dependencies.",
+    "     - Keep changes focused.",
+    "3. Verify the result.",
+    "",
+    "- [x] Markdown rendering sample",
+    "- [ ] Connect the coding agent",
+    "",
+    "> A useful change should be easy to understand and verify.",
+    ">",
+    "> > Nested quotations are supported too.",
+    "",
+    "> [!NOTE]",
+    "> This is a demonstration using SoftSurfaceUI.",
+    "",
+    "> [!WARNING]",
+    "> No actual project files were analyzed by this mock response.",
+    "",
+    "---",
+    "",
+    "## Summary table",
+    "",
+    "| Feature | Status | Count |",
+    "| :--- | :---: | ---: |",
+    "| Markdown | Ready | 1 |",
+    "| Code highlighting | Demo | 3 |",
+    "| Agent integration | Pending | 0 |",
+    "",
+    "## Links and images",
+    "",
+    "See the [Markdown guide](https://commonmark.org/help/) or the [GFM specification][gfm].",
+    "",
+    "[gfm]: https://github.github.com/gfm/",
+    "",
+    "![TideCode wordmark](./assets/tidecode-wordmark.svg)",
+    "",
+    "## Mathematics",
+    "",
+    "Inline math: $E = mc^2$.",
+    "",
+    "$$",
+    "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+    "$$",
+    "",
+    "## Workflow diagram",
+    "",
+    "```mermaid",
+    "flowchart TD",
+    "  A[Request] --> B[Inspect project]",
+    "  B --> C[Implement changes]",
+    "  C --> D[Verify result]",
+    "```",
+    "",
+    "## Verification diagram",
+    "",
+    "```mermaid",
+    "flowchart TD",
+    "  A[Run checks] --> B{Checks passed?}",
+    "  B -->|Yes| C[Report result]",
+    "  B -->|No| D[Review errors]",
+    "```",
+    "",
+    "## Footnotes and line breaks",
+    "",
+    "Markdown supports references.[^demo]",
+    "",
+    "First line.  ",
+    "Second line.",
+    "",
+    "[^demo]: This sample is illustrative. It does not report completed agent work.",
+    "",
+    "## Code examples",
+    "",
+    "```typescript filename=\"example.ts\"",
+    "interface Project {",
+    "  name: string",
+    "  ready: boolean",
+    "}",
+    "",
+    "function describe(project: Project): string {",
+    "  return `${project.name}: ${project.ready ? 'ready' : 'pending'}`",
+    "}",
+    "",
+    "console.log(describe({ name: 'TideCode', ready: true }))",
+    "```",
+    "",
+    "```bash",
+    "pnpm install",
+    "pnpm build",
+    "```",
+    "",
+    "## File change preview",
+  ].join('\n'),
 }
 
 export function useConversations() {
@@ -52,6 +189,17 @@ export function useConversations() {
     setProjectId(project.id)
     setActiveId(null)
     setDraftVersion((version) => version + 1)
+  }
+
+  function renameChat(id: string, title: string) {
+    const nextTitle = title.trim()
+    if (!nextTitle) return
+
+    setConversations((previous) => previous.map((conversation) =>
+      conversation.id === id && conversation.title !== nextTitle
+        ? { ...conversation, title: nextTitle }
+        : conversation,
+    ))
   }
 
   function togglePin(id: string) {
@@ -119,6 +267,7 @@ export function useConversations() {
     newChat,
     selectChat,
     createProject,
+    renameChat,
     togglePin,
     toggleArchive,
     send,

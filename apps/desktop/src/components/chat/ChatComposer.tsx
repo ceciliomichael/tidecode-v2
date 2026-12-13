@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { IconButton } from '../ui/components/button/Button'
 import { Textarea } from '../ui/components/input/Input'
+import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatComposer.module.css'
 
 interface ChatComposerProps {
@@ -63,17 +64,18 @@ export function ChatComposer({ onSend, sendOnEnter }: ChatComposerProps) {
         onKeyDown={handleKeyDown}
       />
       <div className={styles.toolbar}>
-        <IconButton
-          shape="circle"
-          size="md"
-          variant="primary"
-          type="submit"
-          label="Send message"
-          title="Send message"
-          disabled={!canSend}
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
-        </IconButton>
+        <Tooltip content="Send message">
+          <IconButton
+            shape="circle"
+            size="md"
+            variant="primary"
+            type="submit"
+            label="Send message"
+            disabled={!canSend}
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
+          </IconButton>
+        </Tooltip>
       </div>
     </form>
   )

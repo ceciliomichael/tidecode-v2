@@ -6,7 +6,7 @@
   --ss-hover: var(--workspace-sidebar-raised);
   --ss-field-focus: var(--workspace-sidebar-raised);
   --ss-field-hover-shadow: none;
-  height: 40px;
+  height: 44px;
   border-radius: 12px;
   background: var(--workspace-sidebar-raised);
   box-shadow: none;
@@ -36,7 +36,7 @@
 }
 
 .projectSelector button {
-  min-height: 40px;
+  min-height: 44px;
   border-radius: 12px;
   font-weight: var(--ss-weight-strong);
   color: var(--ss-text);
@@ -50,10 +50,12 @@
   padding-top: 4px;
 }
 
+.history > :has(> .empty) {
+  min-height: 100%;
+}
+
 .empty {
-  margin: 10px 8px;
-  color: var(--workspace-subtle);
-  font-size: 12px;
+  margin-block: auto;
 }
 
 .footer {

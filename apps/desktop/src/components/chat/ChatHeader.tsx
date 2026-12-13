@@ -1,9 +1,14 @@
+import { InlineEditableTitle } from './InlineEditableTitle'
 import styles from './ChatHeader.module.css'
 
-export function ChatHeader({ title }: { title: string }) {
+export function ChatHeader({ title, onRenameTitle }: { title: string; onRenameTitle?: (title: string) => void }) {
   return (
     <header className={styles.header}>
-      <h1 title={title}>{title}</h1>
+      {onRenameTitle ? (
+        <InlineEditableTitle value={title} onSave={onRenameTitle} />
+      ) : (
+        <h1>{title}</h1>
+      )}
     </header>
   )
 }

@@ -12,7 +12,7 @@
 
 /* Native editors keep their full line box; balance padding using font metrics. */
 .native {
-  --ss-native-text-shift: 0px;
+  --ss-native-text-shift-auto: 0px;
 }
 @supports (padding: 1cap) {
   .native:where(
@@ -26,7 +26,7 @@
       input[type="url"],
       input[type="number"]
     ) {
-    --ss-native-text-shift: min(
+    --ss-native-text-shift-auto: min(
       var(--ss-native-block-padding),
       max(0px, calc((1em - 1cap) / 4))
     );

@@ -15,17 +15,22 @@
 .trigger {
   --dropdown-shadow: var(--ss-field-shadow);
   width: 100%;
-  min-height: 36px;
+  min-height: var(--ss-control-height-md);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 9px 12px;
+  padding: max(
+      0px,
+      calc((var(--ss-control-height-md) - var(--ss-line-control) - 2px) / 2)
+    )
+    12px;
   border: 1px solid transparent;
   border-radius: var(--ss-control-radius);
   background: var(--ss-panel);
   color: inherit;
   font: inherit;
+  font-weight: var(--ss-dropdown-weight, var(--ss-weight-regular));
   cursor: pointer;
   box-shadow: var(--dropdown-shadow);
   transition:
@@ -68,7 +73,8 @@
   outline: none;
 }
 .scroll {
-  padding: 5px;
+  --menu-padding: 5px;
+  padding: var(--menu-padding);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -79,24 +85,27 @@
 }
 .option {
   display: flex;
+  font-weight: var(--ss-weight-option, var(--ss-weight-regular));
   flex-shrink: 0;
   justify-content: space-between;
   gap: 8px;
   padding: 9px;
-  border-radius: var(--ss-small-radius, 6px);
+  border-radius: var(
+    --ss-menu-item-radius,
+    max(0px, calc(var(--ss-menu-radius, 12px) - var(--menu-padding, 5px)))
+  );
   cursor: pointer;
   transition: background-color var(--ss-motion);
 }
-.option[data-active="true"]:not([aria-disabled="true"]),
-.option:hover:not([aria-disabled="true"]) {
+.option[data-active="true"]:not([aria-disabled="true"]):not(
+    [aria-selected="true"]
+  ),
+.option:hover:not([aria-disabled="true"]):not([aria-selected="true"]) {
   background: var(--ss-hover);
 }
 .option[aria-selected="true"] {
   background: var(--ss-selected);
-  font-weight: 600;
-}
-.option[aria-selected="true"]:hover:not([aria-disabled="true"]) {
-  background: color-mix(in srgb, var(--ss-selected), var(--ss-text) 8%);
+  font-weight: var(--ss-weight-strong);
 }
 .option[aria-disabled="true"] {
   opacity: 0.45;
@@ -141,8 +150,8 @@
   display: block;
 }
 .chevron {
-  width: 16px;
-  height: 16px;
+  width: var(--ss-dropdown-chevron-size, 16px);
+  height: var(--ss-dropdown-chevron-size, 16px);
   transition: transform var(--ss-motion);
 }
 .trigger[aria-expanded="true"] .chevron {
@@ -170,10 +179,16 @@
 }
 
 .trigger.sm {
-  min-height: 30px;
-  padding-block: 6px;
+  min-height: var(--ss-control-height-sm);
+  padding-block: max(
+    0px,
+    calc((var(--ss-control-height-sm) - var(--ss-line-control) - 2px) / 2)
+  );
 }
 .trigger.lg {
-  min-height: 44px;
-  padding-block: 13px;
+  min-height: var(--ss-control-height-lg);
+  padding-block: max(
+    0px,
+    calc((var(--ss-control-height-lg) - var(--ss-line-control) - 2px) / 2)
+  );
 }

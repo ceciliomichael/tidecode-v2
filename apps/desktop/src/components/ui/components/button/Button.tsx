@@ -9,6 +9,8 @@ import {
 } from "react";
 import { cx } from "../../utilities/classes";
 import type { ControlSize } from "../../utilities/types";
+import { Tooltip } from "../tooltip/Tooltip";
+import { TooltipLabel } from "../tooltip/internal/TooltipLabel";
 import s from "./Button.module.css";
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?:
@@ -37,6 +39,7 @@ export function Button({
   description,
   align = "center",
   wrap,
+  title,
   ...props
 }: ButtonProps) {
   const id = useId();
@@ -53,7 +56,7 @@ export function Button({
       ? (props["aria-labelledby"] ?? labelId)
       : props["aria-labelledby"];
 
-  return (
+  const button = (
     <button
       type={type}
       className={cx(
@@ -77,38 +80,35 @@ export function Button({
       )}
       {managedContent ? (
         <span className={s.content}>
-          <span
+          <TooltipLabel
             id={hasDescription ? labelId : undefined}
             className={s.primaryLabel}
-            title={
+            hint={
               !shouldWrap && typeof children === "string" ? children : undefined
             }
           >
             {children}
-          </span>
+          </TooltipLabel>
           {hasDescription && (
-            <span
+            <TooltipLabel
               id={descriptionId}
               className={s.description}
-              title={
+              hint={
                 !shouldWrap && typeof description === "string"
                   ? description
                   : undefined
               }
             >
               {description}
-            </span>
+            </TooltipLabel>
           )}
         </span>
       ) : (
         Children.map(children, (child) =>
           typeof child === "string" || typeof child === "number" ? (
-            <span
-              className={s.label}
-              title={typeof child === "string" ? child : undefined}
-            >
+            <TooltipLabel className={s.label} hint={String(child)}>
               {child}
-            </span>
+            </TooltipLabel>
           ) : (
             child
           ),
@@ -121,6 +121,7 @@ export function Button({
       )}
     </button>
   );
+  return title ? <Tooltip content={title}>{button}</Tooltip> : button;
 }
 export interface IconButtonProps
   extends Omit<

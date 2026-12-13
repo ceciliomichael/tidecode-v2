@@ -1,9 +1,15 @@
 .scrollArea {
   flex: 1;
   min-height: 0;
-  width: 98%;
-  margin-inline: auto;
+  width: 100%;
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
+.empty,
+.messages {
+  width: min(calc(var(--chat-width) * 0.98), calc((100cqw - 32px) * 0.98));
+  margin-inline: auto;
 }
 
 .empty {
@@ -19,8 +25,8 @@
 .mark {
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
   margin-bottom: 18px;
   background: var(--ss-panel-2);
   border: 1px solid var(--ss-line);
@@ -28,8 +34,8 @@
 }
 
 .mark svg {
-  width: 23px;
-  height: 23px;
+  width: 26px;
+  height: 26px;
   stroke: var(--ss-text);
   stroke-width: 1.5;
   fill: none;
@@ -39,7 +45,7 @@
 
 .empty h1 {
   margin: 0;
-  font-size: clamp(22px, 4vw, 28px);
+  font-size: clamp(24px, 4vw, 30px);
   font-weight: var(--ss-weight-strong);
   letter-spacing: -0.04em;
 }
@@ -52,16 +58,15 @@
 .messages {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: 100%;
-  padding: 24px 4px;
+  gap: 14px;
+  padding: 28px 4px;
 }
 
 .userMessage {
   align-self: flex-start;
-  max-width: 85%;
+  max-width: 100%;
   min-width: 0;
-  padding: 12px 16px;
+  padding: 13px 17px;
   background: var(--ss-panel);
   border: 1px solid var(--ss-line);
   border-radius: var(--ss-card-radius);
@@ -70,7 +75,7 @@
 }
 
 .assistantMessage + .userMessage {
-  margin-top: 22px;
+  margin-top: 24px;
 }
 
 .assistantMessage {
@@ -80,8 +85,24 @@
   padding-inline: 8px;
 }
 
-.userMessage p,
-.assistantMessage p {
+.userMessage p {
   margin: 0;
   white-space: pre-wrap;
+}
+
+.diffPanel {
+  margin-block: 12px;
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-card-radius);
+  overflow: hidden;
+}
+
+.diffPanel > :last-child {
+  border-block-end: 0;
+}
+
+.diffState {
+  color: var(--ss-muted);
+  font-size: 11px;
+  white-space: nowrap;
 }

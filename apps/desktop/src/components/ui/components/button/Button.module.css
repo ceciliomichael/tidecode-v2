@@ -9,8 +9,8 @@
   border: 1px solid transparent;
   border-radius: var(--ss-control-radius);
   font:
-    var(--ss-weight-medium) var(--ss-font-size-control) / var(--ss-line-control)
-    var(--ss-font);
+    var(--ss-button-weight, var(--ss-weight-medium)) var(--ss-font-size-control)
+    / var(--ss-line-control) var(--ss-font);
   color: var(--ss-text);
   cursor: pointer;
   white-space: nowrap;
@@ -22,15 +22,15 @@
 }
 .sm {
   padding: 5px 10px;
-  min-height: 30px;
+  min-height: var(--ss-control-height-sm);
 }
 .md {
   padding: 8px 13px;
-  min-height: 36px;
+  min-height: var(--ss-control-height-md);
 }
 .lg {
   padding: 10px 18px;
-  min-height: 44px;
+  min-height: var(--ss-control-height-lg);
 }
 .primary {
   --button-background: var(--ss-primary, var(--ss-text));
@@ -108,25 +108,29 @@
   flex-shrink: 0;
 }
 .icon.sm {
-  width: 30px;
-  height: 30px;
+  width: var(--ss-control-height-sm);
+  height: var(--ss-control-height-sm);
 }
 .icon.md {
-  width: 36px;
-  height: 36px;
+  width: var(--ss-control-height-md);
+  height: var(--ss-control-height-md);
 }
 .icon.lg {
-  width: 44px;
-  height: 44px;
+  width: var(--ss-control-height-lg);
+  height: var(--ss-control-height-lg);
 }
 .icon > svg {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: var(--ss-icon-size-md);
+  height: var(--ss-icon-size-md);
+}
+.icon.sm > svg {
+  width: var(--ss-icon-size-sm);
+  height: var(--ss-icon-size-sm);
 }
 .icon.lg > svg {
-  width: 22px;
-  height: 22px;
+  width: var(--ss-icon-size-lg);
+  height: var(--ss-icon-size-lg);
 }
 
 .slot {

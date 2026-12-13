@@ -4,7 +4,26 @@
 :root {
   --ss-font: "Google Sans Flex Variable", "Google Sans Flex", sans-serif;
   font-family: var(--ss-font);
-  --chat-width: 720px;
+  --ss-font-size-control: 15px;
+  --ss-line-control: 20px;
+  --ss-font-size-small: 12px;
+  --ss-line-small: 16px;
+  --ss-font-size-body: 16px;
+  --ss-line-body: 1.55;
+  --ss-weight-option: 500;
+  --ss-button-weight: 600;
+  --ss-dropdown-weight: 600;
+  --ss-sidebar-weight: 600;
+  --ss-tab-weight: 600;
+  --ss-control-height-sm: 32px;
+  --ss-control-height-md: 40px;
+  --ss-control-height-lg: 48px;
+  --ss-icon-size-sm: 16px;
+  --ss-icon-size-md: 20px;
+  --ss-icon-size-lg: 24px;
+  --ss-dropdown-chevron-size: 1em;
+  --ss-native-text-shift: 0px;
+  --chat-width: 780px;
   --chat-floating-shadow: 0 1px 3px #00000014, 0 2px 4px #00000008;
   --workspace-motion: 300ms ease-out;
   --ss-primary-disabled: color-mix(in srgb, var(--ss-primary) 28%, var(--ss-panel));
@@ -98,14 +117,18 @@ body,
   min-width: 0;
 }
 
+/* Theme changes are immediate; ordinary interaction transitions remain enabled. */
+:root[data-theme-switching],
+:root[data-theme-switching] *,
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
 body {
   font-family: var(--ss-font);
   overflow: hidden;
-}
-
-/* Google Sans Flex does not need the native input's upward font-metric shift. */
-:root input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="password"], [type="tel"], [type="url"], [type="number"]) {
-  --ss-native-text-shift: 0px;
 }
 
 @media (prefers-reduced-motion: reduce) {

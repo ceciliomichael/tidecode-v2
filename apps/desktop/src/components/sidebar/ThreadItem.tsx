@@ -26,9 +26,11 @@ export function ThreadItem({ conversation, active, language, onSelect, onPin, on
   const archiveLabel = conversation.archived ? 'Restore thread' : 'Archive thread'
   return (
     <div className={styles.row} data-active={active} data-pinned={conversation.pinned}>
-      <SidebarItem className={styles.thread} active={active} title={conversation.title} onClick={onSelect}>
-        {conversation.title}
-      </SidebarItem>
+      <Tooltip content={conversation.title} className={styles.threadTooltip} side="right">
+        <SidebarItem className={styles.thread} active={active} onClick={onSelect}>
+          {conversation.title}
+        </SidebarItem>
+      </Tooltip>
       {!conversation.archived && <span className={styles.timestamp}>{updatedLabel(conversation.updatedAt, language)}</span>}
       <div className={styles.actions}>
         {!conversation.archived && (

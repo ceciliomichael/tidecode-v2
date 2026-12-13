@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export type AppLanguage = 'en-US' | 'en-GB' | 'fil-PH'
@@ -35,23 +35,39 @@ function loadSettings(): AppSettings {
 
 declare global {
   interface Window {
-    tidecodeAppearance?: { setTheme: (theme: 'light' | 'dark') => void }
+    tidecodeAppearance?: { setTheme: (theme: Appearance) => Promise<'light' | 'dark'> }
   }
 }
 
 export function useAppSettings() {
   const [settings, setSettings] = useState(loadSettings)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const root = document.documentElement
     function apply() {
-      const theme = settings.appearance === 'system' ? (media.matches ? 'dark' : 'light') : settings.appearance
-      document.documentElement.dataset.theme = theme
-      window.tidecodeAppearance?.setTheme(theme)
+      const appearance = settings.appearance
+      const theme = appearance === 'system' ? (media.matches ? 'dark' : 'light') : appearance
+      root.dataset.themeSwitching = ''
+      try {
+        root.dataset.theme = theme
+        root.style.colorScheme = theme
+        // Flush styles throughout the document while theme transitions are disabled.
+        document.getAnimations()
+      } finally {
+        delete root.dataset.themeSwitching
+      }
     }
+
     apply()
-    media.addEventListener('change', apply)
-    return () => media.removeEventListener('change', apply)
+    void window.tidecodeAppearance?.setTheme(settings.appearance).catch((error: unknown) => {
+      console.error('Failed to synchronize native appearance', error)
+    })
+    if (settings.appearance === 'system') media.addEventListener('change', apply)
+    return () => {
+      media.removeEventListener('change', apply)
+      delete root.dataset.themeSwitching
+    }
   }, [settings.appearance])
 
   useEffect(() => {

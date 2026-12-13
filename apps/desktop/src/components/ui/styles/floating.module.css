@@ -1,4 +1,12 @@
 .layer[data-ss-floating][popover] {
+  --ss-anchored-offset-x: 0px;
+  --ss-anchored-offset-y: 10px;
+  box-shadow: var(
+    --ss-anchored-shadow,
+    0 0 0 1px color-mix(in srgb, var(--ss-text) 12%, transparent),
+    var(--ss-anchored-offset-x) var(--ss-anchored-offset-y) 18px -8px
+      var(--ss-anchored-shadow-color)
+  );
   position: fixed;
   inset: auto;
   margin: 0;
@@ -12,6 +20,17 @@
   color: var(--ss-text);
   transform: none;
   animation: appear var(--ss-motion) ease both;
+}
+.layer[data-ss-floating][data-ss-placement="top"] {
+  --ss-anchored-offset-y: -10px;
+}
+.layer[data-ss-floating][data-ss-placement="left"] {
+  --ss-anchored-offset-x: -10px;
+  --ss-anchored-offset-y: 0px;
+}
+.layer[data-ss-floating][data-ss-placement="right"] {
+  --ss-anchored-offset-x: 10px;
+  --ss-anchored-offset-y: 0px;
 }
 .layer[data-ss-floating][popover]:not(:popover-open) {
   display: none;

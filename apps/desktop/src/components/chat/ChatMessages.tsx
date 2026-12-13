@@ -1,9 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type MouseEvent } from 'react'
+import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
+import { FileDiffPreview, type PreviewFileDiff } from './FileDiffPreview'
+import { Markdown } from '../ui/components/markdown/Markdown'
 import styles from './ChatMessages.module.css'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
+  fileDiffs?: PreviewFileDiff[]
 }
 
 interface ChatMessagesProps {
@@ -11,14 +15,36 @@ interface ChatMessagesProps {
 }
 
 export function ChatMessages({ messages }: ChatMessagesProps) {
-  const end = useRef<HTMLDivElement>(null)
+  const scrollArea = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
+    const area = scrollArea.current
+    if (area) area.scrollTop = area.scrollHeight
   }, [messages])
 
+  function navigateFragment(event: MouseEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (!(event.target instanceof Element)) return
+    const link = event.target.closest<HTMLAnchorElement>('a[href^="#"]')
+    if (!link) return
+    const fragment = link.getAttribute('href')?.slice(1)
+    if (!fragment) return
+
+    const area = event.currentTarget
+    const target = document.getElementById(fragment)
+    if (!target || !area.contains(target)) return
+
+    event.preventDefault()
+    if (!target.hasAttribute('tabindex') && target.tabIndex < 0) {
+      target.tabIndex = -1
+    }
+    target.focus({ preventScroll: true })
+    const offset = target.getBoundingClientRect().top - area.getBoundingClientRect().top
+    area.scrollTop += offset - 16
+  }
+
   return (
-    <section className={styles.scrollArea} aria-label="Conversation">
+    <section ref={scrollArea} className={styles.scrollArea} aria-label="Conversation" onClick={navigateFragment}>
       {messages.length === 0 ? (
         <div className={styles.empty}>
           <div className={styles.mark} aria-hidden="true">
@@ -35,10 +61,16 @@ export function ChatMessages({ messages }: ChatMessagesProps) {
               aria-label={message.role === 'user' ? 'You' : 'Assistant'}
               key={index}
             >
-              <p>{message.text}</p>
+              {message.role === 'assistant' ? (
+                <DiagramGallery>
+                  <Markdown content={message.text} size="lg" codeOptions={{ lineNumbers: true }} />
+                  {message.fileDiffs && <FileDiffPreview files={message.fileDiffs} />}
+                </DiagramGallery>
+              ) : (
+                <p>{message.text}</p>
+              )}
             </article>
           ))}
-          <div ref={end} />
         </div>
       )}
     </section>

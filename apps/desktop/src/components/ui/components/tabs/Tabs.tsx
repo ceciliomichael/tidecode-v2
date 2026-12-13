@@ -24,7 +24,7 @@ export interface TabsProps
   orientation?: "horizontal" | "vertical";
   size?: ControlSize;
   fullWidth?: boolean;
-  /** Use the tab styling for a single-choice setting without content panels. */
+  /** Render a single-choice radio group without tab panels. */
   selectionOnly?: boolean;
 }
 export function Tabs({
@@ -135,19 +135,20 @@ export function Tabs({
           </button>
         ))}
       </div>
-      {!selectionOnly && items.map((item, i) => (
-        <div
-          key={item.value}
-          role="tabpanel"
-          id={id + "-panel-" + i}
-          aria-labelledby={id + "-tab-" + i}
-          hidden={i !== current}
-          tabIndex={0}
-          className={s.panel}
-        >
-          {item.content}
-        </div>
-      ))}
+      {!selectionOnly &&
+        items.map((item, i) => (
+          <div
+            key={item.value}
+            role="tabpanel"
+            id={id + "-panel-" + i}
+            aria-labelledby={id + "-tab-" + i}
+            hidden={i !== current}
+            tabIndex={0}
+            className={s.panel}
+          >
+            {item.content}
+          </div>
+        ))}
     </div>
   );
 }

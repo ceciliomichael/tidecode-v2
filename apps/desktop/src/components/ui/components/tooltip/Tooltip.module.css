@@ -5,6 +5,9 @@
 .anchor {
   display: inline-flex;
 }
+.attached {
+  display: contents;
+}
 .anchor:focus-visible:where(:not([data-ss-input="pointer"] *)) {
   background: var(--ss-focus-surface);
 }

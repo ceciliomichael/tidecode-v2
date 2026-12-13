@@ -1,0 +1,317 @@
+"use client";
+
+import { useEffect } from "react";
+import {
+  axes,
+  findScrollTargets,
+  getLayerHost,
+  readThumb,
+  setScrollPosition,
+  scrollTargetBy,
+  type ScrollAxis,
+  type ScrollTargets,
+  type ScrollThumb,
+} from "./internal/scrollGeometry";
+import {
+  overlayScrollbarAttribute as attribute,
+  scrollAdapterChangeEvent,
+} from "./internal/scrollAdapter";
+import s from "./OverlayScrollbars.module.css";
+
+interface Bar {
+  layer: HTMLDivElement;
+  thumb: HTMLDivElement;
+  target: HTMLElement | null;
+  geometry: ScrollThumb | null;
+}
+interface Drag {
+  axis: ScrollAxis;
+  target: HTMLElement;
+  pointerId: number;
+  start: number;
+  geometry: ScrollThumb;
+}
+
+const enabledMedia =
+  "(hover: hover) and (pointer: fine) and (forced-colors: none)";
+
+function createBar(axis: ScrollAxis): Bar {
+  const layer = document.createElement("div");
+  layer.className = s.layer;
+  layer.setAttribute("data-ss-scrollbar-layer", "");
+  layer.setAttribute("aria-hidden", "true");
+  const thumb = document.createElement("div");
+  thumb.className = s.thumb;
+  thumb.setAttribute("data-ss-scrollbar-thumb", axis);
+  layer.append(thumb);
+  return { layer, thumb, target: null, geometry: null };
+}
+
+function hide(bar: Bar) {
+  bar.target = null;
+  bar.geometry = null;
+  bar.thumb.style.display = "none";
+  bar.layer.remove();
+}
+
+function paint(bar: Bar, target: HTMLElement | null, axis: ScrollAxis) {
+  const geometry = target && readThumb(target, axis);
+  if (!target || !geometry) {
+    hide(bar);
+    return;
+  }
+  const host = getLayerHost(target);
+  if (bar.layer.parentElement !== host) host.append(bar.layer);
+  const rect = bar.layer.getBoundingClientRect();
+  const sx = bar.layer.offsetWidth ? rect.width / bar.layer.offsetWidth : 1;
+  const sy = bar.layer.offsetHeight ? rect.height / bar.layer.offsetHeight : 1;
+  if (!sx || !sy) {
+    hide(bar);
+    return;
+  }
+  const { clip } = geometry;
+  const inset = [
+    (clip.top - rect.top) / sy,
+    (rect.right - clip.right) / sx,
+    (rect.bottom - clip.bottom) / sy,
+    (clip.left - rect.left) / sx,
+  ].map((value) => value + "px");
+  const radiusX = clip.radii.map((radius) => radius / sx + "px");
+  const radiusY = clip.radii.map((radius) => radius / sy + "px");
+  bar.layer.style.clipPath = `inset(${inset.join(" ")} round ${radiusX.join(" ")} / ${radiusY.join(" ")})`;
+  const style = getComputedStyle(target);
+  for (const token of ["--ss-scrollbar-thumb", "--ss-scrollbar-thumb-hover"]) {
+    bar.thumb.style.setProperty(token, style.getPropertyValue(token));
+  }
+  Object.assign(bar.thumb.style, {
+    display: "block",
+    left: (geometry.left - rect.left) / sx + "px",
+    top: (geometry.top - rect.top) / sy + "px",
+    width: geometry.width / sx + "px",
+    height: geometry.height / sy + "px",
+  });
+  bar.target = target;
+  bar.geometry = geometry;
+}
+
+/**
+ * Mount once at the application root. Native and registered virtual scrollers
+ * own their positions and interactions; only the visible thumbs overlay.
+ */
+export function OverlayScrollbars() {
+  useEffect(() => {
+    const root = document.documentElement;
+    if (root.hasAttribute(attribute)) return;
+    if (
+      !CSS.supports("scrollbar-width", "none") &&
+      !CSS.supports("selector(::-webkit-scrollbar)")
+    )
+      return;
+    const media = window.matchMedia(enabledMedia);
+    let enabled = media.matches;
+    let pointer: { x: number; y: number } | null = null;
+    let targets: ScrollTargets = { horizontal: null, vertical: null };
+    let drag: Drag | null = null;
+    let frame = 0;
+    const bars = {
+      vertical: createBar("vertical"),
+      horizontal: createBar("horizontal"),
+    };
+    const observed = new Set<HTMLElement>();
+    const resize =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(schedule)
+        : null;
+    const mutations = new MutationObserver((records) => {
+      // Painting our own bars must not trigger a continuous observer loop.
+      if (
+        records.some(
+          ({ target }) =>
+            !(
+              target instanceof Element &&
+              target.closest("[data-ss-scrollbar-layer]")
+            ),
+        )
+      )
+        schedule();
+    });
+
+    function schedule() {
+      if (enabled && (pointer || drag) && !frame)
+        frame = requestAnimationFrame(update);
+    }
+
+    function observe(next: ScrollTargets) {
+      const elements = new Set(
+        Object.values(next).filter(
+          (item): item is HTMLElement => item !== null,
+        ),
+      );
+      if (
+        elements.size === observed.size &&
+        [...elements].every((item) => observed.has(item))
+      )
+        return;
+      resize?.disconnect();
+      observed.clear();
+      for (const item of elements) {
+        resize?.observe(item);
+        observed.add(item);
+      }
+    }
+
+    function update() {
+      frame = 0;
+      if (!enabled) return;
+      if (!drag && pointer) {
+        const hit = document.elementFromPoint(pointer.x, pointer.y);
+        if (!hit?.closest("[data-ss-scrollbar-layer]"))
+          targets = findScrollTargets(hit);
+      } else if (!drag) {
+        targets = { horizontal: null, vertical: null };
+      }
+      observe(targets);
+      for (const axis of axes) paint(bars[axis], targets[axis], axis);
+      if (
+        drag &&
+        (!drag.target.isConnected || bars[drag.axis].target !== drag.target)
+      )
+        clearDrag();
+    }
+
+    function clearDrag() {
+      if (!drag) return;
+      const { thumb } = bars[drag.axis];
+      const id = drag.pointerId;
+      drag = null;
+      thumb.removeAttribute("data-dragging");
+      if (thumb.hasPointerCapture(id)) thumb.releasePointerCapture(id);
+    }
+
+    function clear() {
+      pointer = null;
+      clearDrag();
+      targets = { horizontal: null, vertical: null };
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      observe(targets);
+      for (const axis of axes) hide(bars[axis]);
+    }
+
+    function onMediaChange(event?: MediaQueryListEvent) {
+      enabled = event?.matches ?? media.matches;
+      if (enabled) {
+        root.setAttribute(attribute, "");
+        schedule();
+      } else {
+        clear();
+        root.removeAttribute(attribute);
+      }
+    }
+
+    function move(event: PointerEvent) {
+      if (!enabled || event.pointerType === "touch") return;
+      pointer = { x: event.clientX, y: event.clientY };
+      if (drag && drag.pointerId === event.pointerId) {
+        const { axis, target, start, geometry } = drag;
+        const coordinate = axis === "vertical" ? event.clientY : event.clientX;
+        const delta = geometry.travel
+          ? ((coordinate - start) / geometry.travel) * geometry.range
+          : 0;
+        setScrollPosition(target, axis, geometry.position + delta, geometry);
+      }
+      schedule();
+    }
+
+    function leave(event: PointerEvent) {
+      if (!event.relatedTarget && !drag) clear();
+    }
+
+    function finish(event: PointerEvent) {
+      if (drag?.pointerId !== event.pointerId) return;
+      clearDrag();
+      pointer =
+        event.type === "pointercancel"
+          ? null
+          : { x: event.clientX, y: event.clientY };
+      schedule();
+      if (!pointer) clear();
+    }
+
+    for (const axis of axes) {
+      const bar = bars[axis];
+      bar.thumb.addEventListener("pointerdown", (event) => {
+        if (
+          event.button !== 0 ||
+          !bar.target ||
+          !bar.geometry ||
+          !bar.geometry.travel
+        )
+          return;
+        event.preventDefault();
+        bar.thumb.setPointerCapture(event.pointerId);
+        drag = {
+          axis,
+          target: bar.target,
+          pointerId: event.pointerId,
+          start: axis === "vertical" ? event.clientY : event.clientX,
+          geometry: bar.geometry,
+        };
+        bar.thumb.setAttribute("data-dragging", "");
+      });
+      bar.thumb.addEventListener("lostpointercapture", finish);
+      bar.thumb.addEventListener(
+        "wheel",
+        (event) => {
+          if (!bar.target || event.ctrlKey) return;
+          event.preventDefault();
+          scrollTargetBy(bar.target, event);
+        },
+        { passive: false },
+      );
+    }
+
+    onMediaChange();
+    media.addEventListener("change", onMediaChange);
+    document.addEventListener("pointerover", move, true);
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerout", leave, true);
+    document.addEventListener("pointerup", finish, true);
+    document.addEventListener("pointercancel", finish, true);
+    document.addEventListener("scroll", schedule, true);
+    document.addEventListener(scrollAdapterChangeEvent, schedule, true);
+    document.addEventListener("input", schedule, true);
+    document.addEventListener("toggle", schedule, true);
+    document.addEventListener("transitionend", schedule, true);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("blur", clear);
+    mutations.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "open", "hidden", "data-theme"],
+    });
+
+    return () => {
+      clear();
+      root.removeAttribute(attribute);
+      resize?.disconnect();
+      mutations.disconnect();
+      media.removeEventListener("change", onMediaChange);
+      document.removeEventListener("pointerover", move, true);
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerout", leave, true);
+      document.removeEventListener("pointerup", finish, true);
+      document.removeEventListener("pointercancel", finish, true);
+      document.removeEventListener("scroll", schedule, true);
+      document.removeEventListener(scrollAdapterChangeEvent, schedule, true);
+      document.removeEventListener("input", schedule, true);
+      document.removeEventListener("toggle", schedule, true);
+      document.removeEventListener("transitionend", schedule, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+  return null;
+}

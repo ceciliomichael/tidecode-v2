@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
-import { Folder, FolderPlus, ListFilter, Search, Settings } from 'lucide-react'
+import { Archive, Folder, FolderPlus, ListFilter, MessageSquare, Search, Settings } from 'lucide-react'
 import { Button, IconButton } from '../ui/components/button/Button'
 import { Dialog } from '../ui/components/dialog/Dialog'
 import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
+import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Input } from '../ui/components/input/Input'
 import { Select } from '../ui/components/select/Select'
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarItem } from '../ui/components/sidebar/Sidebar'
@@ -121,7 +122,13 @@ export function ChatSidebar({
           />
         ))}
         {visible.length === 0 && (
-          <p className={styles.empty}>{search ? 'No matching threads.' : projectId === ARCHIVED_PROJECT ? 'No archived threads.' : 'No conversations yet.'}</p>
+          <EmptyState
+            size="compact"
+            className={styles.empty}
+            title={search ? 'No matching threads' : projectId === ARCHIVED_PROJECT ? 'No archived threads' : 'No conversations yet'}
+            description={search ? 'Try a different search.' : projectId === ARCHIVED_PROJECT ? 'Archived threads appear here.' : 'Start a new chat to see it here.'}
+            icon={search ? <Search size={16} /> : projectId === ARCHIVED_PROJECT ? <Archive size={16} /> : <MessageSquare size={16} />}
+          />
         )}
       </SidebarContent>
 

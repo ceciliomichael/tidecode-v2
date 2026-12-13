@@ -6,7 +6,7 @@
   --sidebar-gap: 4px;
   --sidebar-icon: 18px;
   --sidebar-radius: var(--ss-control-radius);
-  --sidebar-tile: 36px;
+  --sidebar-tile: var(--ss-control-height-md);
   --sidebar-animation: 220ms cubic-bezier(0.22, 1, 0.36, 1);
   --sidebar-rail-inner: max(
     0px,
@@ -43,14 +43,14 @@
 }
 
 .root[data-size="sm"] {
-  --sidebar-tile: 30px;
+  --sidebar-tile: var(--ss-control-height-sm);
   --sidebar-icon: 16px;
   font-size: var(--ss-font-size-small);
   line-height: var(--ss-line-small);
 }
 
 .root[data-size="lg"] {
-  --sidebar-tile: 44px;
+  --sidebar-tile: var(--ss-control-height-lg);
   --sidebar-icon: 20px;
   font-size: var(--ss-font-size-body);
   line-height: var(--ss-line-body);
@@ -445,6 +445,7 @@
   padding: 0;
   min-height: var(--sidebar-tile);
   font: inherit;
+  font-weight: var(--ss-sidebar-weight, var(--ss-weight-regular));
   text-align: start;
   color: var(--ss-muted);
   background: transparent;
@@ -536,6 +537,7 @@
 .description {
   font-size: var(--ss-font-size-small);
   line-height: var(--ss-line-small);
+  font-weight: var(--ss-weight-regular);
   color: var(--ss-muted);
 }
 

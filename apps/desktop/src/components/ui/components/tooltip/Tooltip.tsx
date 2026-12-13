@@ -6,6 +6,7 @@ import {
   isValidElement,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,15 +18,69 @@ import { getActiveModal, subscribeModal } from "../../utilities/modalLayer";
 import s from "./Tooltip.module.css";
 export interface TooltipProps extends RootProps<"span", "content"> {
   content: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
+  /** Temporarily suppress feedback without unmounting the trigger. */
+  disabled?: boolean;
+  /** Anchor directly to an existing DOM element (including SVG marks). */
+  target?: Element | null;
+  /** Keep transient action feedback visible even after the pointer leaves. */
+  feedback?: boolean;
+  onDismiss?: () => void;
 }
-export function Tooltip({
+export function Tooltip(props: TooltipProps) {
+  if (props.target !== undefined) {
+    return <AttachedTooltip {...props} />;
+  }
+  return <TriggerTooltip {...props} />;
+}
+
+function AttachedTooltip({
+  target,
+  content,
+  side = "top",
+  align = "center",
+  disabled,
+  children: _children,
+  feedback: _feedback,
+  onDismiss: _onDismiss,
+  className,
+  "aria-hidden": ariaHidden,
+  ...props
+}: TooltipProps) {
+  const anchor = useMemo(() => ({ current: target ?? null }), [target]);
+  const tip = useRef<HTMLSpanElement>(null);
+  const visible = !!target && !disabled;
+  useFloatingLayer(anchor, tip, visible, { side, align, gap: 8 });
+  return (
+    <span
+      {...props}
+      className={cx(s.wrap, s.attached, className)}
+      data-open={visible}
+    >
+      <span
+        ref={tip}
+        role="tooltip"
+        aria-hidden={ariaHidden}
+        className={s.tip}
+        data-side={side}
+        data-align={align}
+      >
+        {content}
+      </span>
+    </span>
+  );
+}
+
+function TriggerTooltip({
   content,
   children,
   side = "top",
   align = "center",
+  disabled = false,
+  feedback = false,
+  onDismiss,
   className,
   onPointerEnter,
   onPointerMove,
@@ -42,12 +97,20 @@ export function Tooltip({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const pointerBlocked = useRef(false);
-  const open = hovered || focused;
+  const open = !disabled && (feedback || hovered || focused);
   function dismiss() {
     pointerBlocked.current = true;
     setHovered(false);
     setFocused(false);
+    onDismiss?.();
   }
+  useLayoutEffect(() => {
+    if (disabled) {
+      pointerBlocked.current = true;
+      setHovered(false);
+      setFocused(false);
+    }
+  }, [disabled]);
   // Do not revive a stale tooltip when a modal returns focus to its opener.
   useLayoutEffect(() => {
     if (!open) return;
@@ -55,8 +118,9 @@ export function Tooltip({
       pointerBlocked.current = false;
       setHovered(false);
       setFocused(false);
+      onDismiss?.();
     });
-  }, [open]);
+  }, [open, onDismiss]);
   useFloatingLayer(anchor, tip, open, { side, align, gap: 8 });
   const child =
     isValidElement<{ tabIndex?: number; "aria-describedby"?: string }>(
@@ -76,6 +140,7 @@ export function Tooltip({
     <span
       {...props}
       className={cx(s.wrap, className)}
+      data-ss-tooltip-trigger=""
       data-open={open}
       onClickCapture={(e) => {
         onClickCapture?.(e);
@@ -85,12 +150,13 @@ export function Tooltip({
       }}
       onPointerEnter={(e) => {
         onPointerEnter?.(e);
-        pointerBlocked.current = false;
+        pointerBlocked.current = disabled;
       }}
       onPointerMove={(e) => {
         onPointerMove?.(e);
         const modal = getActiveModal();
         if (
+          !disabled &&
           !e.defaultPrevented &&
           e.pointerType !== "touch" &&
           !pointerBlocked.current &&
@@ -107,6 +173,7 @@ export function Tooltip({
       onFocus={(e) => {
         onFocus?.(e);
         if (
+          !disabled &&
           !e.defaultPrevented &&
           hasKeyboardFocusIntent() &&
           !e.currentTarget.contains(e.relatedTarget)

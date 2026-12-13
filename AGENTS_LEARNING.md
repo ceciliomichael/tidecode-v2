@@ -6,3 +6,5 @@ description: Use this file for durable information the AI should carry forward: 
 ## UI development
 
 - The user wants TideCode V2 standardized on SoftSurfaceUI whenever possible. Reuse and customize its source-owned components before implementing new UI primitives; use project-specific composition for TideCode behavior.
+- Keep control borders visually consistent across default, hover, pressed, and expanded states. Do not add thicker shadow rings on interaction. Preserve accessible keyboard focus and high-contrast feedback.
+- Co-develop TideCode V2 with the canonical SoftSurfaceUI project at `D:\templates\softsurface`. Prefer documented props, theme tokens and scoped customization. When the existing API cannot express a needed reusable style or behavior, improve SoftSurfaceUI itself and consume its registry update instead of accumulating consumer-only component patches. Follow each project's planning, verification and release rules; keep TideCode-specific composition and colors in TideCode.

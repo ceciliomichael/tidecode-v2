@@ -1,8 +1,8 @@
 .composer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 12px 14px;
   background: var(--ss-panel);
   border: 1px solid var(--ss-line);
   border-radius: var(--ss-card-radius);
@@ -14,7 +14,7 @@
   --ss-field-focus: transparent;
   --ss-focus-surface: transparent;
   display: block;
-  min-height: 30px;
+  min-height: 32px;
   max-height: min(200px, 30vh);
   padding: 4px;
   border: 0;
@@ -22,7 +22,7 @@
   box-shadow: none;
   resize: none;
   font-size: var(--ss-font-size-body);
-  line-height: 22px;
+  line-height: 24px;
 }
 
 .composer .prompt::placeholder {
@@ -33,6 +33,10 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+}
+
+.toolbar button {
+  --ss-field-shadow: none;
 }
 
 .toolbar button:disabled {

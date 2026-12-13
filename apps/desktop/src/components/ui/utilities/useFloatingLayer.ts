@@ -24,7 +24,7 @@ const clamp = (value: number, min: number, max: number) =>
 /** Native manual popovers keep DOM ownership, theme inheritance and focus
  * inside the modal while escaping ancestor clipping and stacking contexts. */
 export function useFloatingLayer(
-  anchorRef: RefObject<HTMLElement | null>,
+  anchorRef: RefObject<Element | null>,
   panelRef: RefObject<HTMLElement | null>,
   open: boolean,
   {

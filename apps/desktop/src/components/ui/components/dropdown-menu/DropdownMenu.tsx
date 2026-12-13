@@ -16,6 +16,7 @@ import { useMergedRef } from "../../utilities/useMergedRef";
 import { Button, IconButton, type ButtonProps } from "../button/Button";
 import { Chevron } from "../../utilities/Chevron";
 import { useFloatingLayer } from "../../utilities/useFloatingLayer";
+import { TooltipLabel } from "../tooltip/internal/TooltipLabel";
 import s from "./DropdownMenu.module.css";
 export interface MenuItem {
   id: string;
@@ -190,9 +191,9 @@ export function DropdownMenu({
         <Button {...buttonProps}>
           {triggerContent ?? (
             <>
-              <span className={s.label} title={label}>
+              <TooltipLabel className={s.label} hint={label}>
                 {label}
-              </span>
+              </TooltipLabel>
               <Chevron className={s.chevron} />
             </>
           )}
@@ -249,9 +250,9 @@ export function DropdownMenu({
                                 {item.icon}
                               </span>
                             )}
-                            <span className={s.label} title={item.label}>
+                            <TooltipLabel className={s.label} hint={item.label}>
                               {item.label}
-                            </span>
+                            </TooltipLabel>
                           </>
                         ),
                       };

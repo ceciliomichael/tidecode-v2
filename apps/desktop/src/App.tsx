@@ -40,7 +40,11 @@ export default function App() {
       )}
     >
       <div className={styles.chatScreen} hidden={settingsOpen}>
-        <ChatHeader title={chat.active?.title ?? 'New conversation'} />
+        <ChatHeader
+          key={chat.active?.id ?? 'new'}
+          title={chat.active?.title ?? 'New conversation'}
+          onRenameTitle={chat.active ? (title) => chat.renameChat(chat.active!.id, title) : undefined}
+        />
         <main className={styles.chat}>
           <ChatMessages messages={chat.active?.messages ?? []} />
           <footer className={styles.footer}>
