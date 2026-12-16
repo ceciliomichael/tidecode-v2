@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react'
 import { InlineEditableTitle } from './InlineEditableTitle'
 import styles from './ChatHeader.module.css'
 
-export function ChatHeader({ title, onRenameTitle }: { title: string; onRenameTitle?: (title: string) => void }) {
+export function ChatHeader({ title, onRenameTitle, actions }: { title: string; onRenameTitle?: (title: string) => void; actions?: ReactNode }) {
   return (
     <header className={styles.header}>
       {onRenameTitle ? (
@@ -9,6 +10,7 @@ export function ChatHeader({ title, onRenameTitle }: { title: string; onRenameTi
       ) : (
         <h1>{title}</h1>
       )}
+      {actions && <div className={styles.actions}>{actions}</div>}
     </header>
   )
 }

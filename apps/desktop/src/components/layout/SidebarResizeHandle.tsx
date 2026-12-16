@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef, type RefObject } from 'react'
 import styles from './WorkspaceShell.module.css'
 
 interface SidebarResizeHandleProps {
-  panel: RefObject<HTMLDivElement | null>
+  panel: RefObject<HTMLElement | null>
+  reverse?: boolean
+  label?: string
   controlsId: string
   minWidth: number
   disabled: boolean
@@ -13,7 +15,7 @@ function maximumWidth(minWidth: number) {
   return Math.max(minWidth, Math.min(minWidth + window.innerWidth * 0.12, window.innerWidth - 360))
 }
 
-export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onResize }: SidebarResizeHandleProps) {
+export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onResize, reverse = false, label = 'Resize sidebar' }: SidebarResizeHandleProps) {
   const handle = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
 
@@ -24,7 +26,7 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
 
     // Keep accessibility values current without rendering React on window resize.
     function sync() {
-      element!.setAttribute('aria-valuemax', String(Math.round(maximumWidth(minWidth))))
+      element!.setAttribute('aria-valuemax', String(Math.round((reverse ? Math.max(minWidth, window.innerWidth * 0.5) : maximumWidth(minWidth)))))
       element!.setAttribute('aria-valuenow', String(Math.round(sidebar!.getBoundingClientRect().width)))
     }
     sync()
@@ -35,10 +37,10 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
       observer.disconnect()
       window.removeEventListener('resize', sync)
     }
-  }, [panel, minWidth, disabled])
+  }, [panel, minWidth, disabled, reverse])
 
   function resize(width: number) {
-    const next = Math.max(minWidth, Math.min(width, maximumWidth(minWidth)))
+    const next = Math.max(minWidth, Math.min(width, (reverse ? Math.max(minWidth, window.innerWidth * 0.5) : maximumWidth(minWidth))))
     onResize(next)
   }
 
@@ -53,7 +55,7 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
       ref={handle}
       className={styles.resizeHandle}
       role="separator"
-      aria-label="Resize sidebar"
+      aria-label={label}
       aria-orientation="vertical"
       aria-controls={controlsId}
       aria-valuemin={minWidth}
@@ -73,7 +75,7 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
       onPointerMove={(event) => {
         const current = drag.current
         if (disabled || !current || current.pointerId !== event.pointerId) return
-        resize(current.startWidth + event.clientX - current.startX)
+        resize(current.startWidth + (event.clientX - current.startX) * (reverse ? -1 : 1))
       }}
       onPointerUp={(event) => finish(event.pointerId)}
       onPointerCancel={(event) => finish(event.pointerId)}
@@ -84,9 +86,9 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
         const step = window.innerWidth / 100
         let next: number
         if (event.key === 'Home') next = minWidth
-        else if (event.key === 'End') next = maximumWidth(minWidth)
-        else if (event.key === 'ArrowLeft') next = width - step
-        else if (event.key === 'ArrowRight') next = width + step
+        else if (event.key === 'End') next = (reverse ? Math.max(minWidth, window.innerWidth * 0.5) : maximumWidth(minWidth))
+        else if (event.key === 'ArrowLeft') next = width + (reverse ? step : -step)
+        else if (event.key === 'ArrowRight') next = width + (reverse ? -step : step)
         else return
         event.preventDefault()
         resize(next)

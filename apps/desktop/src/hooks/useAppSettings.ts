@@ -5,17 +5,21 @@ export type AppLanguage = 'en-US' | 'en-GB' | 'fil-PH'
 export type FollowUpBehavior = 'queue' | 'steer'
 
 export interface AppSettings {
+  workspaceView: 'chat' | 'editor'
   appearance: Appearance
   language: AppLanguage
   followUpBehavior: FollowUpBehavior
+  editorWordWrap: boolean
   sendMessageOnEnter: boolean
 }
 
 const STORAGE_KEY = 'tidecode.app-settings.v1'
 const defaults: AppSettings = {
+  workspaceView: 'chat',
   appearance: 'light',
   language: 'en-US',
   followUpBehavior: 'queue',
+  editorWordWrap: false,
   sendMessageOnEnter: true,
 }
 
@@ -23,9 +27,11 @@ function loadSettings(): AppSettings {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
     return {
+      workspaceView: stored?.workspaceView === 'editor' ? 'editor' : 'chat',
       appearance: ['light', 'dark', 'system'].includes(stored?.appearance) ? stored.appearance : defaults.appearance,
       language: ['en-US', 'en-GB', 'fil-PH'].includes(stored?.language) ? stored.language : defaults.language,
       followUpBehavior: ['queue', 'steer'].includes(stored?.followUpBehavior) ? stored.followUpBehavior : defaults.followUpBehavior,
+      editorWordWrap: stored?.editorWordWrap === true,
       sendMessageOnEnter: typeof stored?.sendMessageOnEnter === 'boolean' ? stored.sendMessageOnEnter : defaults.sendMessageOnEnter,
     }
   } catch {

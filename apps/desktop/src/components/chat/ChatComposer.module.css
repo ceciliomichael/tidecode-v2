@@ -1,3 +1,35 @@
+.composerSurface { min-width: 0; }
+.runtimeFooter { display: flex; align-items: center; gap: 12px; padding: 0 8px; margin-top: 8px; }
+.terminalSelector { min-width: 0; }
+.gitSelector { margin-inline-start: auto; min-width: 0; max-width: 50%; }
+.branchLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branchSearch { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--ss-line); }
+.branchSearch > :first-child { flex: 1; min-width: 0; }
+.branchList { height: 256px; overflow: auto; padding: 4px; }
+.branchOption { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ss-text); text-align: start; cursor: pointer; }
+.branchOption:hover, .branchOption[aria-selected="true"] { background: var(--ss-selected); }
+.branchOption > span { min-width: 0; }
+.branchName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 20px; }
+.branchOption small { display: block; margin-top: 2px; font-size: 11px; text-transform: uppercase; color: var(--ss-muted); }
+.branchOption svg { flex: none; }
+.branchEmpty { padding: 8px 10px; color: var(--ss-muted); }
+.createBranch { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-top: 1px solid var(--ss-line); background: transparent; color: var(--ss-text); cursor: pointer; text-align: start; }
+.createBranch:hover { background: var(--ss-hover); }
+.branchForm, .branchForm label { display: grid; gap: 8px; }
+.branchActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.runtimeTrigger.runtimeTrigger { min-height: 32px; padding: 5px 10px; gap: 6px; border-radius: 12px; box-shadow: none; }
+.terminalSelector :global([role="listbox"]) { width: 144px; min-width: 144px; border: 1px solid var(--ss-line); border-radius: 12px; box-shadow: none; }
+.terminalSelector :global([role="listbox"] > div) { padding: 4px; gap: 2px; }
+.terminalSelector :global([role="option"]) { min-height: 40px; padding: 8px 10px; gap: 8px; box-sizing: border-box; font-size: 14px; font-weight: var(--ss-weight-regular); border-radius: 8px; }
+.terminalSelector :global([role="option"][aria-selected="true"]), .branchOption[aria-selected="true"] { background: color-mix(in srgb, #548e77 23%, var(--ss-panel)); }
+.gitSelector :global([data-ss-floating]) { border: 1px solid var(--ss-line); border-radius: 12px; box-shadow: none; }
+.gitSelector :global([data-ss-floating] > div) { padding: 0; }
+.branchSearch { gap: 10px; }
+.branchSearch input { min-height: 36px; }
+.branchOption { min-height: 54px; }
+.branchOption small { font-weight: 500; }
+.createBranch { font-size: 14px; }
+
 .composer {
   display: flex;
   flex-direction: column;

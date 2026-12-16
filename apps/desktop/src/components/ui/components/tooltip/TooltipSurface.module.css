@@ -1,6 +1,8 @@
 .surface {
   box-sizing: border-box;
   white-space: normal;
+  text-transform: none;
+  letter-spacing: normal;
   width: max-content;
   max-width: min(240px, calc(100vw - 32px));
   overflow-wrap: anywhere;

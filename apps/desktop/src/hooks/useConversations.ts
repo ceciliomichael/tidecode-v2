@@ -168,18 +168,21 @@ export function useConversations() {
   const [projectId, setProjectId] = useState(CHATS_PROJECT)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState(0)
+  const [draftTitle, setDraftTitle] = useState('')
 
   const active = conversations.find((conversation) => conversation.id === activeId)
 
-  function newChat() {
-    if (projectId === ARCHIVED_PROJECT) setProjectId(CHATS_PROJECT)
+  function newChat(targetProjectId: string) {
+    setProjectId(targetProjectId)
     setActiveId(null)
+    setDraftTitle('')
     setDraftVersion((version) => version + 1)
   }
 
   function selectChat(id: string) {
     if (id === activeId) return
     setActiveId(id)
+    setDraftTitle('')
     setDraftVersion((version) => version + 1)
   }
 
@@ -188,6 +191,7 @@ export function useConversations() {
     setProjects((previous) => [...previous, project])
     setProjectId(project.id)
     setActiveId(null)
+    setDraftTitle('')
     setDraftVersion((version) => version + 1)
   }
 
@@ -218,7 +222,8 @@ export function useConversations() {
     ))
     if (activeId === id) {
       setActiveId(null)
-      setDraftVersion((version) => version + 1)
+      setDraftTitle('')
+    setDraftVersion((version) => version + 1)
     }
   }
 
@@ -242,7 +247,7 @@ export function useConversations() {
     }
 
     const id = crypto.randomUUID()
-    const title = text.replace(/\s+/g, ' ').slice(0, 100)
+    const title = draftTitle.trim() || text.replace(/\s+/g, ' ').slice(0, 100)
     const conversation: Conversation = {
       id,
       title,
@@ -264,6 +269,8 @@ export function useConversations() {
     setProjectId,
     active,
     draftVersion,
+    draftTitle,
+    setDraftTitle,
     newChat,
     selectChat,
     createProject,

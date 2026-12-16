@@ -17,17 +17,6 @@
   border-color: var(--workspace-active-border);
   box-shadow: var(--chat-floating-shadow);
 }
-.threadTooltip {
-  flex: 1;
-  min-width: 0;
-  align-self: stretch;
-}
-
-.threadTooltip > span:first-child {
-  flex: 1;
-  min-width: 0;
-}
-
 .row .thread[data-sidebar-item] {
   flex: 1;
   min-width: 0;

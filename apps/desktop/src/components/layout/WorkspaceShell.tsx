@@ -11,13 +11,14 @@ const SIDEBAR_PADDING = 20
 const MOBILE_BREAKPOINT = 768
 
 interface WorkspaceShellProps {
+  compact?: boolean
   sidebar: ReactNode
   onNewChat?: () => void
   sidebarTitle?: string
   children: ReactNode
 }
 
-export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', children }: WorkspaceShellProps) {
+export function WorkspaceShell({ compact = false, sidebar, onNewChat, sidebarTitle = 'Chats', children }: WorkspaceShellProps) {
   const split = useRef<HTMLDivElement>(null)
   const sidebarPanel = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
@@ -38,7 +39,8 @@ export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', chi
     return () => query.removeEventListener('change', change)
   }, [])
 
-  const sidebarOpen = !mobile && desktopOpen
+  const minimumWidth = compact ? 220 : DEFAULT_SIDEBAR_WIDTH
+  const sidebarOpen = !compact && !mobile && desktopOpen
   const toggleLabel = (mobile ? mobileOpen : desktopOpen) ? 'Collapse sidebar' : 'Open sidebar'
 
   useLayoutEffect(() => {
@@ -104,17 +106,19 @@ export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', chi
 
       <div
         className={styles.body}
+        data-editor-layout={compact}
         data-sidebar-open={sidebarOpen}
         data-sidebar-transitioning={sidebarTransitioning}
         data-new-chat={Boolean(onNewChat)}
         style={{
-          '--preferred-sidebar-width': preferredWidth + 'px',
-          '--minimum-sidebar-width': DEFAULT_SIDEBAR_WIDTH + 'px',
+          '--preferred-sidebar-width': (compact ? Math.min(preferredWidth, 260) : preferredWidth) + 'px',
+          '--minimum-sidebar-width': minimumWidth + 'px',
           '--toolbar-inset': (SIDEBAR_PADDING + 1) + 'px',
         } as CSSProperties}
       >
         <div
           className={styles.controls}
+          hidden={compact}
         >
           <Tooltip content={toggleLabel} side="bottom">
             <IconButton
@@ -144,7 +148,7 @@ export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', chi
             inert={!sidebarOpen}
             aria-hidden={!sidebarOpen}
           >
-            {!mobile && (
+            {!mobile && !compact && (
               <Sidebar {...sidebarProps} width="var(--workspace-sidebar-width)">
                 {sidebar}
               </Sidebar>
@@ -153,7 +157,7 @@ export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', chi
           <SidebarResizeHandle
             panel={sidebarPanel}
             controlsId={sidebarId}
-            minWidth={DEFAULT_SIDEBAR_WIDTH}
+            minWidth={minimumWidth}
             disabled={!sidebarOpen || sidebarTransitioning}
             onResize={setPreferredWidth}
           />
@@ -162,7 +166,7 @@ export function WorkspaceShell({ sidebar, onNewChat, sidebarTitle = 'Chats', chi
           </div>
         </div>
 
-        {mobile && (
+        {mobile && !compact && (
           <SidebarDrawer
             title={sidebarTitle}
             open={mobileOpen}

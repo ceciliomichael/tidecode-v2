@@ -172,6 +172,10 @@
   transition: none;
 }
 
+.body[data-editor-layout="true"] .controls { display: none; }
+.body[data-editor-layout="true"] .workspace { border: 0; border-radius: 0; box-shadow: none; }
+.body[data-editor-layout="true"] { --workspace-motion: 0ms; --workspace-header-transition: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .shell,
   .shell * {

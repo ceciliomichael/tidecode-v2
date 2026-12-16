@@ -1,0 +1,81 @@
+.palette[data-size="lg"] {
+  --ss-command-results-height: auto;
+  width: min(768px, calc(100% - 32px));
+  max-height: calc(90dvh - 16px);
+  margin: 10vh auto auto;
+  border: 1px solid var(--ss-line);
+}
+
+.palette :global([data-command-search]) {
+  padding: 0 12px;
+}
+
+.palette :global([data-command-search] input) {
+  min-height: 48px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.palette :global([data-command-search] input:hover),
+.palette :global([data-command-search] input:focus),
+.palette :global([data-command-search] input:focus-visible) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.palette :global([data-command-results]) {
+  max-height: min(600px, calc(90dvh - 112px));
+}
+
+.palette :global([data-command-id]) {
+  min-height: 48px;
+  padding-inline: 12px;
+  gap: 12px;
+}
+
+.palette :global([data-command-id^="thread-"]) {
+  min-height: 56px;
+}
+
+.palette :global([role="group"] + [role="group"]) {
+  margin-top: 12px;
+}
+
+.palette :global([data-command-group-label]) {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.palette :global([data-command-label]),
+.palette :global([data-command-description]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette :global([data-command-id="new-thread"] [data-command-label]) {
+  font-weight: 400;
+}
+
+.palette :global([data-command-footer]) {
+  min-height: 48px;
+}
+
+.historyPalette[data-size="lg"] :global([data-command-results]) {
+  height: min(420px, calc(90dvh - 112px));
+  overflow-y: auto;
+}
+
+.projectForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -23,6 +23,20 @@ export function GeneralSettingsPanel({ settings, onUpdate }: SettingsPageProps) 
             onValueChange={(value) => { if (value) onUpdate({ appearance: value as Appearance }) }} />
         </SettingsRow>
       </SettingsSection>
+      <SettingsSection title="Workspace">
+        <SettingsRow title="Workspace view" description="Choose your primary working environment.">
+          <Tabs selectionOnly selectedStyle="ghost" className={styles.segmented} label="Workspace view"
+            items={[{ value: 'chat', label: 'Chat View' }, { value: 'editor', label: 'Editor View' }]}
+            value={settings.workspaceView} onValueChange={(value) => {
+              if (value === 'chat' || value === 'editor') onUpdate({ workspaceView: value })
+            }} />
+        </SettingsRow>
+      </SettingsSection>
+      <SettingsSection title="Editor">
+        <SettingsRow title="Word wrap" description="Wrap long lines to fit the code editor width.">
+          <Tabs selectionOnly selectedStyle="ghost" className={styles.segmented} label="Word wrap" items={booleanOptions} value={settings.editorWordWrap ? 'on' : 'off'} onValueChange={(value) => { if (value) onUpdate({ editorWordWrap: value === 'on' }) }} />
+        </SettingsRow>
+      </SettingsSection>
       <SettingsSection title="Preferences">
         <SettingsRow title="Language" description="Set the interface language used for date and time labels across the app.">
           <Select className={styles.language} label="Language" variant="outline" options={languages} value={settings.language}

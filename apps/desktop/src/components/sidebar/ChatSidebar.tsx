@@ -1,11 +1,9 @@
-import { useState, type FormEvent } from 'react'
-import { Archive, Folder, FolderPlus, ListFilter, MessageSquare, Search, Settings } from 'lucide-react'
+import { useState } from 'react'
+import { Archive, ChevronDown, Folder, FolderPlus, ListFilter, MessageSquare, Search, Settings } from 'lucide-react'
 import { Button, IconButton } from '../ui/components/button/Button'
-import { Dialog } from '../ui/components/dialog/Dialog'
 import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Input } from '../ui/components/input/Input'
-import { Select } from '../ui/components/select/Select'
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarItem } from '../ui/components/sidebar/Sidebar'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { ALL_PROJECTS, ARCHIVED_PROJECT, CHATS_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
@@ -21,19 +19,18 @@ interface ChatSidebarProps {
   language: AppLanguage
   onPin: (id: string) => void
   onArchive: (id: string) => void
-  onSelectProject: (id: string) => void
+  query: string
+  onQueryChange: (query: string) => void
+  onOpenProjects: () => void
   onSelectChat: (id: string) => void
-  onCreateProject: (name: string) => void
-  onOpenSettings: () => void
+  onAddProject: () => void
+  onOpenSettings?: () => void
 }
 
 export function ChatSidebar({
   conversations, projects, projectId, activeId, language, onPin, onArchive,
-  onSelectProject, onSelectChat, onCreateProject, onOpenSettings,
+  query, onQueryChange, onOpenProjects, onSelectChat, onAddProject, onOpenSettings,
 }: ChatSidebarProps) {
-  const [query, setQuery] = useState('')
-  const [projectDialogOpen, setProjectDialogOpen] = useState(false)
-  const [projectName, setProjectName] = useState('')
   const [sortByTitle, setSortByTitle] = useState(false)
 
   const options = [
@@ -42,6 +39,7 @@ export function ChatSidebar({
     { value: ARCHIVED_PROJECT, label: 'Archived' },
     ...projects.map((project) => ({ value: project.id, label: project.name })),
   ]
+  const projectLabel = options.find((option) => option.value === projectId)?.label ?? 'Chats'
   const search = query.trim().toLowerCase()
   const visible = conversations
     .filter((conversation) => {
@@ -54,16 +52,6 @@ export function ChatSidebar({
     })
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (sortByTitle ? a.title.localeCompare(b.title, language) : b.updatedAt - a.updatedAt))
 
-  function createProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const name = projectName.trim()
-    if (!name) return
-    onCreateProject(name)
-    setProjectDialogOpen(false)
-    setProjectName('')
-    setQuery('')
-  }
-
   return (
     <>
       <SidebarHeader className={styles.header}>
@@ -72,7 +60,7 @@ export function ChatSidebar({
           placeholder="Search threads and projects"
           leadingIcon={<Search size={16} />}
           value={query}
-          onValueChange={setQuery}
+          onValueChange={onQueryChange}
           variant="outline"
           className={styles.search}
         />
@@ -88,20 +76,23 @@ export function ChatSidebar({
             ]}
           />
           <div className={styles.projectSelector}>
-            <Select
-              label="Project"
+            <Button
+              aria-label={'Select project: ' + projectLabel}
+              aria-haspopup="dialog"
               leadingIcon={<Folder size={17} />}
-              options={options}
-              value={projectId}
-              onValueChange={onSelectProject}
+              trailingIcon={<ChevronDown size={16} />}
               variant="ghost"
-            />
+              align="start"
+              onClick={onOpenProjects}
+            >
+              {projectLabel}
+            </Button>
           </div>
           <Tooltip content="Add project" side="bottom">
             <IconButton
               variant="ghost"
               label="Add project"
-              onClick={() => setProjectDialogOpen(true)}
+              onClick={onAddProject}
             >
               <FolderPlus size={18} />
             </IconButton>
@@ -132,33 +123,12 @@ export function ChatSidebar({
         )}
       </SidebarContent>
 
-      <SidebarFooter className={styles.footer}>
+      {onOpenSettings && <SidebarFooter className={styles.footer}>
         <SidebarItem icon={<Settings size={18} />} onClick={onOpenSettings}>
           Settings
         </SidebarItem>
-      </SidebarFooter>
+      </SidebarFooter>}
 
-      <Dialog
-        title="New project"
-        description="Create a local project group for organizing demo conversations."
-        open={projectDialogOpen}
-        onOpenChange={setProjectDialogOpen}
-        size="sm"
-      >
-        <form className={styles.projectForm} onSubmit={createProject}>
-          <Input
-            aria-label="Project name"
-            placeholder="Project name"
-            value={projectName}
-            onValueChange={setProjectName}
-            autoFocus
-          />
-          <div className={styles.dialogActions}>
-            <Button variant="ghost" onClick={() => setProjectDialogOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={!projectName.trim()}>Create project</Button>
-          </div>
-        </form>
-      </Dialog>
     </>
   )
 }
