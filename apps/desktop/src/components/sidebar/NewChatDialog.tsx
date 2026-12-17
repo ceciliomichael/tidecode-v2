@@ -1,35 +1,46 @@
 import { useState } from 'react'
-import { ChevronRight, Folder, FolderPlus, MessageSquareText, Settings, SquarePen } from 'lucide-react'
-import { ALL_PROJECTS, ARCHIVED_PROJECT, CHATS_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
+import { Archive, ChevronRight, Folder, FolderPlus, History, MessageSquareText, Pin, PinOff, Settings, SquarePen } from 'lucide-react'
+import { UNASSIGNED_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
 import type { AppLanguage } from '../../hooks/useAppSettings'
 import { CommandPalette, type CommandItem } from '../ui/components/command-palette/CommandPalette'
 import styles from './ChatDialogs.module.css'
+
+type Page = 'commands' | 'projects' | 'history'
 
 interface NewChatDialogProps {
   conversations: Conversation[]
   projects: ChatProject[]
   projectId: string
-  activeProjectId?: string
+  editorView: boolean
+  initialPage?: 'commands' | 'history'
   language: AppLanguage
   onNewChat: (id: string) => void
+  onChooseProject: () => void
   onSelectChat: (id: string) => void
+  activeThreadId?: string
+  onPinThread: (id: string) => void
+  onArchiveThread: (id: string) => void
   onAddProject: () => void
   onOpenSettings: () => void
   onClose: () => void
 }
 
 export function NewChatDialog({
-  conversations, projects, projectId, activeProjectId, language,
-  onNewChat, onSelectChat, onAddProject, onOpenSettings, onClose,
+  conversations, projects, projectId, language, editorView, initialPage = 'commands',
+  onNewChat, onChooseProject, onSelectChat, activeThreadId, onPinThread, onArchiveThread, onAddProject, onOpenSettings, onClose,
 }: NewChatDialogProps) {
-  const [choosingProject, setChoosingProject] = useState(false)
+  const [page, setPage] = useState<Page>(initialPage)
   const [query, setQuery] = useState('')
-  const recent = conversations.filter((conversation) => !conversation.archived)
+  const [archived, setArchived] = useState(false)
+  const [historyKeyboard, setHistoryKeyboard] = useState(false)
+  const choosingProject = page === 'projects'
+  const showingHistory = page === 'history'
+  const target = projects.find(project => project.id === projectId)
+  const historySearchLabel = target ? 'Search chat history in ' + target.name : 'Search chat history'
+  const launcherSearchLabel = editorView ? 'Search commands and threads' : 'Search commands, projects, and threads'
+  const recent = conversations.filter(conversation => !conversation.archived &&
+    (!editorView || conversation.projectId === target?.id))
     .sort((a, b) => b.updatedAt - a.updatedAt)
-  const targetId = projectId === ALL_PROJECTS
-    ? activeProjectId ?? recent[0]?.projectId ?? CHATS_PROJECT
-    : projectId === ARCHIVED_PROJECT ? CHATS_PROJECT : projectId
-  const target = projects.find((project) => project.id === targetId) ?? { id: CHATS_PROJECT, name: 'Chats' }
   const dateFormat = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' })
   const relativeFormat = new Intl.RelativeTimeFormat(language, { numeric: 'auto' })
   function formatUpdatedAt(timestamp: number) {
@@ -45,19 +56,31 @@ export function NewChatDialog({
 
   function chooseProject() {
     setQuery('')
-    setChoosingProject(true)
+    setPage('projects')
+  }
+
+  function threadItem(conversation: Conversation, group: string): CommandItem {
+    return {
+      id: 'thread-' + conversation.id,
+      label: conversation.title,
+      description: editorView ? undefined : projects.find(project => project.id === conversation.projectId)?.name ?? 'Unassigned',
+      trailingContent: editorView ? undefined : formatUpdatedAt(conversation.updatedAt),
+      icon: <MessageSquareText />,
+      group,
+      onSelect: () => onSelectChat(conversation.id),
+    }
   }
 
   const items: CommandItem[] = [
     {
       id: 'new-thread',
-      label: 'New thread in ' + target.name,
-      labelContent: <>New thread in <strong>{target.name}</strong></>,
+      label: !editorView && target ? 'New thread in ' + target.name : 'New thread',
+      labelContent: !editorView && target ? <>New thread in <strong>{target.name}</strong></> : undefined,
       icon: <SquarePen />,
       group: 'Actions',
-      onSelect: () => onNewChat(target.id),
+      onSelect: () => onNewChat(target?.id ?? UNASSIGNED_PROJECT),
     },
-    {
+    ...(!editorView && projects.length ? [{
       id: 'choose-project',
       label: 'New thread in...',
       trailingContent: <ChevronRight size={18} strokeWidth={2} />,
@@ -65,30 +88,80 @@ export function NewChatDialog({
       group: 'Actions',
       keywords: ['choose project'],
       onSelect: chooseProject,
-    },
-    { id: 'add-project', label: 'Add project', icon: <FolderPlus />, group: 'Actions', onSelect: onAddProject },
+    }] : []),
+    ...(!editorView ? [{
+      id: 'add-project', label: 'Add project', icon: <FolderPlus />, group: 'Actions', onSelect: onAddProject,
+    }] : []),
     { id: 'settings', label: 'Open settings', icon: <Settings />, group: 'Actions', onSelect: onOpenSettings },
-    ...recentResults.map((conversation): CommandItem => ({
-      id: 'thread-' + conversation.id,
-      label: conversation.title,
-      description: projects.find((project) => project.id === conversation.projectId)?.name ?? 'Chats',
-      trailingContent: formatUpdatedAt(conversation.updatedAt),
-      icon: <MessageSquareText />,
-      group: 'Recent threads',
-      onSelect: () => onSelectChat(conversation.id),
-    })),
+    ...recentResults.map(conversation => threadItem(conversation, 'Recent threads')),
   ]
 
-  const projectItems: CommandItem[] = [
-    { id: CHATS_PROJECT, name: 'Chats', group: 'Projects' },
-    ...projects.map((project) => ({ ...project, group: 'Your projects' })),
-  ].map((project) => ({
+  const projectItems: CommandItem[] = projects.map(project => ({
     id: project.id,
     label: project.name,
-    group: project.group,
+    group: 'Projects',
     icon: <Folder />,
     onSelect: () => onNewChat(project.id),
   }))
+
+  const historyItems: CommandItem[] = []
+  if (showingHistory) {
+    if (target) {
+      historyItems.push({
+        id: 'history-view',
+        label: archived ? 'Show recent threads' : 'Show archived threads',
+        icon: archived ? <History /> : <Archive />,
+        group: 'Actions',
+        onSelect: () => setArchived(current => !current),
+      })
+      const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+      const threads = conversations.filter(conversation => conversation.projectId === target.id &&
+        conversation.archived === archived && terms.every(term => conversation.title.toLowerCase().includes(term)))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+      const group = archived ? 'Archived threads' : 'Recent threads'
+      for (const thread of threads) {
+        historyItems.push({
+          id: 'thread-' + thread.id,
+          label: thread.title,
+          labelContent: archived ? <span data-history-current={thread.id === activeThreadId || undefined}>{thread.title}</span> : undefined,
+          icon: <MessageSquareText />,
+          group,
+          onSelect: () => onSelectChat(thread.id),
+        })
+        if (!archived) {
+          historyItems.push(
+            {
+              id: 'pin-thread-' + thread.id,
+              label: (thread.pinned ? 'Unpin thread ' : 'Pin thread ') + thread.title,
+              icon: thread.pinned ? <PinOff data-history-pinned /> : <Pin />,
+              group,
+              onSelect: () => onPinThread(thread.id),
+            },
+            {
+              id: 'archive-thread-' + thread.id,
+              label: 'Archive thread ' + thread.title,
+              icon: <Archive />,
+              group,
+              onSelect: () => onArchiveThread(thread.id),
+            },
+          )
+        }
+      }
+      if (!threads.length) {
+        historyItems.push({ id: 'history-empty', group, disabled: true,
+          label: terms.length ? 'No matching threads' : archived ? 'No archived threads' : 'No conversations yet',
+          onSelect: () => {} })
+      }
+    } else {
+      historyItems.push({
+        id: 'history-project',
+        label: projects.length ? 'Choose project' : 'Add project',
+        icon: projects.length ? <Folder /> : <FolderPlus />,
+        group: projects.length ? 'No project selected' : 'No projects yet',
+        onSelect: projects.length ? onChooseProject : onAddProject,
+      })
+    }
+  }
 
   return (
     <CommandPalette
@@ -98,19 +171,30 @@ export function NewChatDialog({
         if (choosingProject) {
           event.preventDefault()
           setQuery('')
-          setChoosingProject(false)
+          setPage('commands')
         }
       }}
-      title={choosingProject ? 'New thread in project' : 'Commands, projects, and threads'}
-      searchLabel={choosingProject ? 'Search projects' : 'Search commands, projects, and threads'}
-      placeholder={choosingProject ? 'Search projects...' : 'Search commands, projects, and threads...'}
+      title={showingHistory ? 'Chat history' : choosingProject ? 'New thread in project' : 'Commands, projects, and threads'}
+      searchLabel={showingHistory ? historySearchLabel : choosingProject ? 'Search projects' : launcherSearchLabel}
+      placeholder={showingHistory ? historySearchLabel
+        : choosingProject ? 'Search projects...' : editorView ? launcherSearchLabel : launcherSearchLabel + '...'}
       value={query}
       onValueChange={setQuery}
-      items={choosingProject ? projectItems : items}
+      items={showingHistory ? historyItems : choosingProject ? projectItems : items}
       emptyContent={choosingProject ? 'No matching projects.' : 'No matching commands or threads.'}
-      filter="substring"
+      filter={showingHistory ? 'external' : 'substring'}
+      data-history-keyboard={showingHistory && historyKeyboard || undefined}
+      onKeyDown={showingHistory ? event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') setHistoryKeyboard(true)
+      } : undefined}
+      onPointerMove={showingHistory ? () => setHistoryKeyboard(false) : undefined}
       closeOnSelect={false}
-      className={styles.palette}
+      className={[
+        styles.palette,
+        editorView && styles.editorPalette,
+        editorView && page === 'commands' && styles.editorLauncher,
+        showingHistory && styles.historyPalette,
+      ].filter(Boolean).join(' ')}
     />
   )
 }

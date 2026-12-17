@@ -6,51 +6,83 @@ import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Input } from '../ui/components/input/Input'
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarItem } from '../ui/components/sidebar/Sidebar'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
-import { ALL_PROJECTS, ARCHIVED_PROJECT, CHATS_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
+import { ALL_PROJECTS, ARCHIVED_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
 import type { AppLanguage } from '../../hooks/useAppSettings'
 import { ThreadItem } from './ThreadItem'
 import styles from './ChatSidebar.module.css'
 
-interface ChatSidebarProps {
+export interface ThreadListProps {
   conversations: Conversation[]
-  projects: ChatProject[]
-  projectId: string
   activeId: string | undefined
   language: AppLanguage
   onPin: (id: string) => void
   onArchive: (id: string) => void
+  onSelectChat: (id: string) => void
+}
+
+interface ConversationRowsProps extends ThreadListProps {
+  archived: boolean
+  searching: boolean
+}
+
+export function ConversationRows({
+  conversations, activeId, language, onPin, onArchive, onSelectChat, archived, searching,
+}: ConversationRowsProps) {
+  return (
+    <SidebarContent aria-label="Conversation history" className={styles.history}>
+      {conversations.map(conversation => (
+        <ThreadItem
+          key={conversation.id}
+          conversation={conversation}
+          active={conversation.id === activeId}
+          language={language}
+          onSelect={() => onSelectChat(conversation.id)}
+          onPin={() => onPin(conversation.id)}
+          onArchive={() => onArchive(conversation.id)}
+        />
+      ))}
+      {!conversations.length && (
+        <EmptyState
+          size="compact"
+          className={styles.empty}
+          title={searching ? 'No matching threads' : archived ? 'No archived threads' : 'No conversations yet'}
+          description={searching ? 'Try a different search.' : archived ? 'Archived threads appear here.' : 'Start a new chat to see it here.'}
+          icon={searching ? <Search size={16} /> : archived ? <Archive size={16} /> : <MessageSquare size={16} />}
+        />
+      )}
+    </SidebarContent>
+  )
+}
+
+interface ChatSidebarProps extends ThreadListProps {
+  projects: ChatProject[]
+  projectId: string
   query: string
   onQueryChange: (query: string) => void
+  onFilterChange: (id: string) => void
   onOpenProjects: () => void
-  onSelectChat: (id: string) => void
   onAddProject: () => void
-  onOpenSettings?: () => void
+  onOpenSettings: () => void
 }
 
 export function ChatSidebar({
-  conversations, projects, projectId, activeId, language, onPin, onArchive,
-  query, onQueryChange, onOpenProjects, onSelectChat, onAddProject, onOpenSettings,
+  conversations, projects, projectId, query, onQueryChange, onFilterChange,
+  onOpenProjects, onAddProject, onOpenSettings, ...threadActions
 }: ChatSidebarProps) {
   const [sortByTitle, setSortByTitle] = useState(false)
-
-  const options = [
-    { value: CHATS_PROJECT, label: 'Chats' },
-    { value: ALL_PROJECTS, label: 'All threads' },
-    { value: ARCHIVED_PROJECT, label: 'Archived' },
-    ...projects.map((project) => ({ value: project.id, label: project.name })),
-  ]
-  const projectLabel = options.find((option) => option.value === projectId)?.label ?? 'Chats'
+  const archived = projectId === ARCHIVED_PROJECT
+  const projectLabel = projects.find(project => project.id === projectId)?.name
+  const filterLabel = archived ? 'Archived' : 'All threads'
   const search = query.trim().toLowerCase()
   const visible = conversations
-    .filter((conversation) => {
-      const name = projects.find((project) => project.id === conversation.projectId)?.name ?? 'Chats'
-      const matchesProject = projectId === ARCHIVED_PROJECT
-        ? conversation.archived
-        : !conversation.archived && (projectId === ALL_PROJECTS || conversation.projectId === projectId)
-      const matchesQuery = !search || conversation.title.toLowerCase().includes(search) || name.toLowerCase().includes(search)
-      return matchesProject && matchesQuery
+    .filter(conversation => {
+      const name = projects.find(project => project.id === conversation.projectId)?.name ?? 'Unassigned'
+      const inScope = projectId === ALL_PROJECTS || archived || conversation.projectId === projectId
+      return inScope && conversation.archived === archived &&
+        (!search || conversation.title.toLowerCase().includes(search) || name.toLowerCase().includes(search))
     })
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (sortByTitle ? a.title.localeCompare(b.title, language) : b.updatedAt - a.updatedAt))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) ||
+      (sortByTitle ? a.title.localeCompare(b.title, threadActions.language) : b.updatedAt - a.updatedAt))
 
   return (
     <>
@@ -71,13 +103,15 @@ export function ChatSidebar({
             triggerContent={<ListFilter size={18} />}
             triggerProps={{ variant: 'ghost', size: 'md' }}
             items={[
-              { id: 'recent', label: 'Most recent' + (sortByTitle ? '' : ' (selected)'), onSelect: () => setSortByTitle(false) },
-              { id: 'title', label: 'Title' + (sortByTitle ? ' (selected)' : ''), onSelect: () => setSortByTitle(true) },
+              { id: 'all', label: 'All threads', group: 'Show', onSelect: () => onFilterChange(ALL_PROJECTS) },
+              { id: 'archived', label: 'Archived', group: 'Show', onSelect: () => onFilterChange(ARCHIVED_PROJECT) },
+              { id: 'recent', label: 'Most recent' + (sortByTitle ? '' : ' (selected)'), group: 'Sort', onSelect: () => setSortByTitle(false) },
+              { id: 'title', label: 'Title' + (sortByTitle ? ' (selected)' : ''), group: 'Sort', onSelect: () => setSortByTitle(true) },
             ]}
           />
           <div className={styles.projectSelector}>
             <Button
-              aria-label={'Select project: ' + projectLabel}
+              aria-label={projectLabel ? 'Projects: ' + projectLabel : 'Projects (' + filterLabel + ')'}
               aria-haspopup="dialog"
               leadingIcon={<Folder size={17} />}
               trailingIcon={<ChevronDown size={16} />}
@@ -85,50 +119,22 @@ export function ChatSidebar({
               align="start"
               onClick={onOpenProjects}
             >
-              {projectLabel}
+              {projectLabel ?? filterLabel}
             </Button>
           </div>
           <Tooltip content="Add project" side="bottom">
-            <IconButton
-              variant="ghost"
-              label="Add project"
-              onClick={onAddProject}
-            >
+            <IconButton variant="ghost" label="Add project" onClick={onAddProject}>
               <FolderPlus size={18} />
             </IconButton>
           </Tooltip>
         </div>
       </SidebarHeader>
 
-      <SidebarContent aria-label="Conversation history" className={styles.history}>
-        {visible.map((conversation) => (
-          <ThreadItem
-            key={conversation.id}
-            conversation={conversation}
-            active={conversation.id === activeId}
-            language={language}
-            onSelect={() => onSelectChat(conversation.id)}
-            onPin={() => onPin(conversation.id)}
-            onArchive={() => onArchive(conversation.id)}
-          />
-        ))}
-        {visible.length === 0 && (
-          <EmptyState
-            size="compact"
-            className={styles.empty}
-            title={search ? 'No matching threads' : projectId === ARCHIVED_PROJECT ? 'No archived threads' : 'No conversations yet'}
-            description={search ? 'Try a different search.' : projectId === ARCHIVED_PROJECT ? 'Archived threads appear here.' : 'Start a new chat to see it here.'}
-            icon={search ? <Search size={16} /> : projectId === ARCHIVED_PROJECT ? <Archive size={16} /> : <MessageSquare size={16} />}
-          />
-        )}
-      </SidebarContent>
+      <ConversationRows {...threadActions} conversations={visible} archived={archived} searching={Boolean(search)} />
 
-      {onOpenSettings && <SidebarFooter className={styles.footer}>
-        <SidebarItem icon={<Settings size={18} />} onClick={onOpenSettings}>
-          Settings
-        </SidebarItem>
-      </SidebarFooter>}
-
+      <SidebarFooter className={styles.footer}>
+        <SidebarItem icon={<Settings size={18} />} onClick={onOpenSettings}>Settings</SidebarItem>
+      </SidebarFooter>
     </>
   )
 }

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Archive, Check, Folder, Layers } from 'lucide-react'
-import { ALL_PROJECTS, ARCHIVED_PROJECT, CHATS_PROJECT, type ChatProject } from '../../hooks/useConversations'
+import { Check, Folder, FolderPlus } from 'lucide-react'
+import type { ChatProject } from '../../hooks/useConversations'
 import { Button } from '../ui/components/button/Button'
 import { CommandPalette, type CommandItem } from '../ui/components/command-palette/CommandPalette'
 import { Dialog } from '../ui/components/dialog/Dialog'
@@ -9,50 +9,43 @@ import styles from './ChatDialogs.module.css'
 
 interface ProjectPickerDialogProps {
   projects: ChatProject[]
-  selectedId: string
-  forNewChat?: boolean
+  selectedId: string | null
+  onAddProject: () => void
   onSelect: (id: string) => void
   onClose: () => void
-  onBack?: () => void
 }
 
 export function ProjectPickerDialog({
-  projects, selectedId, forNewChat = false, onSelect, onClose, onBack,
+  projects, selectedId, onSelect, onClose, onAddProject,
 }: ProjectPickerDialogProps) {
-  const options = [
-    { id: CHATS_PROJECT, name: 'Chats', icon: <Folder />, group: 'Projects' },
-    ...(!forNewChat ? [
-      { id: ALL_PROJECTS, name: 'All threads', icon: <Layers />, group: 'Projects' },
-      { id: ARCHIVED_PROJECT, name: 'Archived', icon: <Archive />, group: 'Projects' },
-    ] : []),
-    ...projects.map((project) => ({ ...project, icon: <Folder />, group: 'Your projects' })),
-  ]
-  const items: CommandItem[] = options.map((option) => ({
-    id: option.id,
-    label: option.name,
-    group: option.group,
-    icon: !forNewChat && option.id === selectedId ? <Check /> : option.icon,
-    onSelect: () => onSelect(option.id),
+  const items: CommandItem[] = projects.map(project => ({
+    id: project.id,
+    label: project.name,
+    group: 'Your projects',
+    icon: project.id === selectedId ? <Check /> : <Folder />,
+    trailingContent: project.id === selectedId ? 'Current project' : undefined,
+    onSelect: () => onSelect(project.id),
   }))
+  items.push({
+    id: 'add-project',
+    label: 'Add project',
+    group: projects.length ? 'Actions' : 'No projects yet',
+    icon: <FolderPlus />,
+    onSelect: onAddProject,
+  })
 
   return (
     <CommandPalette
       open
       onOpenChange={(open) => { if (!open) onClose() }}
-      onCancel={(event) => {
-        if (onBack) {
-          event.preventDefault()
-          onBack()
-        }
-      }}
-      title={forNewChat ? 'New thread in project' : 'Select project'}
+      title="Select project"
       searchLabel="Search projects"
-      placeholder="Search projects..."
-      emptyContent="No matching projects."
+      placeholder="Search projects"
+      emptyContent={projects.length ? 'No matching projects.' : 'No projects yet'}
       items={items}
       filter="substring"
       closeOnSelect={false}
-      className={styles.palette}
+      className={`${styles.palette} ${styles.projectPalette}`}
     />
   )
 }

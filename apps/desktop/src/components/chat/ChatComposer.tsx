@@ -1,22 +1,24 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Shield, Terminal } from 'lucide-react'
-import { Dropdown } from '../ui/components/dropdown/Dropdown'
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
 import { IconButton } from '../ui/components/button/Button'
 import { Textarea } from '../ui/components/input/Input'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatComposer.module.css'
-import { GitBranchSelector } from './GitBranchSelector'
+
+export interface ChatComposerHandle {
+  hasDraft: boolean
+}
 
 interface ChatComposerProps {
+  ref?: Ref<ChatComposerHandle>
   onSend: (text: string) => void
   sendOnEnter: boolean
 }
 
-export function ChatComposer({ onSend, sendOnEnter }: ChatComposerProps) {
+export function ChatComposer({ ref, onSend, sendOnEnter }: ChatComposerProps) {
   const [text, setText] = useState('')
-  const [terminalMode, setTerminalMode] = useState('sandbox')
   const textarea = useRef<HTMLTextAreaElement>(null)
   const canSend = text.trim().length > 0
+  useImperativeHandle(ref, () => ({ hasDraft: canSend }), [canSend])
 
   useLayoutEffect(() => {
     const field = textarea.current
@@ -55,7 +57,6 @@ export function ChatComposer({ onSend, sendOnEnter }: ChatComposerProps) {
   }
 
   return (
-    <div className={styles.composerSurface}>
     <form className={styles.composer} onSubmit={submit}>
       <Textarea
         ref={textarea}
@@ -83,15 +84,5 @@ export function ChatComposer({ onSend, sendOnEnter }: ChatComposerProps) {
         </Tooltip>
       </div>
     </form>
-    <div className={styles.runtimeFooter}>
-      <div className={styles.terminalSelector}>
-        <Dropdown label="Terminal execution mode (UI only)" variant="ghost" size="sm" className={styles.runtimeTrigger}
-          value={terminalMode} onValueChange={setTerminalMode}
-          leadingIcon={terminalMode === 'sandbox' ? <Shield size={14} /> : <Terminal size={14} />}
-          options={[{ value: 'sandbox', label: 'Sandbox', icon: <Shield size={14} /> }, { value: 'full', label: 'Full Access', icon: <Terminal size={14} /> }]} />
-      </div>
-      <GitBranchSelector />
-    </div>
-    </div>
   )
 }

@@ -17,7 +17,8 @@ export interface ChatProject {
 }
 
 export const ALL_PROJECTS = 'all'
-export const CHATS_PROJECT = 'chats'
+// Internal conversation bucket; it never appears in the project list.
+export const UNASSIGNED_PROJECT = 'chats'
 export const ARCHIVED_PROJECT = 'archived'
 
 const exampleBefore = [
@@ -165,15 +166,33 @@ const mockResponse: ChatMessage = {
 export function useConversations() {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [projects, setProjects] = useState<ChatProject[]>([])
-  const [projectId, setProjectId] = useState(CHATS_PROJECT)
+  const [projectId, setProjectId] = useState(ALL_PROJECTS)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState(0)
   const [draftTitle, setDraftTitle] = useState('')
 
   const active = conversations.find((conversation) => conversation.id === activeId)
 
+  // Chat sidebar filters are not workspaces. An open thread owns its Editor context.
+  const currentProjectId = active?.projectId ?? (
+    projectId === ALL_PROJECTS || projectId === ARCHIVED_PROJECT ? UNASSIGNED_PROJECT : projectId
+  )
+
+  function switchProject(id: string) {
+    if (id === currentProjectId) return
+    const latest = conversations
+      .filter(conversation => conversation.projectId === id && !conversation.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    if (latest) {
+      setProjectId(id)
+      selectChat(latest.id)
+    } else {
+      newChat(id)
+    }
+  }
+
   function newChat(targetProjectId: string) {
-    setProjectId(targetProjectId)
+    setProjectId(targetProjectId === UNASSIGNED_PROJECT ? ALL_PROJECTS : targetProjectId)
     setActiveId(null)
     setDraftTitle('')
     setDraftVersion((version) => version + 1)
@@ -223,7 +242,7 @@ export function useConversations() {
     if (activeId === id) {
       setActiveId(null)
       setDraftTitle('')
-    setDraftVersion((version) => version + 1)
+      setDraftVersion((version) => version + 1)
     }
   }
 
@@ -251,7 +270,7 @@ export function useConversations() {
     const conversation: Conversation = {
       id,
       title,
-      projectId: projectId === ALL_PROJECTS || projectId === ARCHIVED_PROJECT ? CHATS_PROJECT : projectId,
+      projectId: currentProjectId,
       updatedAt,
       messages,
       pinned: false,
@@ -259,13 +278,15 @@ export function useConversations() {
     }
     setConversations((previous) => [conversation, ...previous])
     setActiveId(id)
-    if (projectId === ARCHIVED_PROJECT) setProjectId(CHATS_PROJECT)
+    if (projectId === ARCHIVED_PROJECT) setProjectId(ALL_PROJECTS)
   }
 
   return {
     conversations,
     projects,
     projectId,
+    currentProjectId,
+    switchProject,
     setProjectId,
     active,
     draftVersion,
