@@ -1,13 +1,16 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronRight, Code, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { ChevronRight, Code, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
 import { useProjectDocument } from '../../hooks/useProjectDocument'
+import { useWorkspaceEditorModels } from '../../hooks/useWorkspaceEditorModels'
+import { svgPreviewTabId, useSvgPreviewTabs } from '../../hooks/useSvgPreviewTabs'
 import { useTerminalDecks } from '../../hooks/useTerminalDecks'
 import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
-import type { DirectoryListing, WorkspaceProject, WorkspaceResult } from '../../shared/projectWorkspace'
+import { projectAbsolutePath, type DirectoryListing, type WorkspaceProject, type WorkspaceResult } from '../../shared/projectWorkspace'
 import { rasterMediaType, sourcePreviewType } from '../../shared/projectPreview'
 import type { ProjectTabs, WorkspaceLayout } from '../../shared/workspaceState'
+import { loadEditorEngine } from '../ui/components/code-editor/editorEngine'
 import { ActivityBar } from '../ui/components/activity-bar/ActivityBar'
 import { EditorTabs } from '../ui/components/editor-tabs/EditorTabs'
 import { FileExplorer, type FileExplorerNode } from '../ui/components/file-explorer/FileExplorer'
@@ -19,6 +22,7 @@ import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import { ExplorerFileActions } from './ExplorerFileActions'
 import { WorkspaceFilePreview } from './WorkspaceFilePreview'
+import { WorkspaceSvgPreview } from './WorkspaceSvgPreview'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { TerminalPanel } from './TerminalPanel'
 import styles from './EditorWorkspace.module.css'
@@ -73,6 +77,8 @@ export function EditorWorkspace({
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
+  const [statusBarTarget, setStatusBarTarget] = useState<HTMLElement | null>(null)
+  const [breadcrumbReveal, setBreadcrumbReveal] = useState<{ projectId: string; file: string; path: string }>()
   const chatPanel = useRef<HTMLElement>(null)
   const chatId = useId()
   const [chatDragWidth, setChatDragWidth] = useState<number>()
@@ -85,6 +91,7 @@ export function EditorWorkspace({
   const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
   const renameLockRef = useRef(renameLock)
   const [backgroundRenameErrors, setBackgroundRenameErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const editorModels = useWorkspaceEditorModels(projectTabs)
   const terminals = useTerminalDecks(project)
   const terminalVisible = terminals.visible
   const terminalProject = project?.id
@@ -120,6 +127,16 @@ export function EditorWorkspace({
     onHeight: setTerminalHeight }
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
   const openProjectId = enabled && !hidden ? project?.id ?? null : null
+  const canWarmEditor = Boolean(openProjectId)
+  useEffect(() => {
+    if (!canWarmEditor) return
+    const task = window.requestIdleCallback(() => {
+      // Loads the shared tokenizer and theme without reading or opening a file.
+      // If initialization fails, opening a file retries through the same loader.
+      void loadEditorEngine().catch(() => {})
+    }, { timeout: 750 })
+    return () => window.cancelIdleCallback(task)
+  }, [canWarmEditor])
   function dismissRenameError() {
     if (!openProjectId) return
     setBackgroundRenameErrors(previous => {
@@ -141,13 +158,35 @@ export function EditorWorkspace({
       setRenameLock(undefined)
     }
   }
-  const { directories, expanded, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, root, retry, fileMoved, notice, watchError,
+  const { directories, expanded, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, retry, fileMoved, notice, watchError,
     entryCreated, fileRecycled, documentSaved, reloadDocument } = useEditorProjectFiles(
     openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
   )
+  const svg = useSvgPreviewTabs(openProjectId, tabs, active)
   const tree = useMemo(() => project && root?.ok ? [folderNode('', project.name, directories)] : [], [project, root, directories])
   const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, rowClass: styles.explorerRow })
+  function revealBreadcrumb(path: string, folder: boolean) {
+    if (!openProjectId || !active) return
+    if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
+    if (!expandToEntry(path, folder)) return
+    selection.select(path)
+    setBreadcrumbReveal({ projectId: openProjectId, file: active, path })
+  }
+  useLayoutEffect(() => {
+    if (!breadcrumbReveal) return
+    if (breadcrumbReveal.projectId !== openProjectId || breadcrumbReveal.file !== active || section !== 'explorer') {
+      setBreadcrumbReveal(undefined)
+      return
+    }
+    const row = sidebar.current?.querySelector(`[data-explorer-entry="${CSS.escape(breadcrumbReveal.path)}"]`)
+    if (row) {
+      row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      setBreadcrumbReveal(undefined)
+    }
+  }, [active, breadcrumbReveal, openProjectId, section, tree, expanded])
+
   function selectFile(id: string) {
+    svg.deselect()
     selection.select(id)
     openFile(id)
   }
@@ -156,7 +195,7 @@ export function EditorWorkspace({
     toggleFolder(id)
   }
   const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
-    onSaved: documentSaved, onClose: id => { selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+    onSaved: documentSaved, onClose: id => { svg.close(id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
   function fileLocked(relative: string, lock = renameLock) {
     return lock?.projectId === openProjectId && lock &&
       [...lock.paths].some(path => relative === path || (lock.descendants && relative.startsWith(path + '/')))
@@ -165,7 +204,7 @@ export function EditorWorkspace({
   const isRaster = Boolean(active && rasterMediaType(active))
   const previewKind = active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
-  const previewOpen = Boolean(previewKind && previewId && previewId === activePreview)
+  const previewOpen = Boolean(previewKind === 'markdown' && previewId && previewId === activePreview)
 
   function toggleFilePreview(event?: KeyboardEvent<HTMLElement>) {
     if (!previewKind || !previewId) return
@@ -174,11 +213,30 @@ export function EditorWorkspace({
           event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
       event.preventDefault()
       event.stopPropagation()
-      previewToggle.current?.focus({ preventScroll: true })
     }
+    if (previewKind === 'svg') {
+      if (active && !svg.active) svg.show(active, true)
+      return
+    }
+    if (event) previewToggle.current?.focus({ preventScroll: true })
     setActivePreview(previewOpen ? undefined : previewId)
   }
+  const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file">
+    <span aria-hidden="true" className={styles.loadingLineNumber}>1</span>
+  </div>
   const hasOpenFiles = tabs.length > 0
+  function selectEditorTab(id: string) {
+    const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
+    if (!preview) { selectFile(id); return }
+    selection.select(preview.source)
+    if (preview.source !== active) openFile(preview.source)
+    svg.show(preview.source)
+  }
+  function closeEditorTab(id: string) {
+    const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
+    if (preview) svg.close(preview.source)
+    else file.close(id)
+  }
   const terminalLabel = terminalVisible ? 'Hide terminal' : 'Open terminal'
   const terminalToggle = <Tooltip content={terminalLabel} side="bottom">
     <IconButton label="Terminal" size="sm" variant="ghost" aria-pressed={terminalVisible}
@@ -204,7 +262,7 @@ export function EditorWorkspace({
     <IconButton label="Collapse AI chat" title="Collapse AI chat" size="sm" variant="ghost" onClick={() => onLayoutChange({ editorChatOpen: false })}><PanelRight size={17} /></IconButton>
   </>
 
-  return (<>
+  return (<div className={enabled ? styles.editorFrame : styles.chatFrame} hidden={hidden}>
     <div ref={workspaceLayout} className={enabled ? styles.editorLayout : styles.chatLayout} hidden={hidden}
       data-chat-open={chatOpen} data-navigation-open={Boolean(section)}
       data-terminal-open={terminalVisible} data-terminal-maximized={maximized} data-chat-side-open={!enabled && Boolean(chatSidePanel)}
@@ -225,13 +283,13 @@ export function EditorWorkspace({
               onTreeKeyDown={selection.onKeyDown}
               getRowClass={(id, isDropTarget) => id === selection.selected && !isDropTarget
                 ? styles.explorerRow + ' ' + styles.explorerSelected : styles.explorerRow}
-              onMoved={(source, destination, folder) => { selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
+              onMoved={(source, destination, folder) => { svg.close(source, folder); selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
               onCreated={(id, folder) => { selection.select(id); entryCreated(id, folder) }}
-              onRemoved={id => { selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
+              onRemoved={id => { svg.close(id); selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
               lockRename={lockRename} renamePending={Boolean(renameLock)} onBackgroundRenameError={message => {
                 if (openProjectId) setBackgroundRenameErrors(previous => new Map(previous).set(openProjectId, message))
               }}>
-            {getRowProps => <FileExplorer className={styles.explorerTree} aria-label="Project files" nodes={tree} expanded={expanded} selected={selection.selected}
+            {getRowProps => <FileExplorer className={styles.explorerTree} aria-label="Project files" heading={null} nodes={tree} expanded={expanded} selected={selection.selected}
               onToggleFolder={selectFolder} onSelectFile={selectFile} getRowProps={getRowProps}
               empty={
                 <div className={styles.emptyNavigation}>
@@ -269,18 +327,38 @@ export function EditorWorkspace({
             setSidebarDragWidth(undefined)
             onLayoutChange({ editorSidebarWidth: Math.round(width) })
           }} />
-        <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized}>
+        <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized} onKeyDownCapture={toggleFilePreview}>
           {hasOpenFiles ? <header className={styles.editorHeader}>
-            <EditorTabs tabs={tabs.map(id => {
+            <EditorTabs tabs={tabs.flatMap(id => {
               const label = id.split('/').at(-1)!
-              return { id, label, title: id, icon: <WorkspaceFileIcon filename={label} /> }
+              const sourceTab = { id, label, tooltip: projectAbsolutePath(project, id), icon: <WorkspaceFileIcon filename={label} /> }
+              const preview = svg.tabs.find(tab => tab.source === id)
+              if (!preview) return [sourceTab]
+              const previewLabel = preview.path.split('/').at(-1) ?? preview.path
+              return [sourceTab, {
+                id: svgPreviewTabId(id), label: previewLabel, accessibleLabel: previewLabel + ' (Preview)',
+                tooltip: projectAbsolutePath(project, preview.path), icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
+              }]
             })}
-              value={active} onValueChange={selectFile} onClose={file.close} />
+              value={svg.active ? svgPreviewTabId(svg.active.source) : active}
+              onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
-          {active ? <div className={styles.fileBody} onKeyDownCapture={toggleFilePreview}>
-            <div className={styles.filePath}><div className={styles.breadcrumbs}>{active.split('/').map((part, index) => <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{index > 0 && <ChevronRight size={14} aria-hidden="true" />}{part}</span>)}</div>
-              {previewKind && <Button ref={previewToggle} size="sm" variant="ghost" aria-pressed={previewOpen}
+          {active ? <div className={styles.fileBody} hidden={Boolean(svg.active)}>
+            <div className={styles.filePath} data-editor-breadcrumb>
+              <div className={styles.breadcrumbs} aria-label="Current file path">
+                {active.split('/').map((part, index, parts) => {
+                  const relative = parts.slice(0, index + 1).join('/')
+                  return <span key={relative} className={styles.breadcrumbPart}>
+                    {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
+                    <Tooltip content={projectAbsolutePath(project, relative)} side="bottom" className={styles.breadcrumbTip}>
+                      <button type="button" className={styles.breadcrumbLabel}
+                        onClick={() => revealBreadcrumb(relative, index < parts.length - 1)}>{part}</button>
+                    </Tooltip>
+                  </span>
+                })}
+              </div>
+              {previewKind === 'markdown' && <Button ref={previewToggle} size="sm" variant="ghost" aria-pressed={previewOpen}
                 aria-keyshortcuts="Control+Shift+V" title="Toggle preview (Ctrl+Shift+V)" onClick={() => toggleFilePreview()}>
                 {previewOpen ? 'Source' : 'Preview'}
               </Button>}
@@ -297,18 +375,21 @@ export function EditorWorkspace({
               : file.text !== undefined ? <>
                 <div className={styles.sourcePane} hidden={previewOpen}>
                   <WorkspaceCodeEditor key={project?.id + ':' + active} value={file.text} filename={active}
+                    modelRetention={previewId ? editorModels.forDocument(previewId) : undefined} loadingFallback={pendingSource}
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
                     }} wordWrap={wordWrap} showToolbar={false}
+                    showStatusBar={!previewOpen && !svg.active && !maximized} statusBarTarget={statusBarTarget}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
-                {previewOpen && (previewKind === 'svg'
-                  ? <WorkspaceFilePreview kind="image" name={active.split('/').at(-1) ?? active} data={file.text} mime="image/svg+xml" />
-                  : <WorkspaceFilePreview kind="markdown" text={file.text} />)}
+                {previewOpen && <WorkspaceFilePreview kind="markdown" text={file.text} />}
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
-                !content ? <div className={styles.editorEmpty}>Loading file.</div> :
+                !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
           </div> : <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
+          {svg.active && !maximized && <WorkspaceSvgPreview key={svg.active.projectId + ':' + svg.active.source}
+            projectId={svg.active.projectId} source={svg.active.source} path={svg.active.path}
+            sourceText={file.text} onSelect={svg.page} />}
         </main>
         <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"
           onResizePreview={setChatDragWidth} onResize={width => {
@@ -335,6 +416,7 @@ export function EditorWorkspace({
           hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
       </div>}
     </div>
+    {enabled && <footer className={styles.workspaceStatus} ref={setStatusBarTarget} aria-label="Editor status" />}
       {confirmReload?.projectId === openProjectId && confirmReload?.relative === active && <Dialog open role="alertdialog" title="Discard local file edits?" size="sm" hideClose
         description="This reloads the current file from disk and discards your unsaved changes."
         onOpenChange={open => { if (!open) setConfirmReload(undefined) }}
@@ -344,5 +426,5 @@ export function EditorWorkspace({
         description="Keep TideCode open and finish saving or resolve your unsaved file edits before closing."
         onOpenChange={open => { if (!open) file.dismissCloseWarning() }}
         actions={<Button autoFocus onClick={file.dismissCloseWarning}>Keep TideCode open</Button>} />}
-  </>)
+  </div>)
 }

@@ -14,7 +14,7 @@ interface FoldHint { anchor: Element; label: string }
 export function WorkspaceCodeEditor(props: CodeEditorProps) {
   const [hint, setHint] = useState<FoldHint>()
   return <>
-    <CodeEditor {...props} detectIndentation lineNumbersMinChars={4}
+    <CodeEditor {...props} detectIndentation lineNumbersMinChars={5}
       onEditorMount={editor => {
         editor.updateOptions({
           folding: true,

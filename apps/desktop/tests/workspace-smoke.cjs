@@ -53,14 +53,24 @@ const iconCases = {
 }
 for (const filename of Object.keys(iconCases)) writeFileSync(path.join(iconDirectory, filename), '')
 writeFileSync(path.join(alpha, 'src/move-me.txt'), 'drag destination fixture')
+const longBreadcrumbName = 'long-editor-breadcrumb-segment-'.repeat(5) + 'preview.md'
+writeFileSync(path.join(alpha, 'src', longBreadcrumbName), '# Long breadcrumb fixture')
+const cacheFixture = Array.from({ length: 140 }, (_, index) => 'const cached' + index + ' = ' + index + ';').join('\n') + '\n// retained tab comment'
+writeFileSync(path.join(alpha, 'src/cache-a.ts'), cacheFixture)
+writeFileSync(path.join(alpha, 'src/cache-b.ts'), 'const otherCachedFile = true;')
 const foldingSource = 'function demo() {\n    if (true) {\n        const foldTarget = 42;\n        return foldTarget;\n    }\n    return 0;\n}\nconst stillVisible = demo();'
 writeFileSync(path.join(alpha, 'src/folding.ts'), foldingSource)
+writeFileSync(path.join(alpha, 'src/.env'), '# fixture comment\nDOT_SAMPLE_KEY=sample-value\n')
 writeFileSync(path.join(alpha, 'src/.env.local'), '# Sample only\nEXAMPLE_COLOR="blue"\n')
 writeFileSync(path.join(alpha, 'src/syntax-sample.toml'), '# Sample only\n[settings]\ncolor = "blue"\n')
 const imageFixture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRaoAAAAASUVORK5CYII=', 'base64')
 writeFileSync(path.join(alpha, 'src/preview.png'), imageFixture)
 writeFileSync(path.join(alpha, 'src/bad.png'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
 writeFileSync(path.join(alpha, 'src/preview.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect id="fixture-svg-shape" width="16" height="12" fill="green"/></svg>')
+writeFileSync(path.join(alpha, 'src/second.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="18"/>')
+writeFileSync(path.join(alpha, 'outside.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"/>')
+mkdirSync(path.join(alpha, 'src/nested-svg'))
+writeFileSync(path.join(alpha, 'src/nested-svg/inside.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"/>')
 writeFileSync(path.join(alpha, 'src/preview.md'), '# Preview fixture\n\n- One\n- Two\n\n<img id="fixture-raw-html">\n\n![Remote fixture](https://example.invalid/image.png)')
 writeFileSync(path.join(alpha, 'src/too-large.png'), Buffer.alloc(12 * 1024 * 1024 + 1))
 writeFileSync(path.join(alpha, 'src/stale.txt'), 'selected source fixture')
@@ -105,6 +115,7 @@ shell.trashItem = async filename => {
   assert.ok(!existsSync(restoreTarget))
   renameSync(absolute, restoreTarget)
 }
+let documentReads = 0
 let delayPreview = false
 let releasePreview
 let delaySave = false
@@ -122,6 +133,7 @@ dialog.showOpenDialog = async (owner, options) => {
 const register = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, listener) => register(channel, async (event, ...args) => {
   if (channel === 'tidecode:projects:directory') directoryRequests.push(args)
+  if (channel === 'tidecode:projects:document') documentReads++
   if (channel === 'tidecode:projects:watch') watchRequests.push(args)
   if (channel === 'tidecode:projects:unwatch') stoppedSubscriptions.push(args[0])
   if (channel === 'tidecode:projects:save-document' && delaySave) {
@@ -355,6 +367,17 @@ app.whenReady().then(async () => {
   }
   const dialogTextHas = value => js(`document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(value)})`)
   const hasExplorerText = value => `document.querySelector('[aria-label="Project files"]')?.innerText.includes(${JSON.stringify(value)})`
+  const editorControlsRect = (chatOpen) => js(`['Terminal', '${chatOpen ? 'Collapse' : 'Open'} AI chat'].map(label => {
+    const button = [...document.querySelectorAll('button[aria-label="' + label + '"]')]
+      .find(candidate => candidate.getClientRects().length > 0)
+    const { x, y, width, height } = button.getBoundingClientRect()
+    return [x, y, width, height]
+  })`)
+  const assertEditorControlPositions = async (openRects, message) => {
+    const closedRects = await editorControlsRect(false)
+    assert.ok(closedRects.every((rect, i) => rect.every((value, axis) =>
+      Math.abs(value - openRects[i][axis]) < 0.5)), message + ': ' + JSON.stringify({ openRects, closedRects }))
+  }
   const hasEmptyEditorSurface = () => js(`(() => {
     const editor = document.querySelector('main[data-empty="true"]')
     if (!editor || !editor.innerText.includes('No file open') || editor.querySelector('header, [aria-label="Open files"]')) return false
@@ -403,7 +426,7 @@ app.whenReady().then(async () => {
   const fileTabPaint = label => js(`(() => {
     const tab = ${fileTab(label)}
     return { focused: document.activeElement === tab, pressed: tab.getAttribute('aria-pressed'),
-      outline: getComputedStyle(tab).outlineStyle, top: getComputedStyle(tab.parentElement).borderTopColor,
+      outline: getComputedStyle(tab).outlineStyle, top: getComputedStyle(tab.closest('[data-active]')).borderTopColor,
       input: document.documentElement.dataset.ssInput, nativeFocusVisible: tab.matches(':focus-visible') }
   })()`)
   const clickFileTab = async (label, nearTop = false) => {
@@ -445,7 +468,7 @@ app.whenReady().then(async () => {
   const fileMetrics = label => js(`(() => {
     const row = ${explorerRow(label)}
     const button = ${fileTab(label)}
-    const tab = button?.parentElement
+    const tab = button?.closest('[data-active]')
     const rename = document.querySelector(${JSON.stringify(renameField)})
     const box = el => {
       const r = el.getBoundingClientRect()
@@ -472,7 +495,7 @@ app.whenReady().then(async () => {
       const icon = button.querySelector('svg')
       const text = button.lastElementChild
       const rgb = el => getComputedStyle(el).color.match(/[0-9]+/g).slice(0, 3).map(Number)
-      const bg = getComputedStyle(${inTab} ? button.parentElement : button).backgroundColor.match(/[0-9]+/g).slice(0, 3).map(Number)
+      const bg = getComputedStyle(${inTab} ? button.closest('[data-active]') : button).backgroundColor.match(/[0-9]+/g).slice(0, 3).map(Number)
       const bounds = el => {
         const r = el.getBoundingClientRect()
         return { x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.right) - Math.floor(r.left),
@@ -612,6 +635,26 @@ app.whenReady().then(async () => {
     for (let attempt = 0; folderPicks.length && attempt < 30; attempt++) await wait(100)
     assert.equal(folderPicks.length, 0, 'The Add Project action must call the native picker')
   }
+  const verifyFirstSyntaxPaint = async (open, probe, description) => {
+    await js(`(() => {
+      const frames = window.firstTidecodeSyntaxFrames = [];
+      function inspect() {
+        const lines = [...document.querySelectorAll('main .monaco-editor .view-line')];
+        if (lines.some(line => line.textContent.includes(${JSON.stringify(probe)}))) {
+          frames.push(lines.slice(0, 12).map(line => [...line.querySelectorAll('span[class]')]
+            .filter(token => token.textContent.trim())
+            .map(token => [token.textContent, getComputedStyle(token).color])));
+        }
+        if (frames.length < 10) requestAnimationFrame(inspect);
+      }
+      requestAnimationFrame(inspect);
+    })()`)
+    await open()
+    await until('window.firstTidecodeSyntaxFrames.length === 10', description + ' renders', 120)
+    const frames = await js('window.firstTidecodeSyntaxFrames')
+    assert.ok(new Set(frames[0].flat().map(([, color]) => color)).size > 1, description + ' starts colored')
+    for (const frame of frames.slice(1)) assert.deepEqual(frame, frames[0], description + ' does not recolor after first paint')
+  }
   const previewHas = value => `[...document.querySelectorAll('main .monaco-editor .view-lines')].some(el =>
     !el.closest('[aria-label="AI conversation"]') && el.textContent.includes(${JSON.stringify(value)}))`
   const waitForThread = async title => {
@@ -648,12 +691,128 @@ app.whenReady().then(async () => {
     await type('Message', 'Unassigned thread')
     await click('Send message')
     await waitForThread('Unassigned thread')
+    await until(`document.querySelectorAll('[aria-label="Assistant"] button[aria-label="Expand diagram"]').length === 2`,
+      'Both chat diagrams retain their viewer controls')
+    assert.deepEqual(await js(`(() => {
+      const title = document.querySelector('[aria-label="Assistant"] [data-diagram-title]')
+      const header = title.parentElement.getBoundingClientRect()
+      const card = title.parentElement.parentElement.getBoundingClientRect()
+      return [header.top - card.top, header.left - card.left, card.right - header.right].map(Math.round)
+    })()`), [9, 9, 9], 'Mini toolbar has matching top and side insets')
+    assert.equal(await js(`getComputedStyle(document.querySelector('[aria-label="Assistant"] [data-diagram-title]')).paddingInlineStart`),
+      '7px', 'The inline Diagram label balances the icon’s inset on the right')
+    assert.deepEqual(await js(`(() => {
+      const canvas = document.querySelector('[aria-label="Assistant"] [aria-label^="Diagram canvas"]')
+      const card = canvas.parentElement
+      const header = card.querySelector('[data-diagram-title]').parentElement
+      const original = canvas.style.height
+      try {
+        canvas.style.height = '132px'
+        const compact = canvas.getBoundingClientRect()
+        return [compact.height, Math.round(compact.top - header.getBoundingClientRect().bottom)]
+      } finally {
+        canvas.style.height = original
+      }
+    })()`), [132, 4], 'Inline diagrams can shrink and have a compact toolbar gap')
+    assert.ok(!await js(`[...document.querySelectorAll('[aria-label="Assistant"] button')].some(button => button.textContent.trim() === 'Source')`),
+      'Chat diagrams do not offer a Source button')
+    assert.ok(await js(`(() => {
+      const titles = [...document.querySelectorAll('[aria-label="Assistant"] [data-diagram-title]')]
+      return titles.length === 2 && titles.every(title => title.getClientRects().length > 0)
+    })()`), 'Chat diagrams show the heading in the inline toolbar')
+    await js(`(() => {
+      const expand = document.querySelector('[aria-label="Assistant"] button[aria-label="Expand diagram"]')
+      const toolbar = expand.parentElement.parentElement.parentElement
+      const card = toolbar.parentElement.parentElement
+      window.tidecodeToolbarFixture = { card, previous: card.style.inlineSize, toolbar }
+      card.style.inlineSize = '220px'
+    })()`)
+    await until(`!!window.tidecodeToolbarFixture.toolbar.querySelector('button[aria-label="More diagram actions"]').getClientRects().length`,
+      'A narrow diagram shows the More menu')
+    const narrow = await js(`(() => {
+      const { toolbar } = window.tidecodeToolbarFixture
+      const buttons = [...toolbar.querySelectorAll('button')].filter(button => button.getClientRects().length)
+      const bounds = toolbar.getBoundingClientRect()
+      return {
+        labels: buttons.map(button => button.getAttribute('aria-label')),
+        rows: new Set(buttons.map(button => Math.round(button.getBoundingClientRect().top))).size,
+        allFit: buttons.every(button => button.getBoundingClientRect().right <= bounds.right + 1),
+        percentage: toolbar.querySelector('[aria-live="polite"]').textContent
+      }
+    })()`)
+    assert.deepEqual(narrow.labels, ['Zoom out', 'Zoom in', 'More diagram actions', 'Expand diagram'])
+    assert.equal(narrow.rows, 1)
+    assert.ok(narrow.allFit && /%$/.test(narrow.percentage), 'Core controls and Zoom percentage stay visible')
+    await js(`window.tidecodeToolbarFixture.toolbar.querySelector('button[aria-label="More diagram actions"]').click()`)
+    await until(`!!document.querySelector('[role="menu"][aria-label="More diagram actions"]:popover-open')`,
+      'The overflow menu opens below the diagram toolbar')
+    const menu = '[role="menu"][aria-label="More diagram actions"] [role="menuitem"]'
+    assert.deepEqual(await js(`[...document.querySelectorAll(${JSON.stringify(menu)})].map(item => item.textContent.trim())`),
+      ['Fit and center', 'Copy as image', 'Save image'])
+    await clickText(menu, 'Fit and center')
+    await until(`!document.querySelector('[role="menu"][aria-label="More diagram actions"]:popover-open')`, 'Fit closes the menu after selection')
+    await js(`(() => {
+      const { card, previous } = window.tidecodeToolbarFixture
+      card.style.inlineSize = '460px'
+    })()`)
+    await until(`!window.tidecodeToolbarFixture.toolbar.querySelector('button[aria-label="More diagram actions"]').getClientRects().length &&
+      !!window.tidecodeToolbarFixture.toolbar.querySelector('button[aria-label="Save image"]').getClientRects().length`,
+      'With space, image actions return to the toolbar')
+    assert.ok(await js(`(() => {
+      const { toolbar } = window.tidecodeToolbarFixture
+      const labels = ['Zoom out', 'Zoom in', 'Fit and center', 'Copy as image', 'Save image', 'Expand diagram']
+      const buttons = labels.map(label => toolbar.querySelector('button[aria-label="' + label + '"]'))
+      return buttons.every(button => button?.getClientRects().length) &&
+        new Set(buttons.map(button => getComputedStyle(button).borderTopLeftRadius)).size === 1
+    })()`), 'All diagram actions share the zoom buttons’ hover radius')
+    await js(`(() => {
+      const { card, previous } = window.tidecodeToolbarFixture
+      card.style.inlineSize = previous
+      delete window.tidecodeToolbarFixture
+    })()`)
     await checkResizeDivider('Resize sidebar', 1)
 
     await selectView('Editor View', 'editor')
     assert.ok(await js("!!document.querySelector('nav[aria-label=\"Workspace activity\"]')"))
     assert.ok(await hasEmptyEditorSurface(), 'Without files the center should reach the top, while the surrounding frame keeps its border')
+    const workspaceHeaderColors = () => js(`(() => {
+      const chat = document.querySelector('[data-editor-chat="true"] > header')
+      function paintedBackground(element) {
+        while (element && getComputedStyle(element).backgroundColor === 'rgba(0, 0, 0, 0)') {
+          element = element.parentElement
+        }
+        return element && getComputedStyle(element).backgroundColor
+      }
+      const rail = document.querySelector('[aria-label="Workspace activity"]')
+      return [paintedBackground(chat), paintedBackground(chat.parentElement), paintedBackground(rail)]
+    })()`)
+    const workspaceChromeReference = (variable) => js(`(() => {
+      const reference = document.createElement('span')
+      reference.style.backgroundColor = 'var(' + ${JSON.stringify(variable)} + ')'
+      document.body.append(reference)
+      const color = getComputedStyle(reference).backgroundColor
+      reference.remove()
+      return color
+    })()`)
+    const originalTheme = await js('document.documentElement.dataset.theme')
+    const lightHeaders = await workspaceHeaderColors()
+    const lightChatSurface = await workspaceChromeReference('--ss-bg')
+    assert.deepEqual(lightHeaders, [lightChatSurface, lightChatSurface, await workspaceChromeReference('--ss-panel-2')],
+      'In light mode the AI Chat header matches its body and the rail keeps its own surface')
+    await js("document.documentElement.dataset.theme = 'dark'")
+    const darkHeaders = await workspaceHeaderColors()
+    const darkChatSurface = await workspaceChromeReference('--ss-bg')
+    assert.deepEqual(darkHeaders, [darkChatSurface, darkChatSurface, await workspaceChromeReference('--ss-panel')],
+      'In dark mode the AI Chat header matches its body and the rail keeps its darker surface')
+    await js(`document.documentElement.dataset.theme = ${JSON.stringify(originalTheme)}`)
+    assert.ok(await js(`document.querySelector('footer[aria-label="Editor status"]').textContent === ''`),
+      'The workspace status has no file details before a file opens')
+    assert.equal(await js(`getComputedStyle(document.querySelector('[data-editor-chat="true"] > header')).borderBottomColor`),
+      'rgba(0, 0, 0, 0)', 'The Editor AI Chat header has no visible bottom line')
+    const emptyEditorControls = await editorControlsRect(true)
     await click('Collapse AI chat')
+    await assertEditorControlPositions(emptyEditorControls,
+      'Collapsing chat keeps Terminal and AI Chat in place without any open files')
     assert.ok(await hasEmptyEditorSurface(), 'Reopening the AI pane must not require an empty editor tab strip')
     await click('Open AI chat')
     await checkResizeDivider('Resize sidebar', 1)
@@ -662,9 +821,8 @@ app.whenReady().then(async () => {
     const railButtons = await js(`[...document.querySelectorAll('[aria-label="Workspace activity"] button')]
       .map(button => button.getAttribute('aria-label'))`)
     assert.deepEqual(railButtons, ['Explorer', 'Search', 'Source Control', 'Projects', 'Settings'])
-    const explorerHeader = await js(`[...document.querySelectorAll('header')].find(header =>
-      header.textContent.trim() === 'Explorer')?.querySelectorAll('button').length`)
-    assert.equal(explorerHeader, 0)
+    assert.ok(!await js(`document.querySelector('[aria-label="Project files"] > header')`),
+      'Explorer keeps its accessible name without a title-only row')
     assert.ok(await noMockComposerControls())
     assert.ok(!await composerHasHint())
     await click('Projects')
@@ -690,9 +848,39 @@ app.whenReady().then(async () => {
     await click('Projects')
     await pick(null)
     assert.ok(await dialogTextHas('No projects yet'))
+    let syntaxModuleLoaded = false
+    if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+    const onSyntaxModule = (_event, method, params) => {
+      if (method === 'Debugger.scriptParsed' && params.url.includes('/github-light-')) syntaxModuleLoaded = true
+    }
+    win.webContents.debugger.on('message', onSyntaxModule)
+    await win.webContents.debugger.sendCommand('Debugger.enable')
     await pick(alpha)
     await until(hasExplorerText('src'), 'The chosen project root should load immediately')
+    assert.ok(await js(`(() => {
+      const tree = document.querySelector('[aria-label="Project files"]')
+      const root = tree.querySelector('button[data-explorer-entry=""]')
+      return root?.textContent.trim() === 'Alpha' && Math.abs(root.getBoundingClientRect().top - tree.getBoundingClientRect().top) < 0.5
+    })()`), 'The project root starts at the top of Explorer without unused header space')
     assert.ok(await hasEmptyEditorSurface(), 'A project with no open files should also have no tab header')
+    for (let attempt = 0; !syntaxModuleLoaded && attempt < 80; attempt++) await wait(50)
+    win.webContents.debugger.off('message', onSyntaxModule)
+    await win.webContents.debugger.sendCommand('Debugger.disable')
+    assert.ok(syntaxModuleLoaded, 'An idle project warms up editor syntax without opening a file')
+    assert.equal(documentReads, 0, 'Warm-up must never pre-read project files')
+    const workspaceBodyColors = () => js(`(() => {
+      const files = document.querySelector('[aria-label="Project files"] > [data-empty="false"]')
+      let chat = document.querySelector('[data-editor-chat="true"] [aria-label="Conversation"]')
+      while (chat && getComputedStyle(chat).backgroundColor === 'rgba(0, 0, 0, 0)') chat = chat.parentElement
+      return [files && getComputedStyle(files).backgroundColor, chat && getComputedStyle(chat).backgroundColor]
+    })()`)
+    const bodyTheme = await js('document.documentElement.dataset.theme')
+    for (const theme of ['light', 'dark']) {
+      await js(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`)
+      const [files, chat] = await workspaceBodyColors()
+      assert.ok(files && files === chat, 'AI Chat body matches the populated file list in ' + theme + ' mode')
+    }
+    await js(`document.documentElement.dataset.theme = ${JSON.stringify(bodyTheme)}`)
     assert.ok(existsSync(catalog))
     assert.ok(!await js(hasExplorerText('main.ts')))
     assert.ok(!await js(hasExplorerText('linked-folder')))
@@ -741,6 +929,51 @@ app.whenReady().then(async () => {
     assert.ok(await hasEmptyEditorSurface())
     await pressExplorerKey('Enter', 13)
     assert.ok(!await hasEmptyEditorSurface(), 'Enter opens the keyboard-selected file')
+    const stripTheme = await js('document.documentElement.dataset.theme')
+    for (const theme of ['light', 'dark']) {
+      await js(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`)
+      const stripColor = await js(`getComputedStyle(document.querySelector('[aria-label="Open files"]').parentElement).backgroundColor`)
+      assert.equal(stripColor, (await workspaceHeaderColors())[2], 'The tab strip matches the icon rail in ' + theme + ' mode')
+    }
+    await js(`document.documentElement.dataset.theme = ${JSON.stringify(stripTheme)}`)
+    const tabSeam = await js(`(() => {
+      const strip = document.querySelector('[aria-label="Open files"]')
+      const header = strip.parentElement
+      const active = strip.querySelector('[data-active="true"]')
+      const breadcrumb = document.querySelector('[data-editor-breadcrumb]')
+      return {
+        touchesEditor: Math.abs(active.getBoundingClientRect().bottom - breadcrumb.getBoundingClientRect().top) < 0.5,
+        headerHasDivider: getComputedStyle(header).boxShadow !== 'none',
+        stripIsTransparent: getComputedStyle(strip).backgroundColor === 'rgba(0, 0, 0, 0)',
+        tabPaintsThrough: getComputedStyle(active).backgroundClip === 'border-box',
+        topAccent: getComputedStyle(active).borderTopColor !== 'rgba(0, 0, 0, 0)'
+      }
+    })()`)
+    assert.deepEqual(tabSeam, { touchesEditor: true, headerHasDivider: true, stripIsTransparent: true,
+      tabPaintsThrough: true, topAccent: true }, 'Only the active tab background bridges the editor divider')
+    const statusTest = 'footer[aria-label="Editor status"]'
+    const statusHas = text => `document.querySelector(${JSON.stringify(statusTest)}).textContent.includes(${JSON.stringify(text)})`
+    const statusFits = () => js(`(() => {
+      const footer = document.querySelector(${JSON.stringify(statusTest)})
+      const workspace = footer.previousElementSibling
+      const a = footer.getBoundingClientRect(), b = workspace.getBoundingClientRect()
+      const close = (x, y) => Math.abs(x - y) < 0.5
+      return a.height > 0 && close(a.left, b.left) && close(a.right, b.right) &&
+        close(a.top, b.bottom) && close(a.bottom, footer.parentElement.getBoundingClientRect().bottom)
+    })()`)
+    assert.ok(await statusFits(), 'The footer is below the grid and spans its full width')
+    await until(statusHas('Ln 1, Col 1'), 'The first source file publishes its cursor position')
+    assert.ok(await js(`!document.querySelector('main [data-code-editor]').textContent.includes('Ln 1, Col 1')`),
+      'There is no duplicate status inside the source editor')
+    await js("document.querySelector('main .monaco-editor textarea, main .monaco-editor .native-edit-context, main .monaco-editor [contenteditable]').focus()")
+    await pressExplorerKey('ArrowDown', 40)
+    await until(statusHas('Ln 2, Col 1'), 'The workspace status follows the live cursor')
+    const fileEditorControls = await editorControlsRect(true)
+    await click('Collapse AI chat')
+    await assertEditorControlPositions(fileEditorControls,
+      'Collapsing chat keeps Terminal and AI Chat in place with file tabs open')
+    assert.ok(await statusFits(), 'Collapsing AI Chat leaves the footer spanning the workspace')
+    await click('Open AI chat')
     await js(`document.documentElement.dataset.theme = 'dark'`)
     await clickExplorerPoint('scroll-fixture.txt')
     const darkFile = await rowSurface('scroll-fixture.txt')
@@ -769,15 +1002,15 @@ app.whenReady().then(async () => {
     await clickText('[aria-label="Project files"] button', '.ENV.local')
     const centers = await js(`(() => {
       const middle = element => { const r = element.getBoundingClientRect(); return r.top + r.height / 2 }
-      const header = document.querySelector('[aria-label="Project files"] > header')
       const button = ${fileTab('.ENV.local')}
-      const row = middle(button.parentElement)
-      return [middle(header.firstElementChild) - middle(header), middle(button.lastElementChild) - row,
-        middle(button.querySelector('svg')) - row, middle(button.nextElementSibling) - row]
+      const tab = button.closest('[data-active]')
+      const row = middle(tab)
+      return [middle(button.lastElementChild) - row,
+        middle(button.querySelector('svg')) - row, middle(tab.querySelector('button[aria-label^="Close "]')) - row]
     })()`)
     assert.ok(centers.every(delta => Math.abs(delta) < 0.6),
-      'Explorer title, tab text, glyph and close button must be vertically centered: ' + JSON.stringify(centers))
-    console.log('Explorer header and file tab center offsets (CSS px):', JSON.stringify(centers))
+      'Tab text, glyph and close button must be vertically centered: ' + JSON.stringify(centers))
+    console.log('File tab center offsets (CSS px):', JSON.stringify(centers))
     assert.deepEqual(await js(`(() => {
       const measure = glyph => [glyph.dataset.fileIcon, Number(glyph.getAttribute('width')), getComputedStyle(glyph).color,
         glyph.querySelector('path')?.getAttribute('d')]
@@ -963,7 +1196,7 @@ app.whenReady().then(async () => {
     await until(hasExplorerText('nested.txt'), 'Renamed folder stays expanded')
     assert.equal(readFileSync(path.join(alpha, 'renamed-folder/nested.txt'), 'utf8'), 'nested file content')
     assert.ok(!existsSync(path.join(alpha, 'created-folder')))
-    await until("document.querySelector('[aria-label=\"Open files\"] button[aria-pressed=\"true\"]')?.title === 'renamed-folder/nested.txt'", 'The active tab rebinds to the new relative path')
+    await until("document.querySelector('[aria-label=\"Open files\"] button[aria-pressed=\"true\"]')?.dataset.tabId === 'renamed-folder/nested.txt'", 'The active tab rebinds to the new relative path')
     await until(previewHas('nested'), 'The active tab reopens the same contents at its new path')
     writeFileSync(path.join(alpha, 'renamed-folder/watched-after-rename.txt'), 'watch me')
     await until(hasExplorerText('watched-after-rename.txt'), 'Live Explorer watches follow the renamed folder')
@@ -1006,8 +1239,9 @@ app.whenReady().then(async () => {
     await clickText('[aria-label="Project files"] button', 'many-files')
     await openProjectFile('main.ts')
     await until(previewHas('42'), 'Expected first folder preview')
+    await until(statusHas('TypeScript'), 'The workspace status switches to the active file language')
     assert.ok(directoryRequests.some(([, relative]) => relative === 'src'))
-    await openProjectFile('folding.ts')
+    await verifyFirstSyntaxPaint(() => openProjectFile('folding.ts'), 'function demo', 'TypeScript')
     await until(previewHas('foldTarget'), 'Fold fixture source is visible')
     await until("document.querySelectorAll('main .core-guide-indent').length >= 2", 'Nested source shows indentation guides')
     const guideColumns = await js(`[...new Set([...document.querySelectorAll('main .core-guide-indent')]
@@ -1028,8 +1262,52 @@ app.whenReady().then(async () => {
       const canvas = document.createElement('canvas').getContext('2d')
       canvas.font = style.fontSize + ' ' + style.fontFamily
       const digit = canvas.measureText('0').width
-      return Math.abs(line.getBoundingClientRect().width - 4 * digit) < 3
-    })()`), 'The workspace line-number gutter reserves four character widths')
+      return Math.abs(line.getBoundingClientRect().width - 5 * digit) < 3
+    })()`), 'The workspace line-number gutter reserves five character widths')
+    const tooltipPoint = await js(`(() => {
+      const tab = document.querySelector('[data-tab-id="src/folding.ts"]')
+      const rect = tab.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, native: tab.title }
+    })()`)
+    assert.equal(tooltipPoint.native, '', 'The tab has no native tooltip')
+    await mouse('mouseMoved', tooltipPoint.x, tooltipPoint.y)
+    await until(`[...document.querySelectorAll('[role=tooltip]:popover-open')].some(tip =>
+      tip.textContent === ${JSON.stringify(path.join(alpha, 'src/folding.ts'))})`, 'Tab hover shows the absolute path in the shared tooltip')
+    for (const [index, expectedPath] of [path.join(alpha, 'src'), path.join(alpha, 'src/folding.ts')].entries()) {
+      const crumbPoint = await js(`(() => {
+        const crumb = document.querySelectorAll('[data-editor-breadcrumb] [data-ss-tooltip-trigger]')[${index}]
+        const rect = crumb.getBoundingClientRect()
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      })()`)
+      await mouse('mouseMoved', crumbPoint.x, crumbPoint.y)
+      await until(`[...document.querySelectorAll('[data-editor-breadcrumb] [role=tooltip]:popover-open')]
+        .some(tip => tip.textContent === ${JSON.stringify(expectedPath)})`, 'Breadcrumb segment shows only its absolute path')
+      assert.ok(await js(`(() => {
+        const label = document.querySelectorAll('[data-editor-breadcrumb] [data-ss-tooltip-trigger] button')[${index}]
+        const style = getComputedStyle(label)
+        const path = label.closest('[aria-label="Current file path"]')
+        const resting = getComputedStyle(path).color
+        const labels = [...path.querySelectorAll('button')]
+        const divider = path.querySelector('svg')
+        return label.matches(':hover') && style.textDecorationLine === 'none' &&
+          style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.color !== resting &&
+          labels.every((entry, i) => getComputedStyle(entry).color === (i <= ${index} ? style.color : resting)) &&
+          getComputedStyle(divider).color === (${index} === 0 ? resting : style.color)
+      })()`), 'Only the hovered breadcrumb prefix and its dividers brighten')
+    }
+    await js(`document.querySelector('[data-explorer-entry="src"]').click()`)
+    await until(`!document.querySelector('[data-explorer-entry="src/folding.ts"]')`, 'Collapse the active file’s parent')
+    await js(`document.querySelector('nav[aria-label="Workspace activity"] button[aria-label="Explorer"]').click()`)
+    await until(`!document.querySelector('[aria-label="Project files"]')`, 'Hide Explorer before revealing the breadcrumb')
+    await js(`document.querySelector('[data-editor-breadcrumb] button').click()`)
+    await until(`document.querySelector('[data-explorer-entry="src"]')?.getAttribute('aria-expanded') === 'true' &&
+      document.querySelector('[data-explorer-entry="src/folding.ts"]') &&
+      document.querySelector('[data-explorer-entry="src"]')?.className.includes('explorerSelected')`,
+      'A folder breadcrumb expands and selects the folder in Explorer')
+    await js(`[...document.querySelectorAll('[data-editor-breadcrumb] [data-ss-tooltip-trigger] button')].at(-1).focus()`)
+    await pressExplorerKey('Enter', 13)
+    await until(`document.querySelector('[data-explorer-entry="src/folding.ts"]')?.getAttribute('aria-current') === 'true'`,
+      'Enter on the filename breadcrumb selects the active file without replacing its tab')
     const firstColors = await displayColors()
     assert.ok(firstColors[0] && firstColors.every(color => color === firstColors[0]), 'Light breadcrumb, editor, and gutter match')
     const oldTheme = await js("document.documentElement.dataset.theme")
@@ -1058,7 +1336,72 @@ app.whenReady().then(async () => {
     await mouse('mouseReleased', expand.x, expand.y)
     await until(previewHas('foldTarget'), 'Clicking the collapsed chevron restores the code')
     assert.equal(readFileSync(path.join(alpha, 'src/folding.ts'), 'utf8'), foldingSource, 'Folding never writes the file')
+    const editorGeometry = () => js(`(() => {
+      const breadcrumb = document.querySelector('[data-editor-breadcrumb]').getBoundingClientRect()
+      const lines = document.querySelector('main .monaco-editor .view-lines').getBoundingClientRect()
+      return [breadcrumb.height, lines.top, lines.left]
+    })()`)
+    const originalGeometry = await editorGeometry()
+    assert.ok(originalGeometry[0] < 28, 'The breadcrumb keeps its original compact text-row height')
+    releasePreview = undefined
+    delayPreview = true
+    await openProjectFile(longBreadcrumbName)
+    await until("!!document.querySelector('main [data-source-loading]')", 'The next file shows the editor shell during its read')
+    assert.ok(!await js("/Loading (file|editor)/i.test(document.querySelector('main').innerText)"),
+      'The editor shell has no visible loading message')
+    for (let attempt = 0; !releasePreview && attempt < 50; attempt++) await wait(20)
+    assert.ok(releasePreview, 'The read is held while measuring the loading state')
+    assert.equal(await js("document.querySelector('[data-editor-breadcrumb]').getBoundingClientRect().height"), originalGeometry[0],
+      'The compact breadcrumb keeps its height while the next file is loading')
+    releasePreview()
+    await until(previewHas('Long'), 'A long Markdown filename is open in the source editor')
+    assert.ok(await js("!!document.querySelector('[data-editor-breadcrumb] button[aria-keyshortcuts]')"))
+    assert.deepEqual(await editorGeometry(), originalGeometry, 'A long path and Preview button do not shift the editor')
+    await click('Close ' + longBreadcrumbName)
     await click('Close folding.ts')
+
+    await verifyFirstSyntaxPaint(() => clickText('[data-explorer-entry="src/.env"]', '.env'), 'DOT_SAMPLE_KEY', '.env')
+    await click('Close .env')
+
+    await openProjectFile('cache-a.ts')
+    await until(previewHas('cached0'), 'Long cache fixture opens')
+    await js("document.querySelector('main .monaco-editor textarea, main .monaco-editor .native-edit-context, main .monaco-editor [contenteditable]').focus()")
+    const endOfFile = { key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: 2 }
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...endOfFile, type: 'rawKeyDown' })
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...endOfFile, type: 'keyUp' })
+    await until(previewHas('retained'), 'Scroll to the bottom of the first tab')
+    const commentColorExpression = `(() => {
+      const line = [...document.querySelectorAll('main .monaco-editor .view-line')]
+        .find(entry => entry.textContent.includes('retained'))
+      const token = [...line?.querySelectorAll('span[class^="mtk"]') ?? []]
+        .find(entry => entry.textContent.includes('retained'))
+      return token ? getComputedStyle(token).color : null
+    })()`
+    await until(commentColorExpression, 'TypeScript comment is tokenized')
+    const commentColor = await js(commentColorExpression)
+    await openProjectFile('cache-b.ts')
+    await until(previewHas('otherCachedFile'), 'Switch to a second text tab')
+    const modifiedCacheFixture = cacheFixture.replace('cached139', 'updated139')
+    releasePreview = undefined
+    delayPreview = true
+    await clickFileTab('cache-a.ts')
+    try {
+      await until(previewHas('cached139'), 'Warm tab shows cached content at its saved scroll position before the disk check finishes')
+    } catch (error) {
+      console.error('Warm tab state:', await js("document.querySelector('main')?.innerText.slice(0, 450)"))
+      throw error
+    }
+    assert.ok(!await js("document.querySelector('main [data-source-loading]')"), 'A cached document does not show the loading shell')
+    assert.equal(await js(commentColorExpression), commentColor, 'A cached model keeps its comment highlighting on first render')
+    assert.ok(readFileSync(path.join(alpha, 'src/cache-a.ts'), 'utf8').endsWith('// retained tab comment'))
+    for (let attempt = 0; !releasePreview && attempt < 50; attempt++) await wait(20)
+    assert.ok(releasePreview, 'Warm tab still verifies the disk version')
+    writeFileSync(path.join(alpha, 'src/cache-a.ts'), modifiedCacheFixture)
+    releasePreview()
+    await until(previewHas('updated139'), 'Background verification applies an external edit to the warm tab')
+    await click('Close cache-a.ts')
+    await click('Close cache-b.ts')
+
     const sourceTokenColors = filename => js(`(() => {
       const lines = [...document.querySelectorAll('main .monaco-editor .view-line')]
       const line = lines.find(item => item.textContent.includes(${JSON.stringify(filename)}))
@@ -1095,12 +1438,75 @@ app.whenReady().then(async () => {
     }
     await openProjectFile('preview.svg')
     await until(previewHas('fixture-svg-shape'), 'SVG opens in source mode first')
-    await js("document.querySelector('main button[aria-keyshortcuts]')?.focus()")
+    assert.ok(!await js("Boolean(document.querySelector('main [data-editor-breadcrumb] button[aria-keyshortcuts]'))"),
+      'SVG source has no Preview button')
+    const previewButtons = '[aria-label="Open files"] [data-tab-id^="svg-preview:"]'
+    const previewImage = '[aria-label="SVG preview"] img'
+    await js(`document.querySelector('[data-tab-id="src/preview.svg"]').focus()`)
     await togglePreviewShortcut()
-    await until("document.querySelector('[aria-label=\"Image preview\"] img')?.naturalWidth === 16", 'Ctrl+Shift+V displays SVG in an image')
-    assert.ok(!await js("document.querySelector('#fixture-svg-shape')"), 'SVG markup is never inserted into the app DOM')
+    await until(`document.querySelector(${JSON.stringify(previewImage)})?.naturalWidth === 16`, 'Ctrl+Shift+V opens the SVG image in a separate tab')
+    assert.ok(await js(`Boolean(document.querySelector('[data-tab-id="src/preview.svg"]') &&
+      document.querySelector('[aria-label="preview.svg (Preview)"][aria-pressed="true"] .lucide-eye'))`))
+    assert.ok(!await js("Boolean(document.querySelector('#fixture-svg-shape'))"), 'SVG markup is never inserted into the app DOM')
+    assert.ok(await js(`(() => {
+      const tab = document.querySelector('[aria-label="preview.svg (Preview)"][aria-pressed="true"]')
+      const eye = tab.querySelector('.lucide-eye')
+      const tabFrame = tab.closest('[data-active]')
+      const root = document.documentElement
+      const initialTheme = root.dataset.theme
+      try {
+        return tab.textContent.trim() === 'preview.svg' && ['light', 'dark'].every(theme => {
+          root.dataset.theme = theme
+          return getComputedStyle(eye).stroke === getComputedStyle(tabFrame).borderTopColor &&
+            getComputedStyle(eye).stroke !== getComputedStyle(tab).color
+        })
+      } finally {
+        root.dataset.theme = initialTheme
+      }
+    })()`), 'The preview tab displays only its filename and its eye uses the active accent in both themes')
+    const svgView = '[aria-label="SVG preview"]'
+    assert.deepEqual(await js(`[...document.querySelectorAll(${JSON.stringify(svgView + ' button')})].map(button => button.getAttribute('aria-label'))
+      .filter(label => !label.includes('SVG'))`), ['Zoom out', 'Zoom in', 'Fit and center', 'More diagram actions'])
+    assert.ok(!await js(`[...document.querySelectorAll(${JSON.stringify(svgView + ' button')})].some(button =>
+      /Copy as image|Save image|Expand diagram|More diagram actions/.test(button.getAttribute('aria-label')) && button.getClientRects().length)`),
+      'The SVG viewer omits image export, expand, and overflow buttons')
+    await until(`document.querySelector('[aria-label="SVG navigation"] output')?.textContent.trim() === '1 / 2'`,
+      'Pager includes only the two same-folder SVGs')
+    assert.ok(await js(`(() => {
+      const controls = document.querySelector('[aria-label="SVG preview controls"]')
+      const preview = controls.closest('[aria-label="SVG preview"]')
+      const a = controls.getBoundingClientRect(), b = preview.getBoundingClientRect()
+      return !!controls.querySelector('button[aria-label="Fit and center"]') &&
+        !!controls.querySelector('[aria-label="SVG navigation"]') &&
+        getComputedStyle(controls).position === 'absolute' && Math.abs(b.bottom - a.bottom - 16) < 0.5
+    })()`), 'Zoom and pagination share one floating bottom bar')
+    assert.ok(await js(`(() => {
+      const radius = label => getComputedStyle(document.querySelector(
+        '[aria-label="SVG preview controls"] button[aria-label="' + label + '"]'
+      )).borderTopLeftRadius
+      return ['Zoom in', 'Zoom out'].every(label => radius(label) === radius('Next SVG'))
+    })()`), 'Zoom hover corners match the pager buttons')
+    await click('Zoom in')
+    await until(`parseFloat(document.querySelector(${JSON.stringify(previewImage)}).style.width) > 16`, 'The viewer reuses zoom')
+    await click('Fit and center')
+    await until(`parseFloat(document.querySelector(${JSON.stringify(previewImage)}).style.width) === 16`, 'Fit and center restores fitted zoom')
+    await click('Next SVG')
+    await until(`document.querySelector(${JSON.stringify(previewImage)})?.naturalWidth === 22 &&
+      document.querySelector('[aria-label="SVG navigation"] output')?.textContent.trim() === '2 / 2'`, 'Next displays the same-folder sibling')
+    assert.ok(await js(`document.querySelector('[aria-label="Next SVG"]').disabled &&
+      !document.querySelector('[data-tab-id="src/second.svg"]') &&
+      !!document.querySelector('[aria-label="second.svg (Preview)"][aria-pressed="true"]')`))
+    await click('Previous SVG')
+    await until(`document.querySelector(${JSON.stringify(previewImage)})?.naturalWidth === 16`, 'Previous displays the original SVG')
+    await clickFileTab('preview.svg')
+    await until(`!document.querySelector(${JSON.stringify(svgView)}) && !!document.querySelector('main [data-code-editor]')?.clientHeight`,
+      'Selecting the source tab restores the same editable SVG')
     await togglePreviewShortcut()
-    await until("!document.querySelector('[aria-label=\"Image preview\"]') && !!document.querySelector('main [data-code-editor]')?.clientHeight", 'Ctrl+Shift+V returns to the same SVG source editor')
+    await until(`document.querySelector(${JSON.stringify(previewImage)})?.naturalWidth === 16`, 'Reopening focuses the existing SVG preview')
+    assert.equal(await js(`document.querySelectorAll(${JSON.stringify(previewButtons)}).length`), 1)
+    await click('Close preview.svg (Preview)')
+    await until(`!document.querySelector(${JSON.stringify(svgView)}) && !!document.querySelector('main [data-code-editor]')?.clientHeight`,
+      'Closing the preview leaves the source intact')
     await click('Close preview.svg')
 
     await openProjectFile('preview.md')

@@ -79,6 +79,7 @@ import layout from "../Markdown.module.css";
 type RenderOptions = Pick<
   MarkdownProps,
   | "codeOptions"
+  | "showDiagramSource"
   | "tableOptions"
   | "taskListMode"
   | "onTaskChange"
@@ -191,7 +192,7 @@ function renderFence(
     (language === "diagram" || language === "mermaid") &&
     options.extensions?.diagrams !== false
   )
-    return <Diagram source={code} />;
+    return <Diagram source={code} showSource={options.showDiagramSource} />;
   if (language === "filetree" && options.extensions?.directives !== false)
     return <FileTree tree={code} />;
   const parsed = codeMeta(field(codeNode, "meta") || field(node, "meta"));

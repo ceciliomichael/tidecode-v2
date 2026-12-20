@@ -63,7 +63,7 @@ export function ChatMessages({ messages }: ChatMessagesProps) {
             >
               {message.role === 'assistant' ? (
                 <DiagramGallery>
-                  <Markdown content={message.text} size="lg" codeOptions={{ lineNumbers: true }} />
+                  <Markdown content={message.text} size="lg" codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
                   {message.fileDiffs && <FileDiffPreview files={message.fileDiffs} />}
                 </DiagramGallery>
               ) : (

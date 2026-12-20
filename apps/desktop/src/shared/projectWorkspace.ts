@@ -5,6 +5,14 @@ export interface WorkspaceProject {
   id: string
   name: string
   locationHint: string
+  rootPath: string
+}
+
+export function projectAbsolutePath(project: WorkspaceProject | undefined, relative: string) {
+  const root = project?.rootPath
+  if (!root) return relative
+  const separator = root.startsWith('/') ? '/' : '\\'
+  return root + (root.endsWith(separator) ? '' : separator) + relative.split('/').join(separator)
 }
 
 export function projectLocationHint(project: WorkspaceProject, projects: readonly WorkspaceProject[]) {

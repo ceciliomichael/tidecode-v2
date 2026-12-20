@@ -85,9 +85,8 @@
   padding-inline: 8px;
 }
 
-/* Keep inline diagram previews consistent without constraining expanded viewers. */
+/* Let small inline diagrams use their natural height, and cap tall ones. */
 .assistantMessage :global([aria-label="Diagram canvas; scroll to pan"]:not(dialog *)) {
-  min-height: 360px;
   max-height: 360px;
 }
 

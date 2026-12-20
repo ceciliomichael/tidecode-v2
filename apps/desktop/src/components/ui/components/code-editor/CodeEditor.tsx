@@ -2,11 +2,13 @@
 import "../../utilities/focusModality";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { editor as MonacoEditor } from "monaco-editor";
 import { cx } from "../../utilities/classes";
 import { useMergedRef } from "../../utilities/useMergedRef";
@@ -36,12 +38,25 @@ export interface CodeEditorControls {
   setExpanded: (expanded: boolean) => void;
 }
 
+/** Optional model owner for applications with a bounded document cache. */
+export interface CodeEditorModelRetention {
+  acquire: (create: () => MonacoEditor.ITextModel) => {
+    model: MonacoEditor.ITextModel;
+    viewState?: MonacoEditor.ICodeEditorViewState | null;
+  };
+  release: (
+    model: MonacoEditor.ITextModel,
+    viewState: MonacoEditor.ICodeEditorViewState | null,
+  ) => void;
+}
+
 export interface CodeEditorProps
   extends ElementProps<"div", "children" | "onChange"> {
   value?: string;
   defaultValue?: string;
   onValueChange?: (value: string) => void;
   onEditorMount?: (editor: MonacoEditor.IStandaloneCodeEditor) => void;
+  modelRetention?: CodeEditorModelRetention;
   language?: string;
   filename?: string;
   lineNumbers?: boolean;
@@ -55,6 +70,8 @@ export interface CodeEditorProps
   wordWrap?: boolean;
   showToolbar?: boolean;
   showStatusBar?: boolean;
+  /** Host the live status in an outer layout; null waits for the host to mount. */
+  statusBarTarget?: HTMLElement | null;
   height?: number | string;
   fontFamily?: string;
   fontSize?: number;
@@ -67,12 +84,46 @@ export interface CodeEditorProps
   disabled?: boolean;
   autoFocus?: boolean;
   toolbar?: ReactNode | ((controls: CodeEditorControls) => ReactNode);
+  /** Replace the default loading message; null omits the placeholder. Errors remain visible. */
+  loadingFallback?: ReactNode;
+}
+
+function renderInitialViewport(
+  editor: MonacoEditor.IStandaloneCodeEditor,
+  model: MonacoEditor.ITextModel,
+) {
+  // Monaco normally tokenizes in the background. Finish a bounded initial
+  // viewport before its first paint, without walking a long file from the top
+  // just to restore a distant scroll position.
+  const lastLine = editor.getVisibleRanges().at(-1)?.endLineNumber ?? 1;
+  if (model.getLanguageId() !== "plaintext" && lastLine <= 200) {
+    // Monaco has no public method to prime the live model's tokens. Keep the
+    // integration optional so an update to its internal API can fall back.
+    const { tokenization } = model as MonacoEditor.ITextModel & {
+      tokenization?: { forceTokenization?: (line: number) => void };
+    };
+    tokenization?.forceTokenization?.(lastLine);
+  }
+  editor.render(true);
 }
 
 function editorTheme() {
   return document.documentElement.dataset.theme === "dark"
     ? "github-dark"
     : "github-light";
+}
+
+function editorWithFont(
+  host: HTMLElement,
+  options: MonacoEditor.IEditorOptions,
+): MonacoEditor.IEditorOptions {
+  return {
+    ...options,
+    fontFamily:
+      options.fontFamily ??
+      (getComputedStyle(host).getPropertyValue("--ss-font-code").trim() ||
+        "monospace"),
+  };
 }
 
 function applyValue(
@@ -126,6 +177,7 @@ export function CodeEditor({
   defaultValue = "",
   onValueChange,
   onEditorMount,
+  modelRetention,
   language,
   filename,
   lineNumbers = true,
@@ -138,6 +190,7 @@ export function CodeEditor({
   wordWrap = false,
   showToolbar = true,
   showStatusBar = true,
+  statusBarTarget,
   height = 320,
   fontFamily,
   fontSize = 13,
@@ -150,6 +203,7 @@ export function CodeEditor({
   disabled = false,
   autoFocus = false,
   toolbar,
+  loadingFallback,
   className,
   ref,
   style,
@@ -170,8 +224,6 @@ export function CodeEditor({
     null,
   );
   const syncing = useRef(false);
-  const latest = useRef({ value, setValue, onEditorMount, autoFocus });
-  latest.current = { value, setValue, onEditorMount, autoFocus };
   const [ready, setReady] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState(false);
@@ -183,6 +235,57 @@ export function CodeEditor({
   const locked =
     disabled || readOnly || (controlled !== undefined && !onValueChange);
   const label = props["aria-label"] ?? filename ?? "Code editor";
+  const editorOptions = useMemo<MonacoEditor.IEditorOptions>(
+    () => ({
+      ariaLabel: label,
+      readOnly: locked,
+      readOnlyMessage: { value: "This editor is read-only." },
+      domReadOnly: disabled,
+      lineNumbers: lineNumbers ? "on" : "off",
+      lineNumbersMinChars,
+      lineDecorationsWidth: lineNumbers ? 8 : 14,
+      renderLineHighlight: highlightActiveLine ? "line" : "none",
+      wordWrap: wordWrap ? "on" : "off",
+      fontFamily,
+      fontSize,
+      lineHeight,
+      padding: { top: padding, bottom: padding },
+      autoIndent: "full",
+    }),
+    [
+      label,
+      locked,
+      disabled,
+      lineNumbers,
+      lineNumbersMinChars,
+      highlightActiveLine,
+      wordWrap,
+      fontFamily,
+      fontSize,
+      lineHeight,
+      padding,
+    ],
+  );
+  const latest = useRef({
+    value,
+    setValue,
+    onEditorMount,
+    autoFocus,
+    editorOptions,
+    modelRetention,
+    syntaxHighlighting,
+    resolved,
+  });
+  latest.current = {
+    value,
+    setValue,
+    onEditorMount,
+    autoFocus,
+    editorOptions,
+    modelRetention,
+    syntaxHighlighting,
+    resolved,
+  };
 
   useEffect(() => {
     let disposed = false;
@@ -191,10 +294,23 @@ export function CodeEditor({
       .then((monaco) => {
         if (disposed || !host.current) return;
         engine.current = monaco;
-        const model = monaco.editor.createModel(
-          latest.current.value,
-          "plaintext",
-        );
+        const initial = latest.current;
+        const retention = initial.modelRetention;
+        const language =
+          initial.syntaxHighlighting &&
+          monaco.languages
+            .getLanguages()
+            .some((item) => item.id === initial.resolved)
+            ? initial.resolved
+            : "plaintext";
+        const create = () => monaco.editor.createModel(initial.value, language);
+        const retained = retention?.acquire(create);
+        const model = retained?.model ?? create();
+        // A reopened model keeps its tokenization and undo history if the
+        // controlled document has not changed while the editor was detached.
+        if (model.getValue() !== initial.value) model.setValue(initial.value);
+        if (model.getLanguageId() !== language)
+          monaco.editor.setModelLanguage(model, language);
         const editor = monaco.editor.create(host.current, {
           model,
           theme: editorTheme(),
@@ -203,13 +319,10 @@ export function CodeEditor({
           minimap: { enabled: false },
           glyphMargin: false,
           folding: false,
-          lineDecorationsWidth: 8,
-          lineNumbersMinChars: 6,
           scrollBeyondLastLine: false,
           scrollBeyondLastColumn: 2,
           overviewRulerLanes: 0,
           overviewRulerBorder: false,
-          renderLineHighlight: "line",
           renderWhitespace: "none",
           occurrencesHighlight: "off",
           selectionHighlight: false,
@@ -232,6 +345,7 @@ export function CodeEditor({
           accessibilitySupport: "auto",
           cursorBlinking: "blink",
           cursorSmoothCaretAnimation: "off",
+          ...editorWithFont(host.current, latest.current.editorOptions),
         });
         instance.current = editor;
         const scrollbars = attachEditorScrollbars(editor, host.current);
@@ -261,13 +375,17 @@ export function CodeEditor({
           cursor.dispose();
           feedback.dispose();
           scrollbars.dispose();
+          const viewState = retention ? editor.saveViewState() : null;
           editor.dispose();
-          model.dispose();
+          if (retention) retention.release(model, viewState);
+          else model.dispose();
           instance.current = null;
           engine.current = null;
         };
-        setReady(true);
         latest.current.onEditorMount?.(editor);
+        if (retained?.viewState) editor.restoreViewState(retained.viewState);
+        renderInitialViewport(editor, model);
+        setReady(true);
         if (latest.current.autoFocus) editor.focus();
       })
       .catch(() => {
@@ -298,46 +416,13 @@ export function CodeEditor({
       monaco.languages.getLanguages().some((item) => item.id === resolved)
         ? resolved
         : "plaintext";
-    if (model) monaco.editor.setModelLanguage(model, lang);
-    editor.updateOptions({
-      ariaLabel: label,
-      readOnly: locked,
-      readOnlyMessage: { value: "This editor is read-only." },
-      domReadOnly: disabled,
-      lineNumbers: lineNumbers ? "on" : "off",
-      lineNumbersMinChars,
-      lineDecorationsWidth: lineNumbers ? 8 : 14,
-      renderLineHighlight: highlightActiveLine ? "line" : "none",
-      wordWrap: wordWrap ? "on" : "off",
-      fontFamily:
-        fontFamily ??
-        (getComputedStyle(host.current!)
-          .getPropertyValue("--ss-font-code")
-          .trim() ||
-          "monospace"),
-      fontSize,
-      lineHeight,
-      padding: { top: padding, bottom: padding },
-      autoIndent: "full",
-    });
+    if (model && model.getLanguageId() !== lang)
+      monaco.editor.setModelLanguage(model, lang);
+    if (host.current)
+      editor.updateOptions(editorWithFont(host.current, editorOptions));
     if (disabled) editor.getDomNode()?.setAttribute("inert", "");
     else editor.getDomNode()?.removeAttribute("inert");
-  }, [
-    ready,
-    resolved,
-    syntaxHighlighting,
-    locked,
-    disabled,
-    label,
-    lineNumbers,
-    lineNumbersMinChars,
-    highlightActiveLine,
-    wordWrap,
-    fontFamily,
-    fontSize,
-    lineHeight,
-    padding,
-  ]);
+  }, [ready, resolved, syntaxHighlighting, disabled, editorOptions]);
 
   useEffect(() => {
     if (!ready || !instance.current) return;
@@ -399,6 +484,13 @@ export function CodeEditor({
     });
     editor.revealPositionInCenterIfOutsideViewport(start);
   }
+  const status = showStatusBar && (statusBarTarget === undefined || ready) ? (
+    <div className={s.status}>
+      <span>Ln {position.lineNumber}, Col {position.column}</span>
+      {!detectIndentation && <span>Spaces: {tabSize}</span>}
+      <span>{getCodeLanguageInfo(resolved, filename).label}</span>
+    </div>
+  ) : null;
   return (
     <div
       {...props}
@@ -473,11 +565,14 @@ export function CodeEditor({
       )}
       <div className={s.body}>
         <div className={s.engine} ref={host} data-editor-surface="" />
-        {!ready && (
-          <div className={s.loading} role="status">
-            {error ? "Editor unavailable. Reload to retry." : "Loading editor…"}
-          </div>
-        )}
+        {!ready &&
+          (error || loadingFallback === undefined ? (
+            <div className={s.loading} role="status">
+              {error ? "Editor unavailable. Reload to retry." : "Loading editor…"}
+            </div>
+          ) : (
+            loadingFallback
+          ))}
         {findReplace && searchOpen && !disabled && (
           <div
             ref={searchPanel}
@@ -500,15 +595,9 @@ export function CodeEditor({
           </div>
         )}
       </div>
-      {showStatusBar && (
-        <div className={s.status}>
-          <span>
-            Ln {position.lineNumber}, Col {position.column}
-          </span>
-          <span>{detectIndentation ? "Indentation: Auto" : "Spaces: " + tabSize}</span>
-          <span>{getCodeLanguageInfo(resolved, filename).label}</span>
-        </div>
-      )}
+      {statusBarTarget === undefined
+        ? status
+        : statusBarTarget && status && createPortal(status, statusBarTarget)}
     </div>
   );
 }

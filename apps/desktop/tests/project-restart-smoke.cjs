@@ -124,7 +124,7 @@ async function runStage(location) {
     await click(selector, name)
   }
   const tabs = () => js(() => [...document.querySelectorAll('[aria-label="Open files"] button[aria-pressed]')]
-    .map(button => [button.title, button.getAttribute('aria-pressed') === 'true']))
+    .map(button => [button.dataset.tabId, button.getAttribute('aria-pressed') === 'true']))
   const preview = text => waitFor(() => js(value =>
     document.querySelector('main .monaco-editor .view-lines')?.textContent.replace(/\u00a0/g, ' ').includes(value), text),
   'Missing file preview ' + text)
@@ -166,7 +166,7 @@ async function runStage(location) {
     await file(readme)
     await preview(primaryText)
     await file(note)
-    await click('[aria-label="Open files"] button[title="README.txt"]')
+    await click('[aria-label="Open files"] button[data-tab-id="README.txt"]')
     await preview(primaryText)
     await label('Projects')
     await click('[data-command-id="add-project"]')

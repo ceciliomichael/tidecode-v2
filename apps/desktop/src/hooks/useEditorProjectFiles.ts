@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react'
 import type { DirectoryListing, ProjectDocument, ProjectWatchUpdate, WorkspaceResult } from '../shared/projectWorkspace'
 import { rasterMediaType, type ProjectImage } from '../shared/projectPreview'
+import { documentKey, retainDocument } from '../shared/documentCache'
 import { maxWorkspaceTabs, type ProjectTabs } from '../shared/workspaceState'
 import type { UpdateProjectTabs } from './useWorkspaceState'
 
@@ -73,6 +74,7 @@ export function useEditorProjectFiles(
 
   const root = directories['']
   const previewKey = projectId && active && root?.ok ? `${projectId}:${revision}:${previewRevision}:${active}` : undefined
+  const [documents, setDocuments] = useState<Parameters<typeof retainDocument>[0]>([])
   const [preview, setPreview] = useState<Preview>({ key: previewKey })
   const [watchFailure, setWatchFailure] = useState<{ subscription: string; message: string }>()
   const subscription = projectId ? `${watchId}:${projectId}:${revision}` : undefined
@@ -84,11 +86,12 @@ export function useEditorProjectFiles(
   const requestVersion = requestedDirectory === undefined || !Object.hasOwn(dirty, requestedDirectory) ? 0 : dirty[requestedDirectory]
 
   // Keep the same file painted during a live reload, but never carry a preview into another file or project.
-  const previewIdentity = projectId && active && root?.ok ? `${projectId}:${active}` : undefined
+  const previewIdentity = projectId && active && root?.ok ? documentKey(projectId, active) : undefined
   const [lastIdentity, setLastIdentity] = useState(previewIdentity)
   if (previewIdentity !== lastIdentity) {
     setLastIdentity(previewIdentity)
-    setPreview({ key: previewKey })
+    const cached = documents.find(entry => entry.key === previewIdentity)
+    setPreview({ key: previewKey, result: cached ? { ok: true, value: cached.document } : undefined })
   } else if (preview.key !== previewKey) {
     setPreview({ ...preview, key: previewKey })
   }
@@ -175,8 +178,10 @@ export function useEditorProjectFiles(
   useEffect(() => {
     if (!bridge || !projectId || !active || !previewKey) return
     let live = true
+    const identity = documentKey(projectId, active)
     function remember(result: WorkspaceResult<ProjectDocument>) {
       if (!live) return
+      setDocuments(previous => retainDocument(previous, identity, result.ok ? result.value : undefined))
       setPreview(previous => previous.key === previewKey ? { key: previewKey, result } : previous)
     }
     if (rasterMediaType(active)) {
@@ -194,6 +199,21 @@ export function useEditorProjectFiles(
 
   function updateExpansion(change: (expanded: string[]) => string[]) {
     if (projectId) setExpansions(previous => ({ ...previous, [projectId]: change(previous[projectId] ?? defaultExpansion) }))
+  }
+
+  function expandToEntry(relative: string, folder: boolean): boolean {
+    if (!projectId) return false
+    const directory = folder ? relative : parentFolder(relative)
+    const parts = directory ? directory.split('/') : []
+    const parents = ['', ...parts.map((_, index) => parts.slice(0, index + 1).join('/'))]
+    const missing = parents.filter(path => !expanded.includes(path))
+    if (expanded.length + missing.length > maxExpanded) {
+      setNotice({ projectId, message: 'Collapse a folder before expanding another.' })
+      return false
+    }
+    if (missing.length) updateExpansion(previous => [...new Set([...parents, ...previous])])
+    setNotice(undefined)
+    return true
   }
 
   function expandFolder(relative: string): boolean {
@@ -242,6 +262,8 @@ export function useEditorProjectFiles(
 
   function closeFile(relative: string) {
     if (!projectId) return
+    const key = documentKey(projectId, relative)
+    setDocuments(previous => retainDocument(previous, key))
     onChangeProjectTabs(projectId, session => {
       const position = session.tabs.indexOf(relative)
       if (position === -1) return session
@@ -277,6 +299,12 @@ export function useEditorProjectFiles(
         watchUnavailable: previous.watchUnavailable.filter(id => !withinBranch(id, source)),
       })
     }
+    setDocuments(previous => previous.filter(entry => {
+      const prefix = projectId + ':'
+      if (!entry.key.startsWith(prefix)) return true
+      const relative = entry.key.slice(prefix.length)
+      return folder ? !withinBranch(relative, source) : relative !== source
+    }))
     invalidateDirectories(parentFolder(source), parentFolder(destination))
   }
 
@@ -309,6 +337,7 @@ export function useEditorProjectFiles(
   }
 
   function documentSaved(id: string, relative: string, document: ProjectDocument) {
+    setDocuments(previous => retainDocument(previous, documentKey(id, relative), document))
     if (projectId !== id || active !== relative) return
     setPreview(previous => previous.key !== previewKey ? previous : { key: previewKey, result: { ok: true, value: document } })
     setSnapshot(previous => previous.projectId !== id ? previous : { ...previous, previewRevision: previous.previewRevision + 1 })
@@ -319,7 +348,7 @@ export function useEditorProjectFiles(
   }
 
   return {
-    active, directories, expanded, tabs, openFile, closeFile, toggleFolder, expandFolder, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument,
+    active, directories, expanded, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument,
     root,
     content: previewIdentity === lastIdentity ? preview.result : undefined,
     image: previewIdentity === lastIdentity ? preview.image : undefined,

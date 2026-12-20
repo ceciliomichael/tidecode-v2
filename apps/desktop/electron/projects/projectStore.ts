@@ -20,6 +20,7 @@ export function publicProject(project: StoredProject): WorkspaceProject {
     id: project.id,
     name: path.basename(project.root) || project.root,
     locationHint: path.dirname(project.root),
+    rootPath: project.root,
   }
 }
 

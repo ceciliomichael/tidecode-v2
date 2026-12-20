@@ -31,6 +31,7 @@ export interface FileExplorerProps extends ElementProps<"div", "children"> {
   onSelectFile: (id: string) => void;
   /** Adds native context-menu, keyboard and drag interactions to a row. */
   getRowProps?: (node: FileExplorerNode) => FileExplorerRowProps;
+  /** Pass null to omit the header when no actions are supplied. */
   heading?: ReactNode;
   actions?: ReactNode;
   empty?: ReactNode;
@@ -107,10 +108,12 @@ export function FileExplorer({
   }
   return (
     <div className={cx(s.root, className)} {...props}>
-      <header className={s.heading}>
-        <span>{heading}</span>
-        {actions}
-      </header>
+      {(heading != null || actions != null) && (
+        <header className={s.heading}>
+          <span>{heading}</span>
+          {actions}
+        </header>
+      )}
       <div className={s.content} data-empty={!nodes.length}>
         {nodes.length ? render(nodes, 0) : empty}
       </div>

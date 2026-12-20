@@ -238,12 +238,15 @@ async function run() {
         return box ? [box.left, box.right, box.top, box.bottom].map(Math.round) : null
       })
       const edge = grip?.getBoundingClientRect()
-      return { height: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom, sides,
+      const status = document.querySelector('footer[aria-label="Editor status"]')?.getBoundingClientRect()
+      return { statusTop: status?.top, height: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom, sides,
         grip: edge && { x: edge.left + edge.width / 2, y: edge.top + edge.height / 2,
           min: +grip.getAttribute('aria-valuemin'), max: +grip.getAttribute('aria-valuemax') } }
     }, selector, view)
     const before = await measure()
     assert.ok(before.grip && before.grip.min <= before.height && before.grip.max > before.height + 40)
+    if (view === 'Editor') closeTo(before.statusTop, before.bottom, 'The workspace status is below the docked terminal')
+    else assert.equal(before.statusTop, undefined, 'Chat View has no editor status bar')
     const { x, y } = before.grip
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
@@ -267,6 +270,7 @@ async function run() {
     await label('Maximize terminal')
     const full = await measure()
     assert.ok(!full.grip && full.height > adjusted.height + 40)
+    if (view === 'Editor') closeTo(full.statusTop, full.bottom, 'The workspace status stays below a maximized terminal')
     closeTo(full.left, adjusted.left, view + ' maximize left edge')
     closeTo(full.right, adjusted.right, view + ' maximize right edge')
     closeTo(full.bottom, adjusted.bottom, view + ' maximize bottom edge')

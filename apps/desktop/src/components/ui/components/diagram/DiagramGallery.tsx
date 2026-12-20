@@ -91,13 +91,15 @@ export function useDiagramGallery(
 }
 
 export interface DiagramGalleryNavigationProps {
-  entries: readonly GalleryDiagram[];
+  entries: readonly Pick<GalleryDiagram, "id" | "title">[];
+  itemLabel?: string;
   activeId: string;
   onSelect: (id: string) => void;
 }
 
 export function DiagramGalleryNavigation({
   entries,
+  itemLabel = "diagram",
   activeId,
   onSelect,
 }: DiagramGalleryNavigationProps) {
@@ -110,15 +112,15 @@ export function DiagramGalleryNavigation({
   return (
     <nav
       className={styles.navigation}
-      aria-label="Diagram navigation"
+      aria-label={itemLabel === "diagram" ? "Diagram navigation" : `${itemLabel} navigation`}
       data-diagram-gallery-navigation=""
     >
-      <Tooltip content="Previous diagram (←)" side="top">
+      <Tooltip content={`Previous ${itemLabel} (←)`} side="top">
         <IconButton
           className={styles.previous}
           variant="ghost"
           size="sm"
-          label="Previous diagram"
+          label={`Previous ${itemLabel}`}
           aria-keyshortcuts="ArrowLeft"
           disabled={!previous}
           onClick={() => previous && onSelect(previous.id)}
@@ -140,16 +142,16 @@ export function DiagramGalleryNavigation({
         className={styles.position}
         aria-live="polite"
         aria-atomic="true"
-        aria-label={`Diagram ${index + 1} of ${entries.length}: ${entries[index].title}`}
+        aria-label={`${itemLabel === "diagram" ? "Diagram" : itemLabel} ${index + 1} of ${entries.length}: ${entries[index].title}`}
       >
         {index + 1} / {entries.length}
       </output>
-      <Tooltip content="Next diagram (→)" side="top">
+      <Tooltip content={`Next ${itemLabel} (→)`} side="top">
         <IconButton
           className={styles.next}
           variant="ghost"
           size="sm"
-          label="Next diagram"
+          label={`Next ${itemLabel}`}
           aria-keyshortcuts="ArrowRight"
           disabled={!next}
           onClick={() => next && onSelect(next.id)}

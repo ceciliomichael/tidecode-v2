@@ -32,6 +32,7 @@ export function Markdown({
   components,
   extensions = {},
   codeOptions,
+  showDiagramSource,
   tableOptions,
   taskListMode,
   onTaskChange,
@@ -67,6 +68,7 @@ export function Markdown({
         value={{
           extensions,
           codeOptions,
+          showDiagramSource,
           tableOptions,
           taskListMode,
           onTaskChange,

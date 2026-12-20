@@ -342,7 +342,7 @@ export function Diagram({
   return (
     <Card {...props} ref={mergedRef} className={cx(s.diagram, className)}>
       <div className={s.header}>
-        <strong>{effectiveTitle}</strong>
+        <strong data-diagram-title>{effectiveTitle}</strong>
         {toolbar()}
       </div>
       {sourceView && <DiagramSource source={sourceText} />}

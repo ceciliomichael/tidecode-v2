@@ -1,6 +1,6 @@
 .diagram {
   display: grid;
-  gap: 10px;
+  gap: 4px;
   min-width: 0;
   padding: 12px;
   font-family: var(--ss-font);
@@ -9,13 +9,17 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  margin-block-start: -4px;
+  margin-inline: -4px;
+  container: diagram-header / inline-size;
 }
 .header > strong {
-  flex: 1 1 140px;
-  min-width: min(100%, 140px);
-  overflow-wrap: break-word;
-  word-break: normal;
+  padding-inline-start: 7px;
+  flex: 1 1 auto;
+  min-width: min(3ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--ss-font-size-control);
   font-weight: var(--ss-weight-medium);
 }
@@ -27,6 +31,35 @@
   flex-wrap: wrap;
   min-width: 0;
   max-width: 100%;
+}
+.header > .toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.inlineActions {
+  display: contents;
+}
+.toolbar .overflowActions {
+  display: none;
+}
+@container diagram-header (max-width: 354px) {
+  .header .inlineActions {
+    display: none;
+  }
+  .header .toolbar .overflowActions {
+    display: block;
+  }
+}
+@container diagram-header (max-width: 215px) {
+  .header > strong {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-width: 0;
+    padding-inline-start: 0;
+    clip-path: inset(50%);
+  }
 }
 .toolbar > * {
   flex-shrink: 0;
@@ -382,6 +415,9 @@ dialog.expandedDialog[data-size="full"] {
   background: var(--ss-panel);
   box-shadow: var(--ss-floating-shadow);
   user-select: none;
+}
+.toolbar .viewerAction {
+  border-radius: max(0px, calc(var(--ss-card-radius) - 4px));
 }
 .expanded > .toolbar button {
   border-radius: max(

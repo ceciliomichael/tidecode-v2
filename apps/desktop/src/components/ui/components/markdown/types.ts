@@ -29,6 +29,8 @@ export interface MarkdownProps
   components?: Components;
   extensions?: Partial<Record<MarkdownExtension, boolean>>;
   codeOptions?: Omit<CodeBlockProps, "code" | "language" | "filename" | "ref">;
+  /** Set false to omit the Source toggle from rendered diagrams. */
+  showDiagramSource?: boolean;
   tableOptions?: Pick<TableProps, "variant" | "density" | "cellAlign">;
   taskListMode?: "readonly" | "interactive";
   onTaskChange?: (change: MarkdownTaskChange) => void;

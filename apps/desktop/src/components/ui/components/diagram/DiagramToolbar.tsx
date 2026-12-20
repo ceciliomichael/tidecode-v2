@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CloseIcon } from "../../utilities/CloseIcon";
 import type { ElementProps } from "../../utilities/types";
 import { Button, IconButton } from "../button/Button";
+import { DropdownMenu } from "../dropdown-menu/DropdownMenu";
 import { Tooltip } from "../tooltip/Tooltip";
 import { useMergedRef } from "../../utilities/useMergedRef";
 import { useToolbarDrag } from "./viewer/useToolbarDrag";
@@ -10,7 +11,7 @@ export interface DiagramToolbarProps extends ElementProps<"div", "children"> {
   zoom: number;
   onZoomChange: (zoom: number) => void;
   onFit: () => void;
-  onExport: () => void | Promise<void>;
+  onExport?: () => void | Promise<void>;
   onSave?: () => void | Promise<void>;
   onClose?: () => void;
   /** Enable the move handle when hosted in the expanded diagram viewer. */
@@ -65,6 +66,29 @@ export function DiagramToolbar({
         : copyStatus === "copying"
           ? "Copying image"
           : "Copy as image";
+  async function copyImage() {
+    setCopyStatus("copying");
+    try {
+      await onExport?.();
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("error");
+    }
+  }
+  async function saveImage() {
+    try {
+      const pending = onSave?.();
+      if (pending) {
+        setSaveStatus("saving");
+        await pending;
+        setSaveStatus("saved");
+      } else {
+        setSaveStatus("idle");
+      }
+    } catch {
+      setSaveStatus("error");
+    }
+  }
   return (
     <div
       {...props}
@@ -106,6 +130,7 @@ export function DiagramToolbar({
       <Tooltip content="Zoom out">
         <IconButton
           label="Zoom out"
+          className={s.viewerAction}
           size="sm"
           variant="ghost"
           disabled={disabled || zoom <= 0.25}
@@ -128,6 +153,7 @@ export function DiagramToolbar({
       <Tooltip content="Zoom in">
         <IconButton
           label="Zoom in"
+          className={s.viewerAction}
           size="sm"
           variant="ghost"
           disabled={disabled || zoom >= 3}
@@ -144,114 +170,117 @@ export function DiagramToolbar({
           </svg>
         </IconButton>
       </Tooltip>
-      <Tooltip content="Fit and center">
-        <IconButton
-          label="Fit and center"
-          size="sm"
-          variant="ghost"
-          disabled={disabled}
-          onClick={onFit}
-        >
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="var(--ss-stroke-width, 1.5px)"
-            aria-hidden="true"
-          >
-            <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
-            <rect x="5" y="5" width="6" height="6" rx="1" />
-          </svg>
-        </IconButton>
-      </Tooltip>
-      <Tooltip
-        content={copyLabel}
-        feedback={copyStatus === "copied" || copyStatus === "error"}
-        onDismiss={() => {
-          if (copyStatus !== "copying") setCopyStatus("idle");
-        }}
-      >
-        <IconButton
-          label={copyLabel}
-          size="sm"
-          variant="ghost"
-          disabled={disabled || exporting}
-          onClick={async () => {
-            setCopyStatus("copying");
-            try {
-              await onExport();
-              setCopyStatus("copied");
-            } catch {
-              setCopyStatus("error");
-            }
-          }}
-        >
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="var(--ss-stroke-width, 1.5px)"
-            aria-hidden="true"
-          >
-            {copyStatus === "copied" ? (
-              <path
-                d="m3 8 3 3 7-7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            ) : (
-              <>
-                <rect x="5" y="5" width="9" height="9" rx="1.5" />
-                <path
-                  d="M11 3H4a2 2 0 0 0-2 2v6M5 11l3-3 3 3 1.5-1.5L14 11"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </>
-            )}
-          </svg>
-        </IconButton>
-      </Tooltip>
-      {onSave && (
-        <Tooltip content={saveLabel}>
+      <span className={s.inlineActions}>
+        <Tooltip content="Fit and center">
           <IconButton
-            label={saveLabel}
+            label="Fit and center"
+            className={s.viewerAction}
             size="sm"
             variant="ghost"
-            disabled={disabled || exporting}
-            onClick={async () => {
-              try {
-                const pending = onSave();
-                if (pending) {
-                  setSaveStatus("saving");
-                  await pending;
-                  setSaveStatus("saved");
-                } else {
-                  setSaveStatus("idle");
-                }
-              } catch {
-                setSaveStatus("error");
-              }
-            }}
+            disabled={disabled}
+            onClick={onFit}
           >
             <svg
               viewBox="0 0 16 16"
               fill="none"
               stroke="currentColor"
               strokeWidth="var(--ss-stroke-width, 1.5px)"
-              strokeLinecap="round"
-              strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M8 2v8m-3-3 3 3 3-3M2 11v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2" />
+              <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
+              <rect x="5" y="5" width="6" height="6" rx="1" />
             </svg>
           </IconButton>
         </Tooltip>
-      )}
+        {onExport && <Tooltip
+          content={copyLabel}
+          feedback={copyStatus === "copied" || copyStatus === "error"}
+          onDismiss={() => {
+            if (copyStatus !== "copying") setCopyStatus("idle");
+          }}
+        >
+          <IconButton
+            label={copyLabel}
+            className={s.viewerAction}
+            size="sm"
+            variant="ghost"
+            disabled={disabled || exporting}
+            onClick={copyImage}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="var(--ss-stroke-width, 1.5px)"
+              aria-hidden="true"
+            >
+              {copyStatus === "copied" ? (
+                <path
+                  d="m3 8 3 3 7-7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <>
+                  <rect x="5" y="5" width="9" height="9" rx="1.5" />
+                  <path
+                    d="M11 3H4a2 2 0 0 0-2 2v6M5 11l3-3 3 3 1.5-1.5L14 11"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </>
+              )}
+            </svg>
+          </IconButton>
+        </Tooltip>}
+        {onSave && (
+          <Tooltip content={saveLabel}>
+            <IconButton
+              label={saveLabel}
+              className={s.viewerAction}
+              size="sm"
+              variant="ghost"
+              disabled={disabled || exporting}
+              onClick={saveImage}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="var(--ss-stroke-width, 1.5px)"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M8 2v8m-3-3 3 3 3-3M2 11v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2" />
+              </svg>
+            </IconButton>
+          </Tooltip>
+        )}
+      </span>
+      <DropdownMenu
+        className={s.overflowActions}
+        label="More diagram actions"
+        iconOnly
+        align="end"
+        disabled={disabled}
+        triggerProps={{ size: "sm", variant: "ghost" }}
+        triggerContent={
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            {[4, 8, 12].map((x) => <circle key={x} cx={x} cy="8" r="1" />)}
+          </svg>
+        }
+        items={[
+          { id: "fit", label: "Fit and center", onSelect: onFit },
+          ...(onExport ? [{ id: "copy", label: copyLabel, onSelect: copyImage, disabled: exporting }] : []),
+          ...(onSave ? [{ id: "save", label: saveLabel, onSelect: saveImage, disabled: exporting }] : []),
+        ]}
+      />
       {onExpand && (
         <Tooltip content="Expand diagram">
           <IconButton
             label="Expand diagram"
+            className={s.viewerAction}
             size="sm"
             variant="ghost"
             disabled={disabled}
