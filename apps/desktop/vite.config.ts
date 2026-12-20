@@ -7,7 +7,16 @@ export default defineConfig({
   plugins: [
     react(),
     electron([
-      { entry: 'electron/main.ts', vite: { build: { emptyOutDir: false } } },
+      {
+        entry: 'electron/main.ts',
+        vite: {
+          build: {
+            emptyOutDir: false,
+            lib: { entry: 'electron/main.ts', formats: ['cjs'], fileName: () => 'main.cjs' },
+            rollupOptions: { external: ['node-pty'] },
+          },
+        },
+      },
       {
         entry: 'electron/preload.ts',
         onstart: ({ reload }) => reload(),

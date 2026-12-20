@@ -9,15 +9,18 @@ interface SidebarResizeHandleProps {
   minWidth: number
   disabled: boolean
   onResize: (width: number) => void
+  onResizePreview: (width: number) => void
 }
 
 function maximumWidth(minWidth: number) {
   return Math.max(minWidth, Math.min(minWidth + window.innerWidth * 0.12, window.innerWidth - 360))
 }
 
-export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onResize, reverse = false, label = 'Resize sidebar' }: SidebarResizeHandleProps) {
+export function SidebarResizeHandle({
+  panel, controlsId, minWidth, disabled, onResize, onResizePreview, reverse = false, label = 'Resize sidebar',
+}: SidebarResizeHandleProps) {
   const handle = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
+  const drag = useRef<{ pointerId: number; startX: number; startWidth: number; width?: number } | null>(null)
 
   useLayoutEffect(() => {
     const element = handle.current
@@ -39,15 +42,16 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
     }
   }, [panel, minWidth, disabled, reverse])
 
-  function resize(width: number) {
-    const next = Math.max(minWidth, Math.min(width, (reverse ? Math.max(minWidth, window.innerWidth * 0.5) : maximumWidth(minWidth))))
-    onResize(next)
+  function clampWidth(width: number) {
+    return Math.max(minWidth, Math.min(width, (reverse ? Math.max(minWidth, window.innerWidth * 0.5) : maximumWidth(minWidth))))
   }
 
   function finish(pointerId: number) {
-    if (drag.current?.pointerId !== pointerId) return
+    const current = drag.current
+    if (current?.pointerId !== pointerId) return
     drag.current = null
     handle.current?.removeAttribute('data-dragging')
+    if (current.width !== undefined) onResize(current.width)
   }
 
   return (
@@ -75,7 +79,8 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
       onPointerMove={(event) => {
         const current = drag.current
         if (disabled || !current || current.pointerId !== event.pointerId) return
-        resize(current.startWidth + (event.clientX - current.startX) * (reverse ? -1 : 1))
+        current.width = clampWidth(current.startWidth + (event.clientX - current.startX) * (reverse ? -1 : 1))
+        onResizePreview(current.width)
       }}
       onPointerUp={(event) => finish(event.pointerId)}
       onPointerCancel={(event) => finish(event.pointerId)}
@@ -91,7 +96,7 @@ export function SidebarResizeHandle({ panel, controlsId, minWidth, disabled, onR
         else if (event.key === 'ArrowRight') next = width + (reverse ? -step : step)
         else return
         event.preventDefault()
-        resize(next)
+        onResize(clampWidth(next))
       }}
     />
   )

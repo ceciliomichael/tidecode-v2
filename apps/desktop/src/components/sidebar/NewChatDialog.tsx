@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Archive, ChevronRight, Folder, FolderPlus, History, MessageSquareText, Pin, PinOff, Settings, SquarePen } from 'lucide-react'
 import { UNASSIGNED_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
 import type { AppLanguage } from '../../hooks/useAppSettings'
+import { projectLocationHint } from '../../shared/projectWorkspace'
 import { CommandPalette, type CommandItem } from '../ui/components/command-palette/CommandPalette'
 import styles from './ChatDialogs.module.css'
 
@@ -101,6 +102,7 @@ export function NewChatDialog({
     label: project.name,
     group: 'Projects',
     icon: <Folder />,
+    trailingContent: projectLocationHint(project, projects),
     onSelect: () => onNewChat(project.id),
   }))
 

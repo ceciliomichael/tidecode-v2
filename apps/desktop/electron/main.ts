@@ -1,8 +1,9 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { pathToFileURL } from 'node:url'
+import { registerProjectIpc } from './projects/registerProjectIpc'
 
-const mainDirectory = path.dirname(fileURLToPath(import.meta.url))
+const mainDirectory = __dirname
 const rendererPath = path.join(mainDirectory, '../dist/index.html')
 const devServerUrl = process.env['VITE_DEV_SERVER_URL']
 
@@ -78,4 +79,13 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) void createWindow()
 })
 
-void app.whenReady().then(createWindow)
+void app.whenReady().then(() => {
+  const { flushWorkspaceState, closeTerminals } = registerProjectIpc(devServerUrl || pathToFileURL(rendererPath).href)
+  app.once('will-quit', event => {
+    event.preventDefault()
+    closeTerminals()
+    // Re-enter after Electron has finished cancelling this quit, even when there was nothing to write.
+    void flushWorkspaceState().finally(() => { setImmediate(() => app.quit()) })
+  })
+  return createWindow()
+})

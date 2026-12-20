@@ -1,0 +1,202 @@
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import type { Terminal } from '@xterm/xterm'
+import { terminalLimits, type TerminalPhase } from '../../shared/terminalWorkspace'
+import '@xterm/xterm/css/xterm.css'
+import styles from './TerminalPanel.module.css'
+
+interface TerminalSessionPaneProps {
+  id: string
+  tabId: string
+  projectId: string
+  visible: boolean
+  focusOnShow: boolean
+  focusRequest: number
+  onPhase: (phase: TerminalPhase) => void
+}
+
+type Status = { phase: 'starting' | 'running' } | { phase: 'ended' | 'error'; message: string }
+const maxQueuedInput = 64 * 1024
+
+function terminalTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark'
+  return {
+    background: dark ? '#171718' : '#ffffff',
+    foreground: dark ? '#e9e9ea' : '#202221',
+    cursor: dark ? '#e9e9ea' : '#202221',
+    selectionBackground: dark ? '#35504a' : '#d6e9df',
+  }
+}
+
+export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow, focusRequest, onPhase }: TerminalSessionPaneProps) {
+  const host = useRef<HTMLDivElement>(null)
+  const terminal = useRef<Terminal>(null)
+  const [status, setStatus] = useState<Status>({ phase: 'starting' })
+  const [inputIssue, setInputIssue] = useState<string>()
+  const focusIfVisible = useEffectEvent(() => { if (visible && focusOnShow) terminal.current?.focus() })
+  const acceptsInput = useEffectEvent(() => visible)
+  const showStatus = useEffectEvent((next: Status) => {
+    setStatus(next)
+    onPhase(next.phase)
+  })
+
+  useEffect(() => {
+    if (visible && focusOnShow) terminal.current?.focus()
+  }, [visible, focusOnShow, focusRequest])
+
+  useEffect(() => {
+    if (!projectId || !host.current) return
+    const bridge = window.tidecodeTerminal
+    if (!bridge) return
+    const element = host.current
+    const requestId = crypto.randomUUID()
+    let live = true
+    let session: string | undefined
+    let opening = false
+    let busy = false
+    let queuedInput = ''
+    let animation = 0
+    let terminalCleanup: (() => void) | undefined
+
+    async function connect() {
+      const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')])
+      if (!bridge || !projectId || !live) return
+      const emulator = new Terminal({
+        scrollback: 1000,
+        fontFamily: 'Cascadia Mono, Consolas, monospace',
+        fontSize: 13,
+        cursorBlink: true,
+        theme: terminalTheme(),
+        linkHandler: { activate: () => undefined },
+      })
+      const fit = new FitAddon()
+      emulator.loadAddon(fit)
+      emulator.open(element)
+      terminal.current = emulator
+
+      function reportInputIssue(message: string) { if (live) setInputIssue(message) }
+
+      async function sendInput() {
+        if (!bridge || !session || busy) return
+        busy = true
+        try {
+          while (live && session && queuedInput && acceptsInput()) {
+            let end = Math.min(queuedInput.length, terminalLimits.maxInput)
+            const last = queuedInput.charCodeAt(end - 1)
+            if (end < queuedInput.length && last >= 0xd800 && last <= 0xdbff) end--
+            const batch = queuedInput.slice(0, end)
+            queuedInput = queuedInput.slice(end)
+            const result = await bridge.input(projectId, session, batch)
+            if (!result.ok) {
+              queuedInput = ''
+              reportInputIssue(result.message)
+              break
+            }
+          }
+        } catch {
+          queuedInput = ''
+          reportInputIssue('Terminal input could not be sent.')
+        } finally {
+          if (!acceptsInput()) queuedInput = ''
+          busy = false
+        }
+      }
+
+      const input = emulator.onData(data => {
+        if (!session || !live || !acceptsInput()) return
+        if (data.length + queuedInput.length > maxQueuedInput) {
+          reportInputIssue('That paste was too large. Send it in smaller pieces.')
+          return
+        }
+        setInputIssue(undefined)
+        queuedInput += data
+        void sendInput()
+      })
+
+      const unsubscribe = bridge.onUpdate(update => {
+        if (!live || update.projectId !== projectId || update.sessionId !== session) return
+        if (update.type === 'output') {
+          const { sessionId, sequence } = update
+          emulator.write(update.data, () => {
+            if (live && session === sessionId) void bridge.acknowledge(projectId, sessionId, sequence).catch(() => undefined)
+          })
+        } else {
+          session = undefined
+          queuedInput = ''
+          emulator.options.disableStdin = true
+          showStatus(update.type === 'exit'
+            ? { phase: 'ended', message: 'PowerShell exited (' + update.code + ').' }
+            : { phase: 'error', message: update.message })
+        }
+      })
+
+      function fitTerminal() {
+        animation = 0
+        if (!bridge || !live || !element.clientWidth || !element.clientHeight) return
+        const geometry = fit.proposeDimensions()
+        if (!geometry) return
+        const columns = Math.max(terminalLimits.minColumns, Math.min(terminalLimits.maxColumns, geometry.cols))
+        const rows = Math.max(terminalLimits.minRows, Math.min(terminalLimits.maxRows, geometry.rows))
+        const changed = columns !== emulator.cols || rows !== emulator.rows
+        if (changed) emulator.resize(columns, rows)
+        if (session && changed) void bridge.resize(projectId, session, { columns, rows }).catch(() => undefined)
+      }
+      function scheduleFit() { if (!animation) animation = window.requestAnimationFrame(fitTerminal) }
+      const observer = new ResizeObserver(scheduleFit)
+      observer.observe(element)
+      const themeObserver = new MutationObserver(() => { emulator.options.theme = terminalTheme() })
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+      terminalCleanup = () => {
+        input.dispose()
+        unsubscribe()
+        observer.disconnect()
+        themeObserver.disconnect()
+        if (animation) window.cancelAnimationFrame(animation)
+        terminal.current = null
+        emulator.dispose()
+      }
+
+      fitTerminal()
+      opening = true
+      const result = await bridge.open(projectId, { columns: emulator.cols, rows: emulator.rows }, requestId)
+      if (!live) return
+      if (!result.ok) {
+        showStatus({ phase: 'error', message: result.message })
+        return
+      }
+      session = result.value
+      const started = await bridge.ready(projectId, session)
+      if (!live || session !== result.value) return
+      if (!started.ok) {
+        showStatus({ phase: 'error', message: started.message })
+        await bridge.end(projectId, requestId)
+        session = undefined
+        return
+      }
+      void bridge.resize(projectId, session, { columns: emulator.cols, rows: emulator.rows }).catch(() => undefined)
+      showStatus({ phase: 'running' })
+      focusIfVisible()
+    }
+
+    void connect().catch(() => {
+      if (opening) void bridge.end(projectId, requestId).catch(() => undefined)
+      session = undefined
+      if (live) showStatus({ phase: 'error', message: 'The local terminal could not start.' })
+    })
+    return () => {
+      live = false
+      if (opening) void bridge.end(projectId, requestId).catch(() => undefined)
+      terminalCleanup?.()
+    }
+  }, [projectId])
+
+  return (
+    <div className={styles.sessionPane} role="tabpanel" id={id} aria-labelledby={tabId} hidden={!visible}>
+      <div ref={host} className={styles.emulator} aria-label="PowerShell terminal" />
+      {status.phase === 'starting' && <p className={styles.status} role="status">Starting PowerShell…</p>}
+      {(status.phase === 'ended' || status.phase === 'error') && <div className={styles.status}>
+        <span role={status.phase === 'error' ? 'alert' : 'status'}>{status.message}</span>
+      </div>}
+      {inputIssue && status.phase === 'running' && <p className={styles.status} role="status">{inputIssue}</p>}
+    </div>
+  )
+}

@@ -3,10 +3,10 @@ import { PanelLeft, SquarePen } from 'lucide-react'
 import { IconButton } from '../ui/components/button/Button'
 import { Sidebar, SidebarDrawer } from '../ui/components/sidebar/Sidebar'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
+import { defaultWorkspaceLayout, type WorkspaceLayout } from '../../shared/workspaceState'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import styles from './WorkspaceShell.module.css'
 
-const DEFAULT_SIDEBAR_WIDTH = 352
 const SIDEBAR_PADDING = 20
 const MOBILE_BREAKPOINT = 768
 
@@ -16,16 +16,20 @@ interface WorkspaceShellProps {
   onNewChat?: () => void
   sidebarTitle?: string
   children: ReactNode
+  layout?: WorkspaceLayout
+  onLayoutChange?: (patch: Partial<WorkspaceLayout>) => void
 }
 
-export function WorkspaceShell({ compact = false, sidebar, onNewChat, sidebarTitle = 'Chats', children }: WorkspaceShellProps) {
+export function WorkspaceShell({
+  compact = false, sidebar, onNewChat, sidebarTitle = 'Chats', children,
+  layout = defaultWorkspaceLayout, onLayoutChange,
+}: WorkspaceShellProps) {
   const split = useRef<HTMLDivElement>(null)
   const sidebarPanel = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
   const [mobile, setMobile] = useState(() => window.matchMedia(`(width < ${MOBILE_BREAKPOINT}px)`).matches)
-  const [desktopOpen, setDesktopOpen] = useState(true)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
+  const [dragWidth, setDragWidth] = useState<number>()
   const [sidebarTransitioning, setSidebarTransitioning] = useState(false)
 
   useLayoutEffect(() => {
@@ -39,7 +43,9 @@ export function WorkspaceShell({ compact = false, sidebar, onNewChat, sidebarTit
     return () => query.removeEventListener('change', change)
   }, [])
 
-  const minimumWidth = compact ? 220 : DEFAULT_SIDEBAR_WIDTH
+  const desktopOpen = layout.chatSidebarOpen
+  const preferredWidth = dragWidth ?? layout.chatSidebarWidth
+  const minimumWidth = compact ? 220 : defaultWorkspaceLayout.chatSidebarWidth
   const sidebarOpen = !compact && !mobile && desktopOpen
   const toggleLabel = (mobile ? mobileOpen : desktopOpen) ? 'Collapse sidebar' : 'Open sidebar'
 
@@ -68,7 +74,7 @@ export function WorkspaceShell({ compact = false, sidebar, onNewChat, sidebarTit
       setMobileOpen((open) => !open)
     } else {
       setSidebarTransitioning(true)
-      setDesktopOpen((open) => !open)
+      onLayoutChange?.({ chatSidebarOpen: !desktopOpen })
     }
   }
 
@@ -159,7 +165,11 @@ export function WorkspaceShell({ compact = false, sidebar, onNewChat, sidebarTit
             controlsId={sidebarId}
             minWidth={minimumWidth}
             disabled={!sidebarOpen || sidebarTransitioning}
-            onResize={setPreferredWidth}
+            onResizePreview={setDragWidth}
+            onResize={width => {
+              setDragWidth(undefined)
+              onLayoutChange?.({ chatSidebarWidth: Math.round(width) })
+            }}
           />
           <div className={styles.workspace} data-workspace-panel="">
             {children}

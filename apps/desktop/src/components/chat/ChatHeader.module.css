@@ -18,6 +18,8 @@
   white-space: nowrap;
 }
 
+[data-editor-layout="false"] .header:has(.actions) { gap: 8px; }
+
 .header .titleButton,
 .header input.titleInput {
   min-width: 0;

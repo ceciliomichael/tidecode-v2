@@ -1,13 +1,26 @@
-import { useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ChevronRight, Code, File, FileCode, FileJson, FileText, Files, Folder, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen } from 'lucide-react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { ChevronRight, Code, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
+import { useExplorerSelection } from '../../hooks/useExplorerSelection'
+import { useProjectDocument } from '../../hooks/useProjectDocument'
+import { useTerminalDecks } from '../../hooks/useTerminalDecks'
+import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
+import type { DirectoryListing, WorkspaceProject, WorkspaceResult } from '../../shared/projectWorkspace'
+import { rasterMediaType, sourcePreviewType } from '../../shared/projectPreview'
+import type { ProjectTabs, WorkspaceLayout } from '../../shared/workspaceState'
 import { ActivityBar } from '../ui/components/activity-bar/ActivityBar'
 import { EditorTabs } from '../ui/components/editor-tabs/EditorTabs'
 import { FileExplorer, type FileExplorerNode } from '../ui/components/file-explorer/FileExplorer'
-import { CodeEditor } from '../ui/components/code-editor/CodeEditor'
+import { WorkspaceCodeEditor } from './WorkspaceCodeEditor'
 import { Button, IconButton } from '../ui/components/button/Button'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
+import { Dialog } from '../ui/components/dialog/Dialog'
+import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
+import { ExplorerFileActions } from './ExplorerFileActions'
+import { WorkspaceFilePreview } from './WorkspaceFilePreview'
+import { WorkspaceFileIcon } from './WorkspaceFileIcon'
+import { TerminalPanel } from './TerminalPanel'
 import styles from './EditorWorkspace.module.css'
 
 const sections = [
@@ -16,41 +29,22 @@ const sections = [
   { id: 'source-control', label: 'Source Control', icon: <GitBranch size={20} /> },
 ]
 
-const ignoredFolders = new Set(['node_modules', '.git', 'dist', 'dist-electron', '.next'])
-function fileIcon(name: string) {
-  const extension = name.split('.').at(-1)?.toLowerCase()
-  if (extension === 'json') return <FileJson size={15} color="#b58b26" />
-  if (extension && ['ts', 'tsx', 'js', 'jsx', 'css', 'html', 'py', 'go', 'rs'].includes(extension)) return <FileCode size={15} color={extension.startsWith('ts') ? '#4389d4' : '#c29a38'} />
-  if (extension && ['md', 'txt'].includes(extension)) return <FileText size={15} color="#7389a2" />
-  return <File size={15} />
-}
-function buildTree(files: File[]): FileExplorerNode[] {
-  const roots: FileExplorerNode[] = []
-  for (const file of files) {
-    const parts = file.webkitRelativePath.split('/')
-    if (parts.slice(0, -1).some(part => ignoredFolders.has(part))) continue
-    let siblings = roots
-    parts.forEach((label, index) => {
-      const id = parts.slice(0, index + 1).join('/')
-      const folder = index < parts.length - 1
-      let node = siblings.find(item => item.id === id)
-      if (!node) {
-        node = { id, label, icon: folder ? <Folder size={15} color="#b68b48" /> : fileIcon(label), ...(folder ? { children: [] } : {}) }
-        siblings.push(node)
-      }
-      if (node.children) siblings = node.children
-    })
+function folderNode(id: string, label: string, directories: Record<string, WorkspaceResult<DirectoryListing>>): FileExplorerNode {
+  const listing = Object.hasOwn(directories, id) ? directories[id] : undefined
+  const children: FileExplorerNode[] = []
+  if (listing?.ok) {
+    for (const entry of listing.value.entries) {
+      const childId = id ? `${id}/${entry.name}` : entry.name
+      children.push(entry.kind === 'directory'
+        ? folderNode(childId, entry.name, directories)
+        : { id: childId, label: entry.name, icon: <WorkspaceFileIcon filename={entry.name} /> })
+    }
   }
-  function sort(nodes: FileExplorerNode[]) {
-    nodes.sort((a, b) => Number(Boolean(b.children)) - Number(Boolean(a.children)) || a.label.localeCompare(b.label))
-    nodes.forEach(node => { if (node.children) sort(node.children) })
-  }
-  sort(roots)
-  return roots
+  return { id, label, children }
 }
 
 interface EditorWorkspaceProps {
-  projectId: string | null
+  project?: WorkspaceProject
   hasProjects: boolean
   onProjects: () => void
   onAddProject: () => void
@@ -60,55 +54,195 @@ interface EditorWorkspaceProps {
   onNewChat: () => void
   onSettings: () => void
   onHistory: () => void
-  children: (actions: ReactNode) => ReactNode
+  renderHeader: (actions: ReactNode) => ReactNode
+  children: ReactNode
+  chatViewActions: ReactNode
+  chatSidePanel: ReactNode
+  layout: WorkspaceLayout
+  onLayoutChange: (patch: Partial<WorkspaceLayout>) => void
+  projectTabs: ProjectTabs[]
+  onChangeProjectTabs: UpdateProjectTabs
 }
 
 export function EditorWorkspace({
-  projectId, hasProjects, onProjects, onAddProject, enabled, wordWrap, hidden, onNewChat, onSettings, onHistory, children,
+  project, hasProjects, onProjects, onAddProject, enabled, wordWrap, hidden, onNewChat, onSettings, onHistory,
+  children, renderHeader, chatViewActions, chatSidePanel,
+  layout, onLayoutChange, projectTabs, onChangeProjectTabs,
 }: EditorWorkspaceProps) {
-  const [section, setSection] = useState<string | null>('explorer')
-  const [chatOpen, setChatOpen] = useState(true)
-  const [sidebarWidth, setSidebarWidth] = useState(248)
+  const { editorSection: section, editorChatOpen: chatOpen } = layout
+  const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
   const chatPanel = useRef<HTMLElement>(null)
   const chatId = useId()
-  const [chatWidth, setChatWidth] = useState<number>()
-  const picker = useRef<HTMLInputElement>(null)
-  const { files, expanded, tabs, active, content, openFile, closeFile, toggleFolder, chooseFolder } = useEditorProjectFiles(projectId)
-  const tree = useMemo(() => buildTree(files), [files])
+  const [chatDragWidth, setChatDragWidth] = useState<number>()
+  const sidebarWidth = sidebarDragWidth ?? layout.editorSidebarWidth
+  const chatWidth = chatDragWidth ?? layout.editorChatWidth
+  const [activePreview, setActivePreview] = useState<string>()
+  const previewToggle = useRef<HTMLButtonElement>(null)
+  const [confirmReload, setConfirmReload] = useState<{ projectId: string; relative: string }>()
+  const workspaceLayout = useRef<HTMLDivElement>(null)
+  const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
+  const renameLockRef = useRef(renameLock)
+  const [backgroundRenameErrors, setBackgroundRenameErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const terminals = useTerminalDecks(project)
+  const terminalVisible = terminals.visible
+  const terminalProject = project?.id
+  const [maximizedFor, setMaximizedFor] = useState<string>()
+  if (maximizedFor && (maximizedFor !== terminalProject || !terminalVisible)) setMaximizedFor(undefined)
+  const maximized = maximizedFor !== undefined && maximizedFor === terminalProject && terminalVisible
+  const [terminalHeight, setTerminalHeight] = useState(260)
+  const [terminalBounds, setTerminalBounds] = useState({ minimum: 180, maximum: 620 })
 
-  function openFolder() { picker.current?.click() }
+  useLayoutEffect(() => {
+    const frame = workspaceLayout.current
+    if (!frame || !terminalVisible || hidden) return
+    const stacked = window.matchMedia('(max-width: 820px)')
+    const header = enabled ? null : frame.firstElementChild
+    function measure() {
+      if (!frame?.clientHeight) return
+      const available = enabled
+        ? frame.clientHeight / (chatOpen && stacked.matches ? 2 : 1)
+        : frame.clientHeight - (header?.getBoundingClientRect().height ?? 0)
+      const maximum = Math.max(0, Math.min(620, Math.floor(available * 0.78)))
+      const minimum = Math.min(180, maximum)
+      setTerminalBounds(previous => previous.minimum === minimum && previous.maximum === maximum ? previous : { minimum, maximum })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(frame)
+    if (header) observer.observe(header)
+    stacked.addEventListener('change', measure)
+    return () => { observer.disconnect(); stacked.removeEventListener('change', measure) }
+  }, [chatOpen, enabled, hidden, terminalVisible])
 
-  const chatActions = enabled ? <>
+  const resize = { ...terminalBounds, height: Math.min(terminalBounds.maximum, Math.max(terminalBounds.minimum, terminalHeight)),
+    onHeight: setTerminalHeight }
+  const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
+  const openProjectId = enabled && !hidden ? project?.id ?? null : null
+  function dismissRenameError() {
+    if (!openProjectId) return
+    setBackgroundRenameErrors(previous => {
+      if (!previous.has(openProjectId)) return previous
+      const remaining = new Map(previous)
+      remaining.delete(openProjectId)
+      return remaining
+    })
+  }
+  function lockRename(source: string, destination: string, descendants = false) {
+    if (!openProjectId || renameLockRef.current) return undefined
+    const next = { projectId: openProjectId, paths: new Set([source, destination]), descendants }
+    renameLockRef.current = next
+    setRenameLock(next)
+    dismissRenameError()
+    return () => {
+      if (renameLockRef.current !== next) return
+      renameLockRef.current = undefined
+      setRenameLock(undefined)
+    }
+  }
+  const { directories, expanded, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, root, retry, fileMoved, notice, watchError,
+    entryCreated, fileRecycled, documentSaved, reloadDocument } = useEditorProjectFiles(
+    openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
+  )
+  const tree = useMemo(() => project && root?.ok ? [folderNode('', project.name, directories)] : [], [project, root, directories])
+  const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, rowClass: styles.explorerRow })
+  function selectFile(id: string) {
+    selection.select(id)
+    openFile(id)
+  }
+  function selectFolder(id: string) {
+    selection.select(id)
+    toggleFolder(id)
+  }
+  const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
+    onSaved: documentSaved, onClose: id => { selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+  function fileLocked(relative: string, lock = renameLock) {
+    return lock?.projectId === openProjectId && lock &&
+      [...lock.paths].some(path => relative === path || (lock.descendants && relative.startsWith(path + '/')))
+  }
+  const renamingActive = Boolean(active && fileLocked(active))
+  const isRaster = Boolean(active && rasterMediaType(active))
+  const previewKind = active && file.text !== undefined ? sourcePreviewType(active) : undefined
+  const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
+  const previewOpen = Boolean(previewKind && previewId && previewId === activePreview)
+
+  function toggleFilePreview(event?: KeyboardEvent<HTMLElement>) {
+    if (!previewKind || !previewId) return
+    if (event) {
+      if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
+          event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
+      event.preventDefault()
+      event.stopPropagation()
+      previewToggle.current?.focus({ preventScroll: true })
+    }
+    setActivePreview(previewOpen ? undefined : previewId)
+  }
+  const hasOpenFiles = tabs.length > 0
+  const terminalLabel = terminalVisible ? 'Hide terminal' : 'Open terminal'
+  const terminalToggle = <Tooltip content={terminalLabel} side="bottom">
+    <IconButton label="Terminal" size="sm" variant="ghost" aria-pressed={terminalVisible}
+      onClick={terminals.toggle}><Terminal size={17} /></IconButton>
+  </Tooltip>
+  const reopenChat = !chatOpen && <div className={hasOpenFiles ? styles.collapsedChatActions : styles.emptyEditorChatAction}>
+    {terminalToggle}
+    <IconButton label="Open AI chat" title="Open AI chat" size="sm" variant="ghost"
+      onClick={() => onLayoutChange({ editorChatOpen: true })}><PanelRight size={17} /></IconButton>
+  </div>
+  const listingMessages = Object.entries(directories).filter(([id]) => id !== '')
+  const nestedError = listingMessages.find(([, result]) => !result.ok)?.[1]
+  const limited = Object.values(directories).some(result => result.ok && result.value.limited)
+  const renameNotice = openProjectId ? backgroundRenameErrors.get(openProjectId) : undefined
+  const explorerStatus = renameNotice || watchError || notice || (nestedError && !nestedError.ok ? nestedError.message : undefined) ||
+    (limited ? 'A large folder is showing only part of its contents.' : undefined) ||
+    (root?.ok && root.value.entries.length === 0 ? 'This folder is empty.' : undefined)
+
+  const editorActions = <>
     <IconButton label="New chat" title="New chat" size="sm" variant="ghost" onClick={onNewChat}><SquarePen size={17} /></IconButton>
     <IconButton label="Chat history" title="Chat history" size="sm" variant="ghost" aria-haspopup="dialog" onClick={onHistory}><History size={17} /></IconButton>
-    <IconButton label="Collapse AI chat" title="Collapse AI chat" size="sm" variant="ghost" onClick={() => setChatOpen(false)}><PanelRight size={17} /></IconButton>
-  </> : null
+    {terminalToggle}
+    <IconButton label="Collapse AI chat" title="Collapse AI chat" size="sm" variant="ghost" onClick={() => onLayoutChange({ editorChatOpen: false })}><PanelRight size={17} /></IconButton>
+  </>
 
-  return (
-    <div className={enabled ? styles.editorLayout : styles.chatLayout} hidden={hidden}
+  return (<>
+    <div ref={workspaceLayout} className={enabled ? styles.editorLayout : styles.chatLayout} hidden={hidden}
       data-chat-open={chatOpen} data-navigation-open={Boolean(section)}
-      style={{ '--editor-sidebar-width': sidebarWidth + 'px', '--editor-chat-width': chatWidth === undefined ? '36%' : chatWidth + 'px' } as CSSProperties}>
+      data-terminal-open={terminalVisible} data-terminal-maximized={maximized} data-chat-side-open={!enabled && Boolean(chatSidePanel)}
+      style={{ '--editor-sidebar-width': sidebarWidth + 'px', '--editor-chat-width': chatWidth === null ? '36%' : chatWidth + 'px',
+        '--terminal-height': resize.height + 'px' } as CSSProperties}>
       {enabled && <>
-        <ActivityBar aria-label="Workspace activity" items={sections} value={section} onValueChange={setSection}
+        <ActivityBar aria-label="Workspace activity" items={sections} value={section} onValueChange={next => {
+          if (next === null || next === 'explorer' || next === 'search' || next === 'source-control') onLayoutChange({ editorSection: next })
+        }}
           actions={[
             { id: 'projects', label: 'Projects', icon: <Layers size={20} />, onClick: onProjects },
             { id: 'settings', label: 'Settings', icon: <Settings size={20} />, onClick: onSettings },
           ]} />
         <div ref={sidebar} id={sidebarId} className={styles.navigation} hidden={!section}>
-          {projectId !== null && <input key={projectId} ref={picker} type="file" {...{ webkitdirectory: '' }} multiple hidden onChange={event => {
-            chooseFolder(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''
-          }} />}
           {section === 'explorer' && <>
-            <FileExplorer nodes={tree} expanded={expanded} selected={active}
-              onToggleFolder={toggleFolder} onSelectFile={openFile}
+            <ExplorerFileActions key={project?.id} projectId={root?.ok ? project?.id : undefined} projectName={project?.name}
+              expandFolder={expandFolder} onOpen={selectFile} onSelect={selection.select}
+              onTreeKeyDown={selection.onKeyDown}
+              getRowClass={(id, isDropTarget) => id === selection.selected && !isDropTarget
+                ? styles.explorerRow + ' ' + styles.explorerSelected : styles.explorerRow}
+              onMoved={(source, destination, folder) => { selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
+              onCreated={(id, folder) => { selection.select(id); entryCreated(id, folder) }}
+              onRemoved={id => { selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
+              lockRename={lockRename} renamePending={Boolean(renameLock)} onBackgroundRenameError={message => {
+                if (openProjectId) setBackgroundRenameErrors(previous => new Map(previous).set(openProjectId, message))
+              }}>
+            {getRowProps => <FileExplorer className={styles.explorerTree} aria-label="Project files" nodes={tree} expanded={expanded} selected={selection.selected}
+              onToggleFolder={selectFolder} onSelectFile={selectFile} getRowProps={getRowProps}
               empty={
                 <div className={styles.emptyNavigation}>
-                  {projectId !== null ? (
-                    <EmptyState size="compact" icon={<FolderOpen size={24} />} title="No folder open"
-                      description="Open a folder to browse its files."
-                      action={<Button size="sm" onClick={openFolder}>Open folder</Button>} />
+                  {project ? (
+                    root && !root.ok ? (
+                      <EmptyState size="compact" icon={<FolderOpen size={24} />} title="Folder unavailable"
+                        description={root.message} action={<div className={styles.explorerRecovery}>
+                          <Button size="sm" onClick={retry}>Retry</Button>
+                          <Button size="sm" variant="ghost" onClick={onAddProject}>Add project</Button>
+                        </div>} />
+                    ) : <p role="status">Loading project folder…</p>
                   ) : (
                     <EmptyState size="compact" icon={<Layers size={24} />}
                       title={hasProjects ? 'No project selected' : 'No projects yet'}
@@ -119,32 +253,96 @@ export function EditorWorkspace({
                   )}
                 </div>
               }
-            />
-            {tree.length > 0 && <footer className={styles.folderActions}>
-              <Button size="sm" variant="ghost" onClick={openFolder}>Change folder…</Button>
+            />}
+            </ExplorerFileActions>
+            {root?.ok && explorerStatus && <footer className={styles.folderActions}>
+              <p className={styles.explorerStatus} role="status">{explorerStatus}</p>
+              {renameNotice && <Button size="sm" variant="ghost" onClick={dismissRenameError}>Dismiss</Button>}
+              {(watchError || nestedError) && <Button size="sm" variant="ghost" onClick={retry}>Retry live updates</Button>}
             </footer>}
           </>}
           {section === 'search' && <><header className={styles.navigationHeading}>Search</header><div className={styles.emptyNavigation}><EmptyState size="compact" icon={<Search size={24} />} title="Workspace search" description="Search integration is not connected yet." /></div></>}
           {section === 'source-control' && <><header className={styles.navigationHeading}>Source Control</header><div className={styles.emptyNavigation}><EmptyState size="compact" icon={<GitBranch size={24} />} title="Source control" description="Git integration is not connected yet." /></div></>}
         </div>
-        <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section} onResize={setSidebarWidth} />
-        <main className={styles.editor}>
-          <header className={styles.editorHeader}>
-            <EditorTabs tabs={tabs.map(id => ({ id, label: id.split('/').at(-1)!, title: id, icon: fileIcon(id) }))}
-              value={active} onValueChange={openFile} onClose={closeFile} />
-            {!chatOpen && <IconButton label="Open AI chat" title="Open AI chat" size="sm" variant="ghost" onClick={() => setChatOpen(true)}><PanelRight size={17} /></IconButton>}
-          </header>
-          {active ? <div className={styles.fileBody}>
-            <div className={styles.filePath}><div className={styles.breadcrumbs}>{active.split('/').map((part, index) => <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{index > 0 && <ChevronRight size={14} aria-hidden="true" />}{part}</span>)}</div></div>
-            {!content ? <div className={styles.editorEmpty}>Loading file…</div> : content.error ? <div className={styles.editorEmpty}>{content.error}</div> :
-              <CodeEditor key={projectId + ':' + active} value={content.text} filename={active} readOnly wordWrap={wordWrap} showToolbar={false} height="100%" className={styles.codeEditor} />}
+        <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
+          onResizePreview={setSidebarDragWidth} onResize={width => {
+            setSidebarDragWidth(undefined)
+            onLayoutChange({ editorSidebarWidth: Math.round(width) })
+          }} />
+        <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized}>
+          {hasOpenFiles ? <header className={styles.editorHeader}>
+            <EditorTabs tabs={tabs.map(id => {
+              const label = id.split('/').at(-1)!
+              return { id, label, title: id, icon: <WorkspaceFileIcon filename={label} /> }
+            })}
+              value={active} onValueChange={selectFile} onClose={file.close} />
+            {reopenChat}
+          </header> : reopenChat}
+          {active ? <div className={styles.fileBody} onKeyDownCapture={toggleFilePreview}>
+            <div className={styles.filePath}><div className={styles.breadcrumbs}>{active.split('/').map((part, index) => <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{index > 0 && <ChevronRight size={14} aria-hidden="true" />}{part}</span>)}</div>
+              {previewKind && <Button ref={previewToggle} size="sm" variant="ghost" aria-pressed={previewOpen}
+                aria-keyshortcuts="Control+Shift+V" title="Toggle preview (Ctrl+Shift+V)" onClick={() => toggleFilePreview()}>
+                {previewOpen ? 'Source' : 'Preview'}
+              </Button>}
+            </div>
+            {file.error && <div className={styles.documentIssue} role="alert">
+              <span>{file.error}</span>
+              {!file.conflict && <Button size="sm" variant="ghost" onClick={file.retrySave}>Retry save</Button>}
+              <Button size="sm" variant="ghost" onClick={() => { if (openProjectId) setConfirmReload({ projectId: openProjectId, relative: active }) }}>Reload from disk</Button>
+            </div>}
+            {!file.error && file.readOnlyReason && <p className={styles.documentIssue} role="status">{file.readOnlyReason}</p>}
+            {isRaster ? image?.ok
+                ? <WorkspaceFilePreview kind="image" name={active.split('/').at(-1) ?? active} data={image.value.bytes} mime={image.value.mime} />
+                : <div className={styles.editorEmpty} role={image ? 'alert' : 'status'}>{root && !root.ok ? root.message : image?.message ?? 'Loading image.'}</div>
+              : file.text !== undefined ? <>
+                <div className={styles.sourcePane} hidden={previewOpen}>
+                  <WorkspaceCodeEditor key={project?.id + ':' + active} value={file.text} filename={active}
+                    readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
+                      if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
+                    }} wordWrap={wordWrap} showToolbar={false}
+                    background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
+                </div>
+                {previewOpen && (previewKind === 'svg'
+                  ? <WorkspaceFilePreview kind="image" name={active.split('/').at(-1) ?? active} data={file.text} mime="image/svg+xml" />
+                  : <WorkspaceFilePreview kind="markdown" text={file.text} />)}
+              </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
+                !content ? <div className={styles.editorEmpty}>Loading file.</div> :
+                !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
           </div> : <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
         </main>
-        <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat" onResize={setChatWidth} />
+        <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"
+          onResizePreview={setChatDragWidth} onResize={width => {
+            setChatDragWidth(undefined)
+            onLayoutChange({ editorChatWidth: Math.round(width) })
+          }} />
       </>}
-      <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent} hidden={enabled && !chatOpen} data-editor-chat={enabled} aria-label="AI conversation">
-        {children(chatActions)}
+      {!enabled && <div className={styles.chatWorkspaceHeader}>{renderHeader(<>{terminalToggle}{chatViewActions}</>)}</div>}
+      <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent}
+        hidden={enabled ? !chatOpen : maximized} data-editor-chat={enabled} aria-label="AI conversation">
+        {enabled && renderHeader(editorActions)}
+        {children}
       </section>
+      {!enabled && chatSidePanel}
+      {terminals.decks.map(deck => {
+        const current = terminalProject === deck.project.id && deck.visible
+        return <div key={deck.project.id} className={styles.terminalSlot} hidden={!current}>
+          <TerminalPanel deck={deck} terminals={terminals} visible={current && !hidden} maximized={current && maximized}
+            resize={resize} hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
+        </div>
+      })}
+      {terminals.promptOpen && <div className={styles.terminalSlot} hidden={!terminalVisible}>
+        <TerminalPanel terminals={terminals} visible={terminalVisible && !hidden} maximized={false} resize={resize}
+          hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
+      </div>}
     </div>
-  )
+      {confirmReload?.projectId === openProjectId && confirmReload?.relative === active && <Dialog open role="alertdialog" title="Discard local file edits?" size="sm" hideClose
+        description="This reloads the current file from disk and discards your unsaved changes."
+        onOpenChange={open => { if (!open) setConfirmReload(undefined) }}
+        actions={<><Button autoFocus onClick={() => setConfirmReload(undefined)}>Keep my edits</Button>
+          <Button variant="primary" onClick={() => { file.reloadDiscardingDraft(); setConfirmReload(undefined) }}>Discard and reload</Button></>} />}
+      {file.closeBlocked && <Dialog open role="alertdialog" title="Unsaved file edits" size="sm" hideClose
+        description="Keep TideCode open and finish saving or resolve your unsaved file edits before closing."
+        onOpenChange={open => { if (!open) file.dismissCloseWarning() }}
+        actions={<Button autoFocus onClick={file.dismissCloseWarning}>Keep TideCode open</Button>} />}
+  </>)
 }

@@ -25,6 +25,12 @@ const languages: Record<string, LanguageInfo> = {
   jsx: { label: "JSX", icon: "react", color: "#087EA4", darkColor: "#61DAFB" },
   tsx: { label: "TSX", icon: "react", color: "#087EA4", darkColor: "#61DAFB" },
   json: { label: "JSON", icon: "json" },
+  jsonc: { label: "JSON with Comments", icon: "json" },
+  json5: { label: "JSON5", icon: "json" },
+  dotenv: { label: "Environment" },
+  ini: { label: "INI" },
+  xml: { label: "XML" },
+  powershell: { label: "PowerShell" },
   bash: { label: "Bash", icon: "bash", color: "#347C49", darkColor: "#70C783" },
   python: {
     label: "Python",
@@ -66,7 +72,15 @@ const aliases: Record<string, string> = {
   ts: "typescript",
   mts: "typescript",
   cts: "typescript",
-  jsonc: "json",
+  env: "dotenv",
+  svg: "xml",
+  xsd: "xml",
+  xaml: "xml",
+  plist: "xml",
+  properties: "ini",
+  ps1: "powershell",
+  psm1: "powershell",
+  psd1: "powershell",
   sh: "bash",
   shell: "bash",
   zsh: "bash",
@@ -94,7 +108,10 @@ function filenameLanguage(filename?: string): string | undefined {
   if (!name) return undefined;
   if (name === "dockerfile" || name.startsWith("dockerfile."))
     return "dockerfile";
-  if (name === ".bashrc" || name === ".zshrc") return "bash";
+  if (name === ".bashrc" || name === ".zshrc" || name === ".envrc") return "bash";
+  if (name === ".env" || name.startsWith(".env.")) return "dotenv";
+  if ([".editorconfig", ".npmrc", ".gitconfig", ".gitmodules"].includes(name)) return "ini";
+  if (/\.(?:[cm]?[jt]s|jsx|tsx|css)\.map$/.test(name)) return "json";
   const extension = /\.([^.]+)$/.exec(name)?.[1];
   if (!extension) return undefined;
   const language = normalizeCodeLanguage(extension);

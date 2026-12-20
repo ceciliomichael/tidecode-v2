@@ -45,10 +45,13 @@ export interface CodeEditorProps
   language?: string;
   filename?: string;
   lineNumbers?: boolean;
+  lineNumbersMinChars?: number;
   syntaxHighlighting?: boolean;
   findReplace?: boolean;
   highlightActiveLine?: boolean;
   tabSize?: number;
+  /** Infer tabs or spaces and indentation width from the initially opened document. */
+  detectIndentation?: boolean;
   wordWrap?: boolean;
   showToolbar?: boolean;
   showStatusBar?: boolean;
@@ -126,10 +129,12 @@ export function CodeEditor({
   language,
   filename,
   lineNumbers = true,
+  lineNumbersMinChars = 6,
   syntaxHighlighting = true,
   findReplace = true,
   highlightActiveLine = true,
   tabSize = 2,
+  detectIndentation = false,
   wordWrap = false,
   showToolbar = true,
   showStatusBar = true,
@@ -275,6 +280,15 @@ export function CodeEditor({
   }, []);
 
   useEffect(() => {
+    const model = instance.current?.getModel();
+    if (!ready || !model) return;
+    const fallback = Math.max(1, tabSize);
+    if (detectIndentation) model.detectIndentation(true, fallback);
+    else model.updateOptions({ tabSize: fallback, insertSpaces: true });
+    model.updateOptions({ trimAutoWhitespace: true });
+  }, [ready, detectIndentation, tabSize]);
+
+  useEffect(() => {
     const editor = instance.current;
     const monaco = engine.current;
     if (!ready || !editor || !monaco) return;
@@ -284,21 +298,14 @@ export function CodeEditor({
       monaco.languages.getLanguages().some((item) => item.id === resolved)
         ? resolved
         : "plaintext";
-    if (model) {
-      monaco.editor.setModelLanguage(model, lang);
-      model.updateOptions({
-        tabSize: Math.max(1, tabSize),
-        insertSpaces: true,
-        trimAutoWhitespace: true,
-      });
-    }
+    if (model) monaco.editor.setModelLanguage(model, lang);
     editor.updateOptions({
       ariaLabel: label,
       readOnly: locked,
       readOnlyMessage: { value: "This editor is read-only." },
       domReadOnly: disabled,
       lineNumbers: lineNumbers ? "on" : "off",
-      lineNumbersMinChars: 6,
+      lineNumbersMinChars,
       lineDecorationsWidth: lineNumbers ? 8 : 14,
       renderLineHighlight: highlightActiveLine ? "line" : "none",
       wordWrap: wordWrap ? "on" : "off",
@@ -323,13 +330,13 @@ export function CodeEditor({
     disabled,
     label,
     lineNumbers,
+    lineNumbersMinChars,
     highlightActiveLine,
     wordWrap,
     fontFamily,
     fontSize,
     lineHeight,
     padding,
-    tabSize,
   ]);
 
   useEffect(() => {
@@ -498,7 +505,7 @@ export function CodeEditor({
           <span>
             Ln {position.lineNumber}, Col {position.column}
           </span>
-          <span>Spaces: {tabSize}</span>
+          <span>{detectIndentation ? "Indentation: Auto" : "Spaces: " + tabSize}</span>
           <span>{getCodeLanguageInfo(resolved, filename).label}</span>
         </div>
       )}

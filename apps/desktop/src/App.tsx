@@ -1,45 +1,81 @@
 import { useRef, useState } from 'react'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
+import { ChatWorkspacePanel, ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
 import { ChatHeader } from './components/chat/ChatHeader'
 import { ChatMessages } from './components/chat/ChatMessages'
 import { WorkspaceShell } from './components/layout/WorkspaceShell'
 import { ChatSidebar } from './components/sidebar/ChatSidebar'
 import { NewChatDialog } from './components/sidebar/NewChatDialog'
-import { CreateProjectDialog, ProjectPickerDialog } from './components/sidebar/ProjectPickerDialog'
+import { ProjectPickerDialog } from './components/sidebar/ProjectPickerDialog'
 import { Dialog } from './components/ui/components/dialog/Dialog'
 import { Button } from './components/ui/components/button/Button'
 import { SettingsScreen } from './components/settings/SettingsScreen'
 import { SettingsSidebar } from './components/settings/SettingsSidebar'
 import { ALL_PROJECTS, ARCHIVED_PROJECT, useConversations } from './hooks/useConversations'
-import { useAppSettings } from './hooks/useAppSettings'
+import { useAppSettings, type AppSettings } from './hooks/useAppSettings'
+import { useSaveWorkspace, useWorkspaceStartup, useWorkspaceState } from './hooks/useWorkspaceState'
 import styles from './App.module.css'
 
+interface ContextSwitch {
+  run: () => void
+  cancel?: () => void
+}
+
 export default function App() {
-  const chat = useConversations()
+  const appSettings = useAppSettings()
+  const startup = useWorkspaceStartup(window.tidecodeProjects)
+  if (!startup) return <WorkspaceShell sidebar={null} compact><p role="status">Opening workspace.</p></WorkspaceShell>
+  return <AppWorkspace startup={startup} {...appSettings} />
+}
+
+interface AppWorkspaceProps {
+  startup: NonNullable<ReturnType<typeof useWorkspaceStartup>>
+  settings: AppSettings
+  updateSettings: (patch: Partial<AppSettings>) => void
+}
+
+function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAppSettings }: AppWorkspaceProps) {
+  const { workspace, setView, updateLayout, updateProjectTabs } = useWorkspaceState(startup.state, appSettings.workspaceView)
+  const settings = { ...appSettings, workspaceView: workspace.view }
+  const chat = useConversations(startup.projects, workspace.projectId)
   const composer = useRef<ChatComposerHandle>(null)
-  const [pendingSwitch, setPendingSwitch] = useState<(() => void) | null>(null)
-  const { settings, updateSettings } = useAppSettings()
+  const pickingProject = useRef(false)
+  const [pendingSwitch, setPendingSwitch] = useState<ContextSwitch | null>(null)
+  const [projectsError, setProjectsError] = useState(startup.projectsError)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsPage, setSettingsPage] = useState('general')
-  const [dialog, setDialog] = useState<'projects' | 'editorProjects' | 'newChat' | 'createProject' | 'createEditorProject' | 'history' | null>(null)
+  const [chatTool, setChatTool] = useState<ChatWorkspaceTool | null>(null)
+  const [dialog, setDialog] = useState<'projects' | 'editorProjects' | 'newChat' | 'history' | null>(null)
   const [sidebarQuery, setSidebarQuery] = useState('')
   const editorView = settings.workspaceView === 'editor'
   const editorVisible = editorView && !settingsOpen
   const editorProject = chat.projects.find(project => project.id === chat.currentProjectId)
   const hasProjects = chat.projects.length > 0
+  const bridge = window.tidecodeProjects
+  useSaveWorkspace(workspace, editorProject?.id ?? null)
+
+  function updateSettings(patch: Partial<AppSettings>) {
+    if (patch.workspaceView) setView(patch.workspaceView)
+    updateAppSettings(patch)
+  }
 
   function openSettings() {
     setDialog(null)
     setSettingsOpen(true)
   }
 
-  function changeContext(action: () => void) {
-    if (editorView && composer.current?.hasDraft) {
-      setPendingSwitch(() => action)
+  function changeContext(action: () => void, guardDraft = editorView) {
+    if (guardDraft && (composer.current?.hasDraft || chat.draftTitle.trim())) {
+      setPendingSwitch({ run: action })
       return
     }
     action()
+  }
+
+  function cancelSwitch() {
+    pendingSwitch?.cancel?.()
+    setPendingSwitch(null)
   }
 
   function switchEditorProject(id: string) {
@@ -48,7 +84,7 @@ export default function App() {
     changeContext(() => {
       chat.switchProject(id)
       setSidebarQuery('')
-    })
+    }, true)
   }
 
   function startChat(projectId: string) {
@@ -82,12 +118,57 @@ export default function App() {
     })
   }
 
-  function createProject(name: string) {
-    changeContext(() => {
-      chat.createProject(name)
-      setSidebarQuery('')
-      setDialog(null)
-    })
+  async function addProject() {
+    if (!bridge) {
+      setProjectsError('Open TideCode Desktop to choose a project folder.')
+      return
+    }
+    if (pickingProject.current || pendingSwitch) return
+    pickingProject.current = true
+    const api = bridge
+    function release() { pickingProject.current = false }
+
+    async function selectProject(token: string) {
+      try {
+        const result = await api.saveProject(token)
+        if (!result.ok) {
+          setProjectsError(result.message)
+          return
+        }
+        chat.rememberProject(result.value)
+        chat.switchProject(result.value.id)
+        setSidebarQuery('')
+        setDialog(null)
+      } catch {
+        setProjectsError('This folder could not be added. Choose it again to retry.')
+      } finally {
+        release()
+      }
+    }
+
+    try {
+      const result = await api.pickProject()
+      if (!result.ok) {
+        setProjectsError(result.message)
+      } else if (result.value) {
+        const { token, existingProjectId } = result.value
+        if (existingProjectId === chat.currentProjectId) {
+          await api.cancelProject(token)
+          setDialog(null)
+        } else if (composer.current?.hasDraft || chat.draftTitle.trim()) {
+          setPendingSwitch({
+            run: () => { void selectProject(token) },
+            cancel: () => { void api.cancelProject(token).catch(() => undefined).finally(release) },
+          })
+          return
+        } else {
+          await selectProject(token)
+        }
+      }
+    } catch {
+      setProjectsError('The folder chooser is unavailable. Try opening it again.')
+    }
+    release()
   }
 
   function toggleEditorArchive(id: string) {
@@ -121,12 +202,14 @@ export default function App() {
       activeId={chat.active?.id} language={settings.language} onPin={chat.togglePin} onArchive={chat.toggleArchive}
       query={sidebarQuery} onQueryChange={setSidebarQuery} onOpenProjects={() => setDialog('projects')}
       onSelectChat={chat.selectChat} onFilterChange={chat.setProjectId}
-      onAddProject={() => setDialog('createProject')} onOpenSettings={openSettings}
+      onAddProject={addProject} onOpenSettings={openSettings}
     />
   )
 
   return (
     <WorkspaceShell
+      layout={workspace.layout}
+      onLayoutChange={updateLayout}
       sidebarTitle={settingsOpen ? 'Settings' : editorView ? 'Workspace' : 'Chats'}
       compact={editorVisible}
       onNewChat={settingsOpen || editorView ? undefined : () => setDialog('newChat')}
@@ -136,17 +219,22 @@ export default function App() {
         editorVisible ? null : history
       )}
     >
-      <EditorWorkspace projectId={editorProject?.id ?? null} hasProjects={hasProjects}
-        onProjects={() => setDialog('editorProjects')} onAddProject={() => setDialog('createProject')}
+      <EditorWorkspace project={editorProject} hasProjects={hasProjects}
+        layout={workspace.layout} onLayoutChange={updateLayout}
+        projectTabs={workspace.projectTabs} onChangeProjectTabs={updateProjectTabs}
+        onProjects={() => setDialog('editorProjects')} onAddProject={addProject}
         wordWrap={settings.editorWordWrap} enabled={editorView} hidden={settingsOpen}
-        onSettings={openSettings} onNewChat={() => setDialog('newChat')} onHistory={() => setDialog('history')}>
-      {(actions) => <div className={styles.chatScreen} hidden={settingsOpen}>
-        <ChatHeader
+        onSettings={openSettings} onNewChat={() => setDialog('newChat')} onHistory={() => setDialog('history')}
+        chatViewActions={<ChatWorkspacePanelActions active={chatTool}
+          onToggle={panel => setChatTool(previous => previous === panel ? null : panel)} />}
+        chatSidePanel={chatTool && <ChatWorkspacePanel tool={chatTool} onClose={() => setChatTool(null)} />}
+        renderHeader={actions => <ChatHeader
           key={chat.active?.id ?? 'new'}
           actions={actions}
           title={chat.active?.title ?? (chat.draftTitle || 'New conversation')}
           onRenameTitle={chat.active ? (title) => chat.renameChat(chat.active!.id, title) : chat.setDraftTitle}
-        />
+        />}>
+      <div className={styles.chatScreen} hidden={settingsOpen}>
         <main className={styles.chat}>
           <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []} />
           <footer className={styles.footer}>
@@ -163,7 +251,7 @@ export default function App() {
             )}
           </footer>
         </main>
-      </div>}
+      </div>
       </EditorWorkspace>
       {settingsOpen && <SettingsScreen pageId={settingsPage} settings={settings} onUpdate={updateSettings} />}
       {(dialog === 'projects' || dialog === 'editorProjects') && (
@@ -174,7 +262,7 @@ export default function App() {
             chat.setProjectId(id)
             setDialog(null)
           }}
-          onAddProject={() => setDialog(dialog === 'editorProjects' ? 'createEditorProject' : 'createProject')}
+          onAddProject={addProject}
           onClose={() => setDialog(null)}
         />
       )}
@@ -191,26 +279,25 @@ export default function App() {
           activeThreadId={chat.active?.id}
           onPinThread={pinHistoryThread}
           onArchiveThread={archiveHistoryThread}
-          onAddProject={() => setDialog('createProject')}
+          onAddProject={addProject}
           onOpenSettings={openSettings}
           onClose={() => setDialog(null)}
         />
       )}
-      {(dialog === 'createProject' || dialog === 'createEditorProject') && (
-        <CreateProjectDialog
-          onCreate={createProject}
-          onClose={() => setDialog(dialog === 'createEditorProject' ? 'editorProjects' : null)}
-        />
+      {projectsError && (
+        <Dialog open role="alertdialog" title="Projects unavailable" description={projectsError} size="sm" hideClose
+          onOpenChange={open => { if (!open) setProjectsError(undefined) }}
+          actions={<Button autoFocus onClick={() => setProjectsError(undefined)}>OK</Button>} />
       )}
       {pendingSwitch && (
         <Dialog open role="alertdialog" title="Discard unsent message?" size="sm" hideClose
           description="Your message won’t be carried into the next conversation."
-          onOpenChange={open => { if (!open) setPendingSwitch(null) }}
+          onOpenChange={open => { if (!open) cancelSwitch() }}
           actions={<>
-            <Button autoFocus variant="ghost" onClick={() => setPendingSwitch(null)}>Cancel</Button>
+            <Button autoFocus variant="ghost" onClick={cancelSwitch}>Cancel</Button>
             <Button variant="primary" onClick={() => {
               setPendingSwitch(null)
-              pendingSwitch()
+              pendingSwitch.run()
             }}>Discard</Button>
           </>}
         />

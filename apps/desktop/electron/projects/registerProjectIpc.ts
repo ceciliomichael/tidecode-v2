@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import type { ProjectDocumentFailure, ProjectSelection, WorkspaceResult } from '../../src/shared/projectWorkspace'
+import { canonicalProjectRoot, inspectProjectTarget, parseProjectReference, readProjectDirectory, readProjectText,
+  WorkspaceAccessError, workspaceErrorMessage } from './projectFilesystem'
+import { createProjectStore, publicProject } from './projectStore'
+import { createWorkspaceStateStore } from './workspaceStateStore'
+import { createProjectWatch, watchReferences } from './projectWatch'
+import { captureProjectFile, captureProjectFolder, folderRenameDestination, recycleProjectFile, renameProjectFile, renameProjectFolder, transferProjectFile } from './projectTransfer'
+import { createProjectEntry, ProjectDocumentConflict, readProjectDocument, saveProjectDocument } from './projectDocuments'
+import { readProjectImage } from './projectImage'
+import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
+
+interface WatchSlot {
+  projectId: string
+  subscription: string
+  revision: number
+  watcher?: ReturnType<typeof createProjectWatch>
+}
+
+interface SourceSlot {
+  token: string
+  projectId: string
+  file?: Awaited<ReturnType<typeof captureProjectFile>>
+}
+
+type CaptureSlot = 'clipboard' | 'drag' | 'mutation'
+
+export function registerProjectIpc(rendererUrl: string) {
+  const appUrl = new URL(rendererUrl).href
+  const store = createProjectStore(app.getPath('home'))
+  const workspaceState = createWorkspaceStateStore(app.getPath('home'),
+    async () => new Set((await store.list()).map(project => project.id)))
+  const choices = new WeakMap<WebContents, { token: string; root: string }>()
+  const picking = new WeakSet<WebContents>()
+  const watches = new WeakMap<WebContents, WatchSlot>()
+  const sources = new WeakMap<WebContents, Map<CaptureSlot, SourceSlot>>()
+  const observed = new WeakSet<WebContents>()
+  const transferring = new WeakSet<WebContents>()
+  const documentSaves = new Map<string, Promise<unknown>>()
+  const fileMutations = new Set<string>()
+  const folderMutations = new Set<string>()
+
+  function within(key: string, branch: string) { return key === branch || key.startsWith(branch + '/') }
+
+  function folderBusy(key: string) {
+    return [...folderMutations].some(branch => within(key, branch))
+  }
+
+  function documentKey(id: unknown, relative: unknown) {
+    if (typeof id !== 'string' || typeof relative !== 'string' || relative.length > 4096) {
+      throw new WorkspaceAccessError('Choose a text file in a saved project.')
+    }
+    return `${id}:${process.platform === 'win32' ? relative.toLowerCase() : relative}`
+  }
+
+  function stopWatching(owner: WebContents) {
+    watches.get(owner)?.watcher?.dispose()
+    watches.delete(owner)
+  }
+
+  function observeOwner(owner: WebContents) {
+    if (observed.has(owner)) return
+    observed.add(owner)
+    function reset() {
+      stopWatching(owner)
+      choices.delete(owner)
+      sources.delete(owner)
+    }
+    owner.once('destroyed', reset)
+    owner.on('did-start-navigation', details => {
+      if (details.isMainFrame && !details.isSameDocument) reset()
+    })
+    owner.on('render-process-gone', reset)
+  }
+
+  function trustedWindow(event: IpcMainInvokeEvent) {
+    const frame = event.senderFrame
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window || !frame || frame !== event.sender.mainFrame || frame.url !== appUrl) {
+      throw new WorkspaceAccessError('Projects are available only in the TideCode window.')
+    }
+    observeOwner(event.sender)
+    return window
+  }
+
+  function handle<T>(channel: string, fallback: string, action: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T>) {
+    ipcMain.handle('tidecode:projects:' + channel, async (event, ...args: unknown[]): Promise<WorkspaceResult<T> | ProjectDocumentFailure> => {
+      try {
+        trustedWindow(event)
+        return { ok: true, value: await action(event, ...args) }
+      } catch (error) {
+        return { ok: false, message: workspaceErrorMessage(error, fallback), conflict: error instanceof ProjectDocumentConflict || undefined }
+      }
+    })
+  }
+
+  handle('list', 'Could not load saved projects.', async () => (await store.list()).map(publicProject))
+  handle('read-workspace-state', 'Could not load the saved workspace layout.', () => workspaceState.load())
+  handle('save-workspace-state', 'Could not update the workspace layout.', async (_event, state) => {
+    workspaceState.schedule(state)
+  })
+
+  handle<ProjectSelection | null>('pick', 'Could not open the folder chooser.', async event => {
+    const sender = event.sender
+    if (picking.has(sender)) return null
+    choices.delete(sender)
+    picking.add(sender)
+    try {
+      const result = await dialog.showOpenDialog(trustedWindow(event), { title: 'Add Project', properties: ['openDirectory'] })
+      if (result.canceled || !result.filePaths[0]) return null
+      trustedWindow(event)
+      const root = await canonicalProjectRoot(result.filePaths[0])
+      const existing = await store.findByRoot(root)
+      const token = randomUUID()
+      choices.set(sender, { token, root })
+      return { token, existingProjectId: existing?.id }
+    } finally {
+      picking.delete(sender)
+    }
+  })
+
+  handle('save', 'Could not save this project.', async (event, token) => {
+    const pending = choices.get(event.sender)
+    if (!pending || pending.token !== token) throw new WorkspaceAccessError('Choose the project folder again.')
+    choices.delete(event.sender)
+    return publicProject(await store.save(pending.root))
+  })
+
+  handle('cancel', 'Could not cancel project selection.', async (event, token) => {
+    if (choices.get(event.sender)?.token === token) choices.delete(event.sender)
+  })
+
+  handle('directory', 'Could not list this folder.', async (_event, id, relative) =>
+    readProjectDirectory(await store.rootFor(id), relative))
+  handle('file', 'Could not preview this file.', async (_event, id, relative) =>
+    readProjectText(await store.rootFor(id), relative))
+
+  handle('image', 'Could not open this image.', async (_event, id, relative) =>
+    readProjectImage(await store.rootFor(id), relative))
+
+  handle('copy-path', 'Could not copy this path.', async (event, id, reference, relative) => {
+    if (typeof relative !== 'boolean') throw new WorkspaceAccessError('Invalid Explorer path action.')
+    const parts = parseProjectReference(reference)
+    const selected = await inspectProjectTarget(await store.rootFor(id), parts)
+    trustedWindow(event)
+    clipboard.writeText(relative ? parts.join('/') || '.' : selected.target)
+  })
+
+  handle('create-entry', 'Could not create this entry.', async (_event, id, parent, name, folder) => {
+    if (folderBusy(documentKey(id, parent))) throw new WorkspaceAccessError('Wait for the folder rename to finish.')
+    return createProjectEntry(await store.rootFor(id), parent, name, folder)
+  })
+
+  handle('document', 'Could not open this text file.', async (_event, id, relative) => {
+    const key = documentKey(id, relative)
+    await documentSaves.get(key)?.catch(() => undefined)
+    return readProjectDocument(await store.rootFor(id), relative)
+  })
+
+  handle('save-document', 'Could not save this file. Your edits were kept.', async (event, id, relative, version, text) => {
+    const key = documentKey(id, relative)
+    if (documentSaves.has(key) || fileMutations.has(key) || folderBusy(key) || transferring.has(event.sender)) {
+      throw new WorkspaceAccessError('A file operation is still running. Try saving again.')
+    }
+    const running = store.rootFor(id).then(root => {
+      trustedWindow(event)
+      return saveProjectDocument(root, relative, version, text)
+    })
+    documentSaves.set(key, running)
+    try {
+      return await running
+    } finally {
+      if (documentSaves.get(key) === running) documentSaves.delete(key)
+    }
+  })
+
+  handle('watch', 'Live Explorer updates are unavailable.', async (event, id, subscription, paths) => {
+    if (typeof id !== 'string' || typeof subscription !== 'string' || !subscription || subscription.length > 150) {
+      throw new WorkspaceAccessError('Invalid Explorer subscription.')
+    }
+    const references = watchReferences(paths)
+    const owner = event.sender
+    let slot = watches.get(owner)
+    if (!slot || slot.subscription !== subscription || slot.projectId !== id) {
+      stopWatching(owner)
+      slot = { projectId: id, subscription, revision: 0 }
+      watches.set(owner, slot)
+    }
+    const current = slot
+    const revision = ++current.revision
+    if (!current.watcher) {
+      const root = await store.rootFor(id)
+      if (watches.get(owner) !== current || current.revision !== revision) return
+      current.watcher = createProjectWatch(root, (changes, unavailable) => {
+        if (watches.get(owner) !== current || owner.isDestroyed() || owner.mainFrame.url !== appUrl) return
+        owner.mainFrame.send('tidecode:projects:changed', { projectId: id, subscription, changes, unavailable })
+      })
+    }
+    await current.watcher.update(references)
+  })
+
+  handle('unwatch', 'Could not close Explorer updates.', async (event, subscription) => {
+    if (watches.get(event.sender)?.subscription === subscription) stopWatching(event.sender)
+  })
+
+  handle('capture', 'Could not select this file for transfer.', async (event, id, relative, slot, folder) => {
+    if (typeof id !== 'string' || (slot !== 'clipboard' && slot !== 'drag' && slot !== 'mutation') || (folder !== undefined && (folder !== true || slot !== 'mutation'))) {
+      throw new WorkspaceAccessError('Invalid file transfer.')
+    }
+    const owner = event.sender
+    let current = sources.get(owner)
+    if (!current) {
+      current = new Map()
+      sources.set(owner, current)
+    }
+    const pending: SourceSlot = { token: randomUUID(), projectId: id }
+    current.set(slot, pending)
+    const root = await store.rootFor(id)
+    pending.file = await (folder ? captureProjectFolder(root, relative) : captureProjectFile(root, relative))
+    trustedWindow(event)
+    if (sources.get(owner) !== current || current.get(slot) !== pending) {
+      throw new WorkspaceAccessError('The file selection is no longer active.')
+    }
+    return { token: pending.token }
+  })
+
+  handle('transfer', 'The file could not be transferred.', async (event, id, token, directory, move) => {
+    const owner = event.sender
+    const slots = sources.get(owner)
+    const captured = [slots?.get('clipboard'), slots?.get('drag')].find(source => source?.token === token && source?.projectId === id)
+    if (!captured?.file || typeof move !== 'boolean') throw new WorkspaceAccessError('Select a file from the current project first.')
+    const key = documentKey(id, captured.file.parts.join('/'))
+    if (documentSaves.has(key) || fileMutations.has(key) || folderBusy(key) || folderBusy(documentKey(id, directory))) throw new WorkspaceAccessError('This file has an operation in progress. Try again shortly.')
+    if (transferring.has(owner)) throw new WorkspaceAccessError('A file transfer is already running.')
+    transferring.add(owner)
+    try {
+      return await transferProjectFile(await store.rootFor(id), captured.file, directory, move)
+    } finally {
+      transferring.delete(owner)
+    }
+  })
+
+  async function mutateCaptured<T>(event: IpcMainInvokeEvent, id: unknown, token: unknown,
+    action: (root: string, file: NonNullable<SourceSlot['file']>) => Promise<T>,
+  ) {
+    const owner = event.sender
+    const slots = sources.get(owner)
+    const captured = slots?.get('mutation')
+    if (!captured?.file || captured.token !== token || captured.projectId !== id) {
+      throw new WorkspaceAccessError('Select the file again before changing it.')
+    }
+    const key = documentKey(id, captured.file.parts.join('/'))
+    if (documentSaves.has(key) || fileMutations.has(key) || folderBusy(key) || transferring.has(owner)) {
+      throw new WorkspaceAccessError('Wait for the file operation to finish and try again.')
+    }
+    fileMutations.add(key)
+    try {
+      const root = await store.rootFor(id)
+      trustedWindow(event)
+      if (sources.get(owner)?.get('mutation') !== captured) throw new WorkspaceAccessError('The file selection changed. Select it again.')
+      const result = await action(root, captured.file)
+      if (slots?.get('mutation') === captured) slots.delete('mutation')
+      return result
+    } finally {
+      fileMutations.delete(key)
+    }
+  }
+
+  handle('rename-file', 'Could not rename this file.', async (event, id, token, name) =>
+    mutateCaptured(event, id, token, (root, file) => renameProjectFile(root, file, name)))
+
+  handle('rename-folder', 'Could not rename this folder.', async (event, id, token, name) => {
+    const owner = event.sender
+    const slots = sources.get(owner)
+    const selected = slots?.get('mutation')
+    const source = selected?.file
+    if (!selected || !source?.info.isDirectory() || selected.token !== token || selected.projectId !== id) {
+      throw new WorkspaceAccessError('Select the folder again before renaming it.')
+    }
+    const relative = source.parts.join('/')
+    const destination = folderRenameDestination(source, name)
+    if (destination === relative) return relative
+    const branches = [documentKey(id, relative), documentKey(id, destination)]
+    if (transferring.has(owner) || branches.some(branch =>
+      [...documentSaves.keys(), ...fileMutations, ...folderMutations].some(key => within(key, branch) || within(branch, key)))) {
+      throw new WorkspaceAccessError('Wait for the file operation to finish and try again.')
+    }
+    branches.forEach(branch => folderMutations.add(branch))
+    let resume: (() => void) | undefined
+    try {
+      const root = await store.rootFor(id)
+      trustedWindow(event)
+      if (sources.get(owner)?.get('mutation') !== selected) throw new WorkspaceAccessError('The folder selection changed. Select it again.')
+      const watch = watches.get(owner)
+      if (watch?.projectId === id) resume = watch?.watcher?.suspendBranch(relative)
+      const renamed = await renameProjectFolder(root, source, destination)
+      if (slots?.get('mutation') === selected) slots?.delete('mutation')
+      return renamed
+    } finally {
+      branches.forEach(branch => folderMutations.delete(branch))
+      resume?.()
+    }
+  })
+
+  handle('recycle-file', 'Could not move this file to the Recycle Bin.', async (event, id, token, confirmedName) =>
+    mutateCaptured(event, id, token, async (root, file) => {
+      if (confirmedName !== file.parts.at(-1)) throw new WorkspaceAccessError('The confirmed filename does not match.')
+      await recycleProjectFile(root, file, filename => {
+        trustedWindow(event)
+        return shell.trashItem(filename)
+      })
+    }))
+  const terminal = registerTerminalIpc({
+    authorize: trustedWindow,
+    rootFor: store.rootFor,
+    isCurrentRenderer: owner => !owner.isDestroyed() && owner.mainFrame.url === appUrl,
+  })
+  return { flushWorkspaceState: workspaceState.flush, closeTerminals: terminal.dispose }
+}

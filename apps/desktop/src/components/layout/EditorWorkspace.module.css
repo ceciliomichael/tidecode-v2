@@ -1,6 +1,26 @@
 .chatLayout, .chatContent, .chatPanel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.chatLayout, .editorLayout { --terminal-height: 260px; }
+.chatLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) 0;
+  overflow: hidden;
+}
+.chatLayout[data-chat-side-open="true"] { grid-template-columns: minmax(0, 1fr) min(37%, 340px); }
+.chatLayout[data-terminal-open="true"] { grid-template-rows: auto minmax(0, 1fr) var(--terminal-height); }
+.chatLayout[data-terminal-maximized="true"] { grid-template-rows: auto minmax(0, 1fr) 0; }
+.chatWorkspaceHeader { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
+.chatContent { grid-column: 1; grid-row: 2; overflow: hidden; }
+.chatLayout > [data-chat-workspace-panel] { grid-column: 2; grid-row: 2 / -1; }
+.terminalSlot { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.terminalSlot[hidden] { display: none; }
+.chatLayout > .terminalSlot { grid-column: 1; grid-row: 3; }
+.chatLayout[data-terminal-maximized="true"] > .terminalSlot { grid-row: 2 / -1; }
 .editorLayout {
   --workspace-panel-header-height: 40px;
+  --workspace-file-row-height: 32px;
+  --workspace-file-line-height: 20px;
+  --workspace-file-font: var(--ss-weight-regular) 14px / var(--workspace-file-line-height) var(--ss-font);
   border-top: 1px solid var(--ss-line);
   display: grid;
   grid-template-columns: 48px clamp(180px, var(--editor-sidebar-width), 32vw) 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-width), 50%);
@@ -11,36 +31,123 @@
 .editorLayout[data-navigation-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-width), 50%); }
 .editorLayout[data-chat-open="false"] { grid-template-columns: 48px clamp(180px, var(--editor-sidebar-width), 32vw) 0px minmax(0, 1fr) 0px; }
 .editorLayout[data-navigation-open="false"][data-chat-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) 0px; }
-.editorLayout[hidden], .chatLayout[hidden], .chatPanel[hidden], .navigation[hidden] { display: none; }
+.editorLayout[data-terminal-open="true"] { grid-template-rows: minmax(0, 1fr) var(--terminal-height); }
+.editorLayout[data-terminal-open="true"] > :is(nav, .navigation, [role="separator"], .chatPanel) { grid-row: 1 / -1; }
+.editorLayout > .terminalSlot { grid-column: 4; grid-row: 2; }
+.editorLayout[data-terminal-maximized="true"] { grid-template-rows: minmax(0, 1fr); }
+.editorLayout[data-terminal-maximized="true"] > .terminalSlot { grid-row: 1 / -1; }
+.editorLayout[hidden], .chatLayout[hidden], .chatPanel[hidden], .chatContent[hidden], .navigation[hidden], .editor[hidden] { display: none; }
 .editorLayout > nav { grid-column: 1; grid-row: 1; }
 .navigation { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--ss-panel-2); border-right: 1px solid var(--ss-line); }
 .editorLayout > [role="separator"] { grid-column: 3; grid-row: 1; }
 .editorLayout > [aria-label="Resize AI chat"] { grid-column: 5; }
-.navigation > div > header {
+.navigation > div > header, .navigation [aria-label="Project files"] > header {
   height: var(--workspace-panel-header-height);
   flex-shrink: 0;
   border-bottom: 1px solid var(--ss-line);
+}
+.explorerTree > header { border-block-start: 1px solid transparent; }
+.explorerTree {
+  --ss-hover: var(--ss-panel-2);
+  --explorer-selection: color-mix(in srgb, var(--ss-selected) 55%, var(--ss-panel));
+}
+.explorerTree > [data-empty="false"] {
+  background: var(--ss-bg);
+  padding-block-end: var(--workspace-file-row-height);
+}
+.explorerTree:has(.explorerRow:focus, [data-inline-rename]:focus-within),
+[data-explorer-menu-open="true"] .explorerTree {
+  --explorer-selection: var(--ss-selected);
+}
+.explorerTree .explorerRow {
+  height: var(--workspace-file-row-height);
+  border-radius: 0;
+  color: var(--ss-muted);
+  font: var(--workspace-file-font);
+}
+.explorerTree .explorerRow:hover {
+  color: var(--ss-text);
+}
+.explorerTree .explorerRow.explorerSelected {
+  background: var(--explorer-selection);
+  color: var(--ss-text);
+}
+/* Native focus-visible can turn on after incidental keys while focus hasn't moved. */
+:global([data-ss-input="pointer"]) .explorerTree .explorerRow:focus-visible,
+:global([data-ss-input="pointer"]) .navigation > [data-explorer-menu-open]:focus-visible {
+  outline: none;
+}
+.explorerRow > [aria-hidden="true"] {
+  width: 14px;
+}
+/* File glyphs fill their SVG view box; lettering paints inside its font box. */
+.explorerRow [data-file-icon] { scale: .84; }
+.explorerRow > span[aria-hidden="true"]:empty {
+  display: none;
+}
+.explorerRow > [data-open] {
+  color: inherit;
+}
+.explorerRow > [data-open] svg {
+  width: 14px;
+  height: 14px;
+  /* Match V1's glyph weight without changing SoftSurface's disclosure control. */
+  scale: 0.75;
+}
+.explorerRow > [data-open] path {
+  stroke-width: 1.333333;
 }
 .folderActions {
   flex: none;
   border-top: 1px solid var(--ss-line);
   padding: 4px 8px;
 }
+.explorerRecovery { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.explorerStatus { margin: 4px; color: var(--ss-muted); font-size: var(--ss-font-size-small); overflow-wrap: anywhere; }
 .navigationHeading { border-bottom: 1px solid var(--ss-line); display: flex; min-height: var(--workspace-panel-header-height); flex: none; align-items: center; justify-content: space-between; padding: 0 12px; font-size: var(--ss-font-size-small); font-weight: var(--ss-weight-medium); color: var(--ss-muted); text-transform: uppercase; letter-spacing: .08em; }
 .history.history { flex: 1; height: 100%; min-height: 0; width: 100%; max-width: none; --sidebar-animation: 0ms; }
 .emptyNavigation { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 16px 12px; }
 .editor { grid-column: 4; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.editor[data-empty="true"] { position: relative; margin-block-start: -1px; background: var(--ss-panel); }
+.emptyEditorChatAction, .collapsedChatActions { display: flex; align-items: center; gap: 2px; }
+.emptyEditorChatAction { position: absolute; inset-block-start: 4px; inset-inline-end: 4px; }
 .editorHeader { display: flex; align-items: center; gap: 4px; height: var(--workspace-panel-header-height); flex: none; border-bottom: 1px solid var(--ss-line); }
 .editorHeader { background: var(--ss-panel-2); }
 .editorHeader > [role="group"] { align-self: stretch; min-height: 0; }
+/* Balance the tab's existing top indicator so its content centers in the full row. */
+.editorHeader > [role="group"] > [data-active] { border-block-end: 2px solid transparent; }
+.editorHeader > [role="group"] button[aria-pressed] [data-file-icon] { scale: .89; }
+@media (forced-colors: none) {
+  :global([data-ss-input="pointer"]) .editorHeader > [role="group"] button[aria-pressed]:focus-visible {
+    outline: none;
+  }
+}
 .editorLayout[data-chat-open="false"] .editorHeader { padding-inline-end: 4px; }
 .chatPanel { grid-column: 5; grid-row: 1; border-left: 1px solid var(--ss-line); overflow: hidden; }
-.fileBody { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+.fileBody {
+  --workspace-document-surface: var(--ss-panel);
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; overflow: hidden;
+  background: var(--workspace-document-surface);
+}
 .filePath { display: flex; justify-content: space-between; gap: 8px; padding: 3px 12px; font-size: var(--ss-font-size-small); color: var(--ss-muted); overflow-wrap: anywhere; }
 .breadcrumbs { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
 .breadcrumbs svg { flex: none; }
+.sourcePane { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.sourcePane[hidden] { display: none; }
 .codeEditor.codeEditor { display: flex; flex: 1; min-height: 0; border: 0; border-radius: 0; }
+@media (forced-colors: none) {
+  .codeEditor.codeEditor :global(.monaco-editor .lines-content .core-guide-indent) {
+    --indent-color: #e1e5e2;
+    --indent-color-active: #a4aaa6;
+  }
+  :global([data-theme="dark"]) .codeEditor.codeEditor :global(.monaco-editor .lines-content .core-guide-indent) {
+    --indent-color: #2c2c30;
+    --indent-color-active: #5e5e65;
+  }
+}
 .editorEmpty { display: grid; place-items: center; flex: 1; min-height: 0; color: var(--ss-muted); padding: 12px; text-align: center; }
+.documentIssue { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0; padding: 6px 12px; border-block: 1px solid var(--ss-line); color: var(--ss-text); font-size: var(--ss-font-size-small); }
+.documentIssue span { flex: 1 1 180px; }
 @media (max-width: 820px) {
   .editorLayout, .editorLayout[data-navigation-open="false"] { grid-template-columns: 48px minmax(0, 1fr) 0px minmax(0, 1fr) 0px; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
   .editorLayout[data-navigation-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) 0px; }
@@ -50,6 +157,13 @@
   .chatPanel { grid-column: 4; grid-row: 2; border-left: 0; border-top: 1px solid var(--ss-line); }
   .editorLayout[data-chat-open="false"] { grid-template-rows: minmax(0, 1fr); grid-template-columns: 48px minmax(180px, 32vw) 0px minmax(0, 1fr) 0px; }
   .editorLayout[data-navigation-open="false"][data-chat-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) 0px; }
+  .editorLayout[data-terminal-open="true"][data-chat-open="false"] { grid-template-rows: minmax(0, 1fr) var(--terminal-height); }
+  .editorLayout[data-terminal-open="true"][data-chat-open="true"] { grid-template-rows: max(0px, calc(50% - var(--terminal-height))) var(--terminal-height) minmax(0, 1fr); }
+  .editorLayout[data-terminal-open="true"][data-chat-open="true"] > .chatPanel { grid-row: 3; }
+  .editorLayout[data-terminal-maximized="true"][data-chat-open="false"] { grid-template-rows: minmax(0, 1fr); }
+  .editorLayout[data-terminal-maximized="true"][data-chat-open="true"] { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .editorLayout[data-terminal-maximized="true"][data-chat-open="true"] > .terminalSlot { grid-row: 1; }
+  .editorLayout[data-terminal-maximized="true"][data-chat-open="true"] > .chatPanel { grid-row: 2; }
 }
 @media (max-width: 520px) {
   .editorLayout[data-navigation-open="true"] { grid-template-columns: 48px minmax(0, 1fr) 0px  minmax(0, 1fr) 0px; }

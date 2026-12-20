@@ -1,0 +1,40 @@
+export type WorkspaceView = 'chat' | 'editor'
+export type EditorSection = 'explorer' | 'search' | 'source-control' | null
+
+export interface WorkspaceLayout {
+  editorSection: EditorSection
+  editorSidebarWidth: number
+  editorChatOpen: boolean
+  editorChatWidth: number | null
+  chatSidebarOpen: boolean
+  chatSidebarWidth: number
+}
+
+export interface ProjectTabs {
+  projectId: string
+  tabs: string[]
+  active: string | null
+}
+
+export interface WorkspaceState {
+  view: WorkspaceView
+  layout: WorkspaceLayout
+  projectId: string | null
+  projectTabs: ProjectTabs[]
+}
+
+export const maxWorkspaceTabs = 64
+export const maxWorkspaceProjects = 32
+export const maxPanelWidth = 4096
+export const defaultWorkspaceLayout: WorkspaceLayout = {
+  editorSection: 'explorer',
+  editorSidebarWidth: 248,
+  editorChatOpen: true,
+  editorChatWidth: null,
+  chatSidebarOpen: true,
+  chatSidebarWidth: 352,
+}
+
+export function defaultWorkspaceState(view: WorkspaceView): WorkspaceState {
+  return { view, layout: defaultWorkspaceLayout, projectId: null, projectTabs: [] }
+}

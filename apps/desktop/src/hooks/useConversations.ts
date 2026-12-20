@@ -11,10 +11,7 @@ export interface Conversation {
   archived: boolean
 }
 
-export interface ChatProject {
-  id: string
-  name: string
-}
+export type ChatProject = import('../shared/projectWorkspace').WorkspaceProject
 
 export const ALL_PROJECTS = 'all'
 // Internal conversation bucket; it never appears in the project list.
@@ -163,10 +160,11 @@ const mockResponse: ChatMessage = {
   ].join('\n'),
 }
 
-export function useConversations() {
+export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null) {
   const [conversations, setConversations] = useState<Conversation[]>([])
-  const [projects, setProjects] = useState<ChatProject[]>([])
-  const [projectId, setProjectId] = useState(ALL_PROJECTS)
+  const [projects, setProjects] = useState(initialProjects)
+  const [projectId, setProjectId] = useState(() =>
+    initialProjectId && initialProjects.some(project => project.id === initialProjectId) ? initialProjectId : ALL_PROJECTS)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState(0)
   const [draftTitle, setDraftTitle] = useState('')
@@ -205,13 +203,8 @@ export function useConversations() {
     setDraftVersion((version) => version + 1)
   }
 
-  function createProject(name: string) {
-    const project = { id: crypto.randomUUID(), name }
-    setProjects((previous) => [...previous, project])
-    setProjectId(project.id)
-    setActiveId(null)
-    setDraftTitle('')
-    setDraftVersion((version) => version + 1)
+  function rememberProject(project: ChatProject) {
+    setProjects(previous => previous.some(item => item.id === project.id) ? previous : [...previous, project])
   }
 
   function renameChat(id: string, title: string) {
@@ -294,7 +287,7 @@ export function useConversations() {
     setDraftTitle,
     newChat,
     selectChat,
-    createProject,
+    rememberProject,
     renameChat,
     togglePin,
     toggleArchive,

@@ -1,5 +1,5 @@
 "use client";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import type { ElementProps } from "../../utilities/types";
 import { cx } from "../../utilities/classes";
 import s from "./FileExplorer.module.css";
@@ -10,12 +10,27 @@ export interface FileExplorerNode {
   icon?: ReactNode;
   children?: FileExplorerNode[];
 }
+export type FileExplorerRowProps = Pick<
+  ComponentPropsWithoutRef<"button">,
+  | "className"
+  | "draggable"
+  | "onContextMenu"
+  | "onDragStart"
+  | "onDragEnd"
+  | "onDragOver"
+  | "onDragLeave"
+  | "onDrop"
+  | "onKeyDown"
+>;
+
 export interface FileExplorerProps extends ElementProps<"div", "children"> {
   nodes: FileExplorerNode[];
   expanded: readonly string[];
   selected?: string;
   onToggleFolder: (id: string) => void;
   onSelectFile: (id: string) => void;
+  /** Adds native context-menu, keyboard and drag interactions to a row. */
+  getRowProps?: (node: FileExplorerNode) => FileExplorerRowProps;
   heading?: ReactNode;
   actions?: ReactNode;
   empty?: ReactNode;
@@ -26,6 +41,7 @@ export function FileExplorer({
   selected,
   onToggleFolder,
   onSelectFile,
+  getRowProps,
   heading = "Explorer",
   actions,
   empty,
@@ -36,11 +52,17 @@ export function FileExplorer({
     return items.map((node) => {
       const folder = node.children !== undefined;
       const open = expanded.includes(node.id);
+      const {
+        className: rowClass,
+        onKeyDown,
+        ...rowProps
+      } = getRowProps?.(node) ?? {};
       return (
         <div key={node.id}>
           <button
+            {...rowProps}
             type="button"
-            className={s.row}
+            className={cx(s.row, rowClass)}
             style={{ paddingInlineStart: 8 + depth * 12 }}
             aria-expanded={folder ? open : undefined}
             aria-current={!folder && selected === node.id ? "true" : undefined}
@@ -48,6 +70,8 @@ export function FileExplorer({
               folder ? onToggleFolder(node.id) : onSelectFile(node.id)
             }
             onKeyDown={(event) => {
+              onKeyDown?.(event);
+              if (event.defaultPrevented) return;
               if (
                 folder &&
                 ((event.key === "ArrowRight" && !open) ||

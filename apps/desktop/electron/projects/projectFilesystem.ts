@@ -1,0 +1,157 @@
+import { constants, type Stats } from 'node:fs'
+import { lstat, open, opendir, realpath } from 'node:fs/promises'
+import path from 'node:path'
+import type { DirectoryListing, WorkspaceEntry } from '../../src/shared/projectWorkspace'
+
+const maxDirectoryEntries = 512
+const maxScannedEntries = 2048
+export const maxPreviewBytes = 2 * 1024 * 1024
+const activeSaveStages = new Set<string>()
+
+export function hideActiveSaveStage(stage: string) {
+  activeSaveStages.add(stage)
+  return () => { activeSaveStages.delete(stage) }
+}
+
+export class WorkspaceAccessError extends Error {}
+
+export function workspaceErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof WorkspaceAccessError) return error.message
+  switch ((error as NodeJS.ErrnoException | null)?.code) {
+    case 'ENOENT':
+    case 'ENOTDIR':
+      return 'The folder or file is no longer available.'
+    case 'EACCES':
+    case 'EPERM':
+      return 'TideCode does not have permission to open this folder or file.'
+    default:
+      return fallback
+  }
+}
+
+function isWithin(root: string, target: string) {
+  const relative = path.relative(root, target)
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+}
+
+function safeSegment(segment: string) {
+  if (segment === '' || segment === '.' || segment === '..' || /[\\/:\0]/.test(segment)) return false
+  if (process.platform !== 'win32') return true
+  return !/[<>"|?*]|[ .]$/.test(segment) &&
+    !Array.from(segment).some(character => character.charCodeAt(0) < 32) &&
+    !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(segment)
+}
+
+export function parseProjectReference(relativePath: unknown) {
+  if (relativePath === '') return []
+  if (typeof relativePath !== 'string' || relativePath.length > 4096) {
+    throw new WorkspaceAccessError('Invalid workspace location.')
+  }
+  const parts = relativePath.split('/')
+  if (!parts.every(safeSegment)) throw new WorkspaceAccessError('Invalid workspace location.')
+  return parts
+}
+
+export async function canonicalProjectRoot(selectedPath: string) {
+  const info = await lstat(selectedPath)
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new WorkspaceAccessError('Choose a regular folder, not a link.')
+  }
+  return realpath(selectedPath)
+}
+
+export async function inspectProjectTarget(root: string, parts: string[]) {
+  let target = root
+  let info = await lstat(root)
+  if (info.isSymbolicLink() || !info.isDirectory() || path.relative(root, await realpath(root)) !== '') {
+    throw new WorkspaceAccessError('This project folder is no longer available at its original location.')
+  }
+
+  for (const [index, part] of parts.entries()) {
+    target = path.join(target, part)
+    info = await lstat(target)
+    if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()) ||
+        (index < parts.length - 1 && !info.isDirectory())) {
+      throw new WorkspaceAccessError('Links and special files cannot be opened in Explorer.')
+    }
+  }
+  const resolved = await realpath(target)
+  if (!isWithin(root, resolved) || path.relative(target, resolved) !== '') {
+    throw new WorkspaceAccessError('Links outside the selected folder cannot be opened.')
+  }
+  return { target, info }
+}
+
+export function sameEntry(left: Stats, right: Stats) {
+  return left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs
+}
+
+export async function readProjectDirectory(root: string, relativePath: unknown): Promise<DirectoryListing> {
+  const parts = parseProjectReference(relativePath)
+  const { target, info } = await inspectProjectTarget(root, parts)
+  if (!info.isDirectory()) throw new WorkspaceAccessError('This location is not a folder.')
+
+  const entries: WorkspaceEntry[] = []
+  let scanned = 0
+  let limited = false
+  const directory = await opendir(target)
+  for await (const entry of directory) {
+    if (++scanned > maxScannedEntries || entries.length === maxDirectoryEntries) {
+      limited = true
+      break
+    }
+    if (!safeSegment(entry.name) || entry.isSymbolicLink() || activeSaveStages.has(path.join(target, entry.name))) continue
+    if (entry.isDirectory()) entries.push({ name: entry.name, kind: 'directory' })
+    else if (entry.isFile()) entries.push({ name: entry.name, kind: 'file' })
+  }
+  const afterScan = await inspectProjectTarget(root, parts)
+  if (!sameEntry(info, afterScan.info)) throw new WorkspaceAccessError('The folder changed. Retry to open its latest contents.')
+
+  entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'directory' ? -1 : 1)
+  return { entries, limited }
+}
+
+export async function readProjectBytes(root: string, relativePath: unknown, byteLimit = maxPreviewBytes) {
+  const parts = parseProjectReference(relativePath)
+  const { target, info } = await inspectProjectTarget(root, parts)
+  if (!info.isFile()) throw new WorkspaceAccessError('This location is not a regular file.')
+  const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const file = await open(target, flags)
+  try {
+    const [opened, verified] = await Promise.all([file.stat(), inspectProjectTarget(root, parts)])
+    if (!opened.isFile() || !sameEntry(info, opened) || !sameEntry(opened, verified.info)) {
+      throw new WorkspaceAccessError('The file changed. Reopen it to retry.')
+    }
+    const oversized = () => new WorkspaceAccessError('This file exceeds the ' + byteLimit / (1024 * 1024) + ' MiB preview limit.')
+    if (opened.size > byteLimit) throw oversized()
+    // One extra byte detects growth while reading without ever loading the full file.
+    const bytes = Buffer.alloc(Math.min(opened.size + 1, byteLimit + 1))
+    let total = 0
+    while (total < bytes.length) {
+      const { bytesRead } = await file.read(bytes, total, bytes.length - total, total)
+      if (!bytesRead) break
+      total += bytesRead
+    }
+    if (total > byteLimit) throw oversized()
+    const latest = await file.stat()
+    const onDisk = await inspectProjectTarget(root, parts)
+    if (total !== opened.size || latest.size !== opened.size || latest.mtimeMs !== opened.mtimeMs ||
+        latest.ctimeMs !== opened.ctimeMs || !sameEntry(opened, onDisk.info) || onDisk.info.ctimeMs !== opened.ctimeMs) {
+      throw new WorkspaceAccessError('The file changed. Reopen it to retry.')
+    }
+    return { bytes: bytes.subarray(0, total), info: latest }
+  } finally {
+    await file.close()
+  }
+}
+
+export function decodeProjectText(contents: Buffer) {
+  if (!contents.includes(0)) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(contents) } catch { /* Not UTF-8 text. */ }
+  }
+  throw new WorkspaceAccessError('This file is not supported as a text preview.')
+}
+
+export async function readProjectText(root: string, relativePath: unknown) {
+  return decodeProjectText((await readProjectBytes(root, relativePath)).bytes)
+}

@@ -1,5 +1,53 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ProjectWatchUpdate, ProjectWorkspaceBridge } from '../src/shared/projectWorkspace'
+import type { TerminalProjectUpdate, TerminalWorkspaceBridge } from '../src/shared/terminalWorkspace'
 
 contextBridge.exposeInMainWorld('tidecodeAppearance', {
   setTheme: (theme: 'light' | 'dark' | 'system') => ipcRenderer.invoke('tidecode:appearance', theme),
 })
+
+const projects: ProjectWorkspaceBridge = {
+  listProjects: () => ipcRenderer.invoke('tidecode:projects:list'),
+  readWorkspaceState: () => ipcRenderer.invoke('tidecode:projects:read-workspace-state'),
+  saveWorkspaceState: state => ipcRenderer.invoke('tidecode:projects:save-workspace-state', state),
+  pickProject: () => ipcRenderer.invoke('tidecode:projects:pick'),
+  saveProject: token => ipcRenderer.invoke('tidecode:projects:save', token),
+  cancelProject: async token => { await ipcRenderer.invoke('tidecode:projects:cancel', token) },
+  listDirectory: (id, relative) => ipcRenderer.invoke('tidecode:projects:directory', id, relative),
+  readTextFile: (id, relative) => ipcRenderer.invoke('tidecode:projects:file', id, relative),
+  watchDirectories: (id, subscription, directories) => ipcRenderer.invoke('tidecode:projects:watch', id, subscription, directories),
+  stopWatching: async subscription => { await ipcRenderer.invoke('tidecode:projects:unwatch', subscription) },
+  onProjectChange: receive => {
+    const handle = (_event: Electron.IpcRendererEvent, update: ProjectWatchUpdate) => receive(update)
+    ipcRenderer.on('tidecode:projects:changed', handle)
+    return () => { ipcRenderer.removeListener('tidecode:projects:changed', handle) }
+  },
+  captureFile: (id, relative, slot) => ipcRenderer.invoke('tidecode:projects:capture', id, relative, slot),
+  transferFile: (id, token, folder, move) => ipcRenderer.invoke('tidecode:projects:transfer', id, token, folder, move),
+  copyPath: (id, reference, relative) => ipcRenderer.invoke('tidecode:projects:copy-path', id, reference, relative),
+  captureFolder: (id, relative) => ipcRenderer.invoke('tidecode:projects:capture', id, relative, 'mutation', true),
+  renameFolder: (id, token, name) => ipcRenderer.invoke('tidecode:projects:rename-folder', id, token, name),
+  renameFile: (id, token, name) => ipcRenderer.invoke('tidecode:projects:rename-file', id, token, name),
+  recycleFile: (id, token, confirmedName) => ipcRenderer.invoke('tidecode:projects:recycle-file', id, token, confirmedName),
+  createEntry: (id, folder, name, directory) => ipcRenderer.invoke('tidecode:projects:create-entry', id, folder, name, directory),
+  readImage: (id, relative) => ipcRenderer.invoke('tidecode:projects:image', id, relative),
+  readDocument: (id, relative) => ipcRenderer.invoke('tidecode:projects:document', id, relative),
+  saveDocument: (id, relative, expected, text) => ipcRenderer.invoke('tidecode:projects:save-document', id, relative, expected, text),
+}
+
+contextBridge.exposeInMainWorld('tidecodeProjects', projects)
+
+const terminal: TerminalWorkspaceBridge = {
+  open: (id, size, request) => ipcRenderer.invoke('tidecode:terminal:open', id, size, request),
+  ready: (project, id) => ipcRenderer.invoke('tidecode:terminal:ready', project, id),
+  input: (project, id, data) => ipcRenderer.invoke('tidecode:terminal:input', project, id, data),
+  resize: (project, id, size) => ipcRenderer.invoke('tidecode:terminal:resize', project, id, size),
+  acknowledge: (project, id, sequence) => ipcRenderer.invoke('tidecode:terminal:acknowledge', project, id, sequence),
+  end: (project, id) => ipcRenderer.invoke('tidecode:terminal:end', project, id),
+  onUpdate: receive => {
+    const handle = (_event: Electron.IpcRendererEvent, update: TerminalProjectUpdate) => receive(update)
+    ipcRenderer.on('tidecode:terminal:update', handle)
+    return () => { ipcRenderer.removeListener('tidecode:terminal:update', handle) }
+  },
+}
+contextBridge.exposeInMainWorld('tidecodeTerminal', terminal)

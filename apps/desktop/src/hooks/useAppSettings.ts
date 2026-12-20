@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
+import type { WorkspaceView } from '../shared/workspaceState'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export type AppLanguage = 'en-US' | 'en-GB' | 'fil-PH'
 export type FollowUpBehavior = 'queue' | 'steer'
 
 export interface AppSettings {
-  workspaceView: 'chat' | 'editor'
+  workspaceView: WorkspaceView
   appearance: Appearance
   language: AppLanguage
   followUpBehavior: FollowUpBehavior

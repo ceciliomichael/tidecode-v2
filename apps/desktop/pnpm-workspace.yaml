@@ -2,6 +2,7 @@ allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
+  node-pty: true
 minimumReleaseAgeExclude:
   - eslint-scope@9.1.3
   - eslint@10.17.0
