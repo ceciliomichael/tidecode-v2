@@ -9,6 +9,8 @@ import { createProjectWatch, watchReferences } from './projectWatch'
 import { captureProjectFile, captureProjectFolder, folderRenameDestination, recycleProjectFile, renameProjectFile, renameProjectFolder, transferProjectFile } from './projectTransfer'
 import { createProjectEntry, ProjectDocumentConflict, readProjectDocument, saveProjectDocument } from './projectDocuments'
 import { readProjectImage } from './projectImage'
+import { searchProject, type ProjectSearchSnapshot } from './projectSearch'
+import { replaceProjectMatches } from './projectReplace'
 import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
 
 interface WatchSlot {
@@ -34,6 +36,9 @@ export function registerProjectIpc(rendererUrl: string) {
   const choices = new WeakMap<WebContents, { token: string; root: string }>()
   const picking = new WeakSet<WebContents>()
   const watches = new WeakMap<WebContents, WatchSlot>()
+  const searches = new WeakMap<WebContents, { request: string; controller: AbortController }>()
+  const searchSnapshots = new WeakMap<WebContents, { id: unknown; request: string; snapshot: ProjectSearchSnapshot }>()
+  const replacing = new WeakSet<WebContents>()
   const sources = new WeakMap<WebContents, Map<CaptureSlot, SourceSlot>>()
   const observed = new WeakSet<WebContents>()
   const transferring = new WeakSet<WebContents>()
@@ -64,7 +69,10 @@ export function registerProjectIpc(rendererUrl: string) {
     observed.add(owner)
     function reset() {
       stopWatching(owner)
+      searches.get(owner)?.controller.abort()
+      searches.delete(owner)
       choices.delete(owner)
+      searchSnapshots.delete(owner)
       sources.delete(owner)
     }
     owner.once('destroyed', reset)
@@ -129,6 +137,71 @@ export function registerProjectIpc(rendererUrl: string) {
 
   handle('cancel', 'Could not cancel project selection.', async (event, token) => {
     if (choices.get(event.sender)?.token === token) choices.delete(event.sender)
+  })
+
+  handle('search', 'Could not search this project.', async (event, id, request, query, options) => {
+    if (typeof request !== 'string' || request.length > 80 || !request) {
+      throw new WorkspaceAccessError('Invalid search request.')
+    }
+    const sender = event.sender
+    searches.get(sender)?.controller.abort()
+    searchSnapshots.delete(sender)
+    const controller = new AbortController()
+    searches.set(sender, { request, controller })
+    try {
+      const snapshot = await searchProject(await store.rootFor(id), query, options, controller.signal)
+      if (!controller.signal.aborted && searches.get(sender)?.controller === controller) {
+        searchSnapshots.set(sender, { id, request, snapshot })
+      }
+      return snapshot.results
+    } finally {
+      if (searches.get(sender)?.controller === controller) searches.delete(sender)
+    }
+  })
+  handle('cancel-search', 'Could not cancel search.', async (event, request) => {
+    const search = searches.get(event.sender)
+    if (search && search.request === request) search.controller.abort()
+  })
+
+  handle('replace-matches', 'Could not safely replace matches.', async (event, id, raw) => {
+    const sender = event.sender
+    const saved = searchSnapshots.get(sender)
+    if (!raw || typeof raw !== 'object') throw new WorkspaceAccessError('Invalid replacement.')
+    const { searchRequest, target, replacement, preserveCase } = raw as Record<string, unknown>
+    if (!saved || saved.id !== id || saved.request !== searchRequest || replacing.has(sender)) {
+      throw new WorkspaceAccessError('These results are no longer current. Search again before replacing.')
+    }
+    if (typeof replacement !== 'string' || replacement.length > 4096 || replacement.includes('\0') ||
+        typeof preserveCase !== 'boolean') throw new WorkspaceAccessError('Enter valid replacement text.')
+    const { results, versions } = saved.snapshot
+    let matches = results.matches
+    if (target === 'all') {
+      if (results.limited) throw new WorkspaceAccessError('Narrow your search before replacing all matches.')
+    } else {
+      if (!target || typeof target !== 'object') throw new WorkspaceAccessError('Select a match first.')
+      const { path, line, column } = target as Record<string, unknown>
+      matches = matches.filter(match => match.path === path && match.line === line && match.column === column)
+    }
+    if (!matches.length) throw new WorkspaceAccessError('No matching text is selected.')
+    replacing.add(sender)
+    searchSnapshots.delete(sender)
+    try {
+      const root = await store.rootFor(id)
+      return await replaceProjectMatches(root, matches, versions, saved.snapshot.regexDetails, replacement, preserveCase, async (relative, version, text) => {
+        trustedWindow(event)
+        const key = documentKey(id, relative)
+        if (documentSaves.has(key) || fileMutations.has(key) || folderBusy(key) || transferring.has(sender)) {
+          throw new WorkspaceAccessError('Another file operation is running.')
+        }
+        const running = saveProjectDocument(root, relative, version, text)
+        documentSaves.set(key, running)
+        try { return await running } finally {
+          if (documentSaves.get(key) === running) documentSaves.delete(key)
+        }
+      })
+    } finally {
+      replacing.delete(sender)
+    }
   })
 
   handle('directory', 'Could not list this folder.', async (_event, id, relative) =>

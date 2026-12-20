@@ -671,6 +671,208 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--search-only')) {
+      writeFileSync(path.join(alpha, 'src/search-target.ts'), 'const ignored = 0;\r\nconst term = "Find[Me]";\r\nconst variation = "find[me]";')
+      writeFileSync(path.join(alpha, 'src/fixture-lock.json'), '\n'.repeat(42) + '"NestedLockFixture": "Example"')
+      writeFileSync(path.join(alpha, 'src/bounded.txt'), 'CAP_MATCH\n'.repeat(501))
+      writeFileSync(path.join(alpha, 'src/binary.dat'), Buffer.from('Find[Me]\0binary'))
+      mkdirSync(path.join(alpha, 'node_modules'))
+      writeFileSync(path.join(alpha, 'node_modules/ignored.txt'), 'Find[Me]')
+      writeFileSync(path.join(beta, 'outside.txt'), 'Find[Me]')
+      symlinkSync(beta, path.join(alpha, 'outside-link'), 'junction')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await click('Search')
+      const field = 'Search project files'
+      assert.ok(await js(`(() => {
+        const panel = document.querySelector('[aria-label="Workspace search"]')
+        const toolbar = panel.querySelector('[data-search-toolbar]')
+        const field = toolbar.querySelector('input')
+        const empty = panel.querySelector('[data-search-empty]')
+        const content = empty.querySelector('h3').parentElement.getBoundingClientRect()
+        const body = empty.getBoundingClientRect()
+        const options = toolbar.querySelector('[aria-label="Search options"]').getBoundingClientRect()
+        return !!toolbar.querySelector('.lucide-search') && getComputedStyle(field).borderTopLeftRadius === '12px' &&
+          field.getBoundingClientRect().height === 44 && options.top > field.getBoundingClientRect().bottom &&
+          Math.abs(content.top + content.bottom - body.top - body.bottom) < 1 &&
+          !toolbar.querySelector('[aria-label="Replace"]').getClientRects().length
+      })()`), 'Workspace Search matches the Chat View field, with options beneath it and a centered empty state')
+      const emptyTop = `document.querySelector('[data-search-empty] h3').getBoundingClientRect().top`
+      const beforeReplace = await js(emptyTop)
+      await click('Show replace')
+      assert.equal(await js(emptyTop), beforeReplace, 'Opening Replace does not move the empty state')
+      assert.ok(await js(`(() => {
+        const search = document.querySelector('[aria-label="Search project files"]').getBoundingClientRect()
+        const replace = document.querySelector('[aria-label="Replace"]').getBoundingClientRect()
+        const options = document.querySelector('[aria-label="Search options"]').getBoundingClientRect()
+        const buttons = ['Replace current match', 'Replace all matches']
+          .map(label => document.querySelector('[aria-label="Workspace search"] button[aria-label="' + label + '"]'))
+        return Math.abs(search.left - replace.left) < .1 && Math.abs(search.width - replace.width) < .1 &&
+          replace.top > options.bottom && buttons.every(button => button?.disabled)
+      })()`), 'Replace opens below the options without narrowing Search or enabling file writes')
+      await click('Hide replace')
+      const inputBox = `document.querySelector('[aria-label="Search project files"]').getBoundingClientRect()`
+      const widthBefore = await js(inputBox + '.width')
+      await type(field, 'Find[Me]')
+      assert.equal(await js(inputBox + '.width'), widthBefore, 'Typing and showing Clear do not shrink the search field')
+      assert.ok(await js(`(() => {
+        const field = ${inputBox}
+        const clear = document.querySelector('[aria-label="Clear search"]').getBoundingClientRect()
+        return clear.top > field.top && clear.bottom < field.bottom && clear.right < field.right &&
+          field.right - clear.right < 8 && Math.abs(clear.top + clear.bottom - field.top - field.bottom) < .5
+      })()`), 'Clear sits inside the trailing edge of the search field')
+      await click('Clear search')
+      assert.equal(await js("document.activeElement.getAttribute('aria-label')"), field, 'Clear refocuses the search field')
+      await type(field, 'Find[Me]')
+
+      const panel = '[aria-label="Workspace search"]'
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('2 matches in 1 file')`,
+        'Search finds literal text but not dependency, binary, or out-of-project matches')
+      assert.deepEqual(await js(`[...document.querySelectorAll('${panel} mark')].map(mark => mark.textContent)`), ['Find[Me]', 'find[me]'])
+      const background = await js(`getComputedStyle(document.querySelector('${panel}')).backgroundColor`)
+      await click('Match case')
+      await wait(250)
+      assert.ok(await js(`(() => {
+        const button = document.querySelector('[aria-label="Workspace search"] button[aria-label="Match case"]')
+        const style = getComputedStyle(button)
+        return button.getAttribute('aria-pressed') === 'true' &&
+          style.backgroundColor === 'rgb(222, 222, 222)' &&
+          style.borderTopColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none'
+      })()`), 'Active Match case has a plain gray fill with no painted border or shadow')
+      await until(`document.querySelectorAll('${panel} mark').length === 1`, 'Case-sensitive search finds only the exact casing')
+      await click('src/search-target.ts, line 2, column 15: Find[Me]')
+      await until(previewHas('variation'), 'Opening a Search match loads the correct source file')
+      await until(`document.querySelector('[aria-label="Editor status"]').textContent.includes('Ln 2, Col 23')`,
+        'The selected match sets the cursor on line 2')
+      await click('Explorer')
+      assert.equal(await js(`getComputedStyle(document.querySelector('[data-empty="false"]:has([data-explorer-entry=""])')).backgroundColor`), background)
+      await click('Search')
+      await type(field, 'NestedLockFixture')
+      await until(`document.querySelector('${panel} mark')?.textContent === 'NestedLockFixture'`, 'Lockfile-style result loads')
+      assert.ok(await js(`(() => {
+        const row = document.querySelector('${panel} button[aria-label^="src/fixture-lock.json, line 43"]')
+        const [line, snippet] = [...row.children].map(node => node.getBoundingClientRect())
+        const bounds = row.getBoundingClientRect()
+        const center = rect => (rect.top + rect.bottom) / 2
+        return Math.abs(center(line) - center(snippet)) < .5 && Math.abs(center(line) - center(bounds)) < .5
+      })()`), 'Line 43 and its snippet share the result row center')
+      const line43 = `${panel} button[aria-label^="src/fixture-lock.json, line 43"]`
+      assert.ok(await js(`(() => {
+        const button = document.querySelector(${JSON.stringify(line43)})
+        const tooltip = document.getElementById(button.getAttribute('aria-describedby'))
+        return button.title === '' && tooltip.getAttribute('role') === 'tooltip' &&
+          tooltip.textContent.includes('Line 43') && tooltip.textContent.includes('"NestedLockFixture": "Example"')
+      })()`), 'Line results use the shared tooltip with the line number and text')
+      await type(field, 'CAP_MATCH')
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('Search limit reached')`, 'Result cap is visible')
+      assert.equal(await js(`document.querySelectorAll('${panel} mark').length`), 500)
+      await type(field, 'Find[Me]')
+      await type(field, 'nothing-to-find-7db0')
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('No matches found.')`, 'Latest query wins')
+      await click('Projects')
+      await pick(beta)
+      await until(`document.querySelector('[aria-label="Search project files"]')?.value === ''`, 'Search resets when the project changes')
+      await type(field, 'Find[Me]')
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('1 match in 1 file')`, 'Beta has its own search results')
+      assert.ok(await js(`document.querySelector('${panel} summary').title === 'outside.txt'`))
+      const replacePrimary = path.join(beta, 'src/case-replace.txt')
+      const replaceSecond = path.join(beta, 'src/case-second.txt')
+      writeFileSync(replacePrimary, '\ufeffTIDEWAVEPROBE\r\nTidewaveprobe\r\n')
+      writeFileSync(replaceSecond, 'tidewaveprobe\n')
+      await click('Show replace')
+      await type(field, 'tidewaveprobe')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 3", 'All three case forms are searchable')
+      await type('Replace', 'ShoreLine')
+      assert.ok(await js(`(() => {
+        const groups = ['Replace options', 'Replacement options'].map(label =>
+          document.querySelector('[aria-label="Workspace search"] [aria-label="' + label + '"]'))
+        return groups.every(left => {
+          const row = left.parentElement.getBoundingClientRect()
+          const start = left.getBoundingClientRect()
+          const end = left.nextElementSibling.getBoundingClientRect()
+          return Math.abs(start.left - row.left - 5) < .5 && Math.abs(row.right - end.right - 5) < .5
+        })
+      })()`), 'Search and replacement action rows are inset on both sides')
+      await click('Preserve case')
+      await click('src/case-replace.txt, line 2, column 1: Tidewaveprobe')
+      await click('Replace current match')
+      const replacementStatus = '[aria-label="Replacement status"]'
+      await until("document.querySelector('[aria-label=\"Replacement status\"]')?.textContent === 'Replaced 1 match in 1 file.'", 'Only the selected match was replaced')
+      assert.equal(readFileSync(replacePrimary, 'utf8'), '\ufeffTIDEWAVEPROBE\r\nShoreline\r\n')
+      assert.equal(readFileSync(replaceSecond, 'utf8'), 'tidewaveprobe\n')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 2", 'Search refreshes after a replacement')
+      await click('Replace all matches')
+      assert.ok(await dialogTextHas('Replace 2 matches in 2 files?'))
+      await clickText('dialog[open] button', 'Cancel')
+      assert.equal(readFileSync(replaceSecond, 'utf8'), 'tidewaveprobe\n', 'Cancel never writes files')
+      await click('Replace all matches')
+      await clickText('dialog[open] button', 'Replace all')
+      await until("document.querySelector('[aria-label=\"Replacement status\"]')?.textContent === 'Replaced 2 matches in 2 files.'", 'Replace All applies reviewed matches')
+      assert.equal(readFileSync(replacePrimary, 'utf8'), '\ufeffSHORELINE\r\nShoreline\r\n')
+      assert.equal(readFileSync(replaceSecond, 'utf8'), 'shoreline\n')
+
+      const stale = path.join(beta, 'src/stale-replace.txt')
+      const stable = path.join(beta, 'src/stable-replace.txt')
+      writeFileSync(stale, 'stalereplaceprobe\n')
+      writeFileSync(stable, 'stalereplaceprobe\n')
+      await type(field, 'stalereplaceprobe')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 2", 'Both files were in the searched snapshot')
+      await type('Replace', 'safe')
+      await click('Replace all matches')
+      writeFileSync(stale, 'stalereplaceprobe\noutside edit\n')
+      await clickText('dialog[open] button', 'Replace all')
+      await until('document.querySelector(' + JSON.stringify(replacementStatus) + ')?.textContent.includes("Skipped 1 file")', 'Reports a changed file that was skipped')
+      assert.equal(readFileSync(stale, 'utf8'), 'stalereplaceprobe\noutside edit\n', 'Newer disk edits are untouched')
+      assert.equal(readFileSync(stable, 'utf8'), 'safe\n')
+
+      const draftTarget = path.join(beta, 'src/draft-replace.txt')
+      writeFileSync(draftTarget, 'draftreplaceprobe\n')
+      await type(field, 'draftreplaceprobe')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 1", 'Draft test match is visible')
+      await type('Replace', 'not-allowed')
+      await click('src/draft-replace.txt, line 1, column 1: draftreplaceprobe')
+      await until(previewHas('draftreplaceprobe'), 'Draft test source opens')
+      await editMonaco('my unfinished editor text\n')
+      await js("document.querySelector('button[aria-label=\"Replace current match\"]').click()")
+      await until('document.querySelector(' + JSON.stringify(replacementStatus) + ')?.textContent.includes("Save or resolve your edits")', 'Replacement refuses a pending editor draft')
+      await untilDisk(draftTarget, 'my unfinished editor text\n', 'Only normal editor autosave writes the draft')
+      writeFileSync(path.join(beta, 'src/word-boundary.txt'), 'Velaprobe Velaprobe_extra (velaprobe)\n')
+      await type(field, 'velaprobe')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 3", 'Literal search includes embedded tokens')
+      await click('Match whole word')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 2", 'Whole Word excludes the underscore-suffixed token')
+      await type('Replace', 'word-safe')
+      await click('Replace all matches')
+      await clickText('dialog[open] button', 'Replace all')
+      await until('document.querySelector(' + JSON.stringify(replacementStatus) + ')?.textContent.includes("Replaced 2 matches")', 'Whole Word applies to replacement scope')
+      assert.ok(readFileSync(path.join(beta, 'src/word-boundary.txt'), 'utf8').includes('Velaprobe_extra'))
+      await click('Match whole word')
+
+      const captured = path.join(beta, 'src/captures.txt')
+      writeFileSync(captured, 'scope-ALPHA-17\r\nscope-BETA-42\r\n')
+      await click('Use regular expression')
+      await type(field, '[')
+      await until("document.querySelector('[data-search-empty]')?.textContent.includes('Invalid regular expression')", 'Invalid regex is shown as an error')
+      await type(field, '^scope-(?<kind>[A-Z]+)-(\\d+)$')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 2", 'Worker finds regex matches on both lines')
+      await click('Preserve case')
+      await type('Replace', '$<kind>:$2')
+      await click('Replace all matches')
+      await clickText('dialog[open] button', 'Replace all')
+      await until('document.querySelector(' + JSON.stringify(replacementStatus) + ')?.textContent.includes("Replaced 2 matches")', 'Regex replacement preserves named and numbered captures')
+      assert.equal(readFileSync(captured, 'utf8'), 'ALPHA:17\r\nBETA:42\r\n')
+      await click('Use regular expression')
+      const capped = path.join(beta, 'src/capped-replace.txt')
+      writeFileSync(capped, 'cappedreplaceprobe\n'.repeat(501))
+      await type(field, 'cappedreplaceprobe')
+      await until("document.querySelector('[aria-label=\"Workspace search\"] > p:not([aria-label])')?.textContent.includes('Search limit reached')", 'Capped results are labeled')
+      assert.ok(await js("document.querySelector('button[aria-label=\"Replace all matches\"]').disabled"), 'Replace All cannot use truncated results')
+      assert.deepEqual(errors, [])
+      console.log('PASS: Search and Replace, Whole Word, Regex captures, safeguards and layout')
+      app.exit(0)
+      return
+    }
     assert.ok(await js("document.body.innerText.includes('New conversation')"))
     assert.ok(await noMockComposerControls())
     assert.ok(await composerHasHint())

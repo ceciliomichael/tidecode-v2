@@ -25,6 +25,9 @@ import { WorkspaceFilePreview } from './WorkspaceFilePreview'
 import { WorkspaceSvgPreview } from './WorkspaceSvgPreview'
 import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
+import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
+import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
+import type { editor as Monaco } from 'monaco-editor'
 import { TerminalPanel } from './TerminalPanel'
 import styles from './EditorWorkspace.module.css'
 
@@ -160,7 +163,7 @@ export function EditorWorkspace({
     }
   }
   const { directories, expanded, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, retry, fileMoved, notice, watchError,
-    entryCreated, fileRecycled, documentSaved, reloadDocument } = useEditorProjectFiles(
+    entryCreated, fileRecycled, documentSaved, reloadDocument, invalidateDocuments } = useEditorProjectFiles(
     openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
   )
   const svg = useSvgPreviewTabs(openProjectId, tabs, active)
@@ -202,6 +205,7 @@ export function EditorWorkspace({
   }, [active, breadcrumbReveal, openProjectId, section, tree, expanded])
 
   function selectFile(id: string) {
+    setSearchJump(undefined)
     setActiveDiagram(undefined)
     svg.deselect()
     selection.select(id)
@@ -213,9 +217,52 @@ export function EditorWorkspace({
   }
   const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
     onSaved: documentSaved, onClose: id => { svg.close(id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+  async function applyProjectReplace(request: ProjectReplaceRequest, paths: string[]) {
+    const projectId = openProjectId
+    const bridge = window.tidecodeProjects
+    if (!projectId || !bridge) return { ok: false as const, message: 'Choose a project to replace text.' }
+    if (renameLockRef.current) return { ok: false as const, message: 'Wait for the current file operation to finish.' }
+    const dirty = paths.find(path => file.isDirty(path))
+    if (dirty) return { ok: false as const, message: 'Save or resolve your edits in ' + dirty + ' before replacing.' }
+    const lock = { projectId, paths: new Set(paths), descendants: false }
+    renameLockRef.current = lock
+    setRenameLock(lock)
+    try {
+      const result = await bridge.replaceProjectMatches(projectId, request)
+      if (result.ok) invalidateDocuments(projectId, result.value.changed)
+      return result
+    } finally {
+      if (renameLockRef.current === lock) {
+        renameLockRef.current = undefined
+        setRenameLock(undefined)
+      }
+    }
+  }
+
   function fileLocked(relative: string, lock = renameLock) {
     return lock?.projectId === openProjectId && lock &&
       [...lock.paths].some(path => relative === path || (lock.descendants && relative.startsWith(path + '/')))
+  }
+  const [searchJump, setSearchJump] = useState<{ projectId: string; match: ProjectSearchMatch }>()
+  const [searchEditor, setSearchEditor] = useState<{ projectId: string | null; path: string; editor: Monaco.IStandaloneCodeEditor }>()
+  useEffect(() => {
+    if (!searchJump || searchJump.projectId !== openProjectId || searchJump.match.path !== active ||
+      searchEditor?.projectId !== openProjectId || searchEditor?.path !== active) return
+    const editor = searchEditor.editor
+    const model = editor.getModel()
+    if (!model) return
+    const { line, column, length } = searchJump.match
+    const range = model.validateRange({ startLineNumber: line, endLineNumber: line, startColumn: column, endColumn: column + length })
+    editor.setSelection(range)
+    editor.revealRangeInCenterIfOutsideViewport(range)
+    editor.focus()
+    setSearchJump(undefined)
+  }, [active, openProjectId, searchEditor, searchJump])
+  function openSearchMatch(match: ProjectSearchMatch) {
+    if (!openProjectId) return
+    setActivePreview(undefined)
+    selectFile(match.path)
+    setSearchJump({ projectId: openProjectId, match })
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
@@ -339,7 +386,8 @@ export function EditorWorkspace({
               {(watchError || nestedError) && <Button size="sm" variant="ghost" onClick={retry}>Retry live updates</Button>}
             </footer>}
           </>}
-          {section === 'search' && <><header className={styles.navigationHeading}>Search</header><div className={styles.emptyNavigation}><EmptyState size="compact" icon={<Search size={24} />} title="Workspace search" description="Search integration is not connected yet." /></div></>}
+          {section === 'search' && <WorkspaceSearchPanel key={openProjectId ?? 'none'}
+            projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />}
           {section === 'source-control' && <><header className={styles.navigationHeading}>Source Control</header><div className={styles.emptyNavigation}><EmptyState size="compact" icon={<GitBranch size={24} />} title="Source control" description="Git integration is not connected yet." /></div></>}
         </div>
         <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
@@ -398,6 +446,7 @@ export function EditorWorkspace({
               : file.text !== undefined ? <>
                 <div className={styles.sourcePane} hidden={previewOpen}>
                   <WorkspaceCodeEditor key={project?.id + ':' + active} value={file.text} filename={active}
+                    onEditorMount={editor => setSearchEditor({ projectId: openProjectId, path: active, editor })}
                     modelRetention={previewId ? editorModels.forDocument(previewId) : undefined} loadingFallback={pendingSource}
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)

@@ -17,12 +17,16 @@ function recoveryName(name: string) {
   return '.tidecode-save-' + digest(process.platform === 'win32' ? name.toLowerCase() : name).slice(0, 24)
 }
 
+export function projectDocumentVersion({ bytes, info }: Awaited<ReturnType<typeof readProjectBytes>>) {
+  return digest(JSON.stringify([info.dev, info.ino, info.birthtimeMs, info.mtimeMs, info.ctimeMs, info.size, digest(bytes)]))
+}
+
 function describeDocument({ bytes, info }: Awaited<ReturnType<typeof readProjectBytes>>) {
   const content = decodeProjectText(bytes)
   const crlf = content.includes('\r\n')
   const plain = content.replaceAll('\r\n', '\n')
   const mixed = plain.includes('\r') || (crlf && content.replaceAll('\r\n', '').includes('\n'))
-  const version = digest(JSON.stringify([info.dev, info.ino, info.birthtimeMs, info.mtimeMs, info.ctimeMs, info.size, digest(bytes)]))
+  const version = projectDocumentVersion({ bytes, info })
   let readOnlyReason: string | undefined
   if (mixed) readOnlyReason = 'This file has mixed or unsupported line endings and can only be previewed.'
   else if (!info.ino || info.nlink !== 1) readOnlyReason = 'Linked files can only be previewed.'

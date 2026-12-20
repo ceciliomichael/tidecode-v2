@@ -39,7 +39,12 @@
   margin-block: calc(-1 * var(--find-padding));
   margin-inline-start: calc(-1 * var(--find-padding));
 }
-.disclosureButton.disclosureButton {
+.disclosure > .disclosureButton.disclosureButton {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  min-height: 0;
+  padding: 0;
   width: 28px;
   height: auto;
   aspect-ratio: auto;
@@ -80,20 +85,48 @@
   display: none;
 }
 .input.input {
+  border-radius: 8px;
+  --ss-field-shadow: none;
+  --ss-field-hover-shadow: none;
+  --ss-field-focus: var(--ss-input);
   flex: 1 1 110px;
   width: auto;
   min-width: min(100%, 80px);
+}
+.input.input:not([aria-invalid="true"]) {
+  border-color: var(--ss-line);
 }
 .actions.actions {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 0;
+  gap: 2px;
 }
 .root[data-size="sm"] .input.input {
   min-height: 28px;
   --ss-native-block-padding: 4px;
   padding-inline: 8px;
+}
+.actions button {
+  border-radius: 8px;
+}
+.root .actions button[aria-pressed="true"],
+.root .actions button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--find-option-active, #dedede);
+  border-color: transparent;
+  box-shadow: none;
+}
+:global([data-theme="dark"]) .root {
+  --find-option-active: #3b3b3b;
+  --find-option-hover: #2f2f2f;
+}
+.root .actions button:not([aria-pressed="true"]):hover:not(:disabled) {
+  background: var(--find-option-hover, #e8e8e8);
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (forced-colors: active) {
+  .root .actions button[aria-pressed="true"] { outline: 1px solid Highlight; }
 }
 .root[data-size="sm"] .actions button {
   width: 28px;

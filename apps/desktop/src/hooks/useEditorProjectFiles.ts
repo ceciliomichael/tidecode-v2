@@ -343,12 +343,21 @@ export function useEditorProjectFiles(
     setSnapshot(previous => previous.projectId !== id ? previous : { ...previous, previewRevision: previous.previewRevision + 1 })
   }
 
+  function invalidateDocuments(id: string, paths: string[]) {
+    if (!paths.length) return
+    const keys = new Set(paths.map(relative => documentKey(id, relative)))
+    setDocuments(previous => previous.filter(entry => !keys.has(entry.key)))
+    setSnapshot(previous => previous.projectId !== id ? previous : {
+      ...previous, previewRevision: previous.previewRevision + 1,
+    })
+  }
+
   function reloadDocument() {
     setSnapshot(previous => ({ ...previous, previewRevision: previous.previewRevision + 1 }))
   }
 
   return {
-    active, directories, expanded, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument,
+    active, directories, expanded, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument, invalidateDocuments,
     root,
     content: previewIdentity === lastIdentity ? preview.result : undefined,
     image: previewIdentity === lastIdentity ? preview.image : undefined,

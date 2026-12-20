@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('tidecodeAppearance', {
 })
 
 const projects: ProjectWorkspaceBridge = {
+  replaceProjectMatches: (id, request) => ipcRenderer.invoke('tidecode:projects:replace-matches', id, request),
+  searchProject: (id, request, query, options) => ipcRenderer.invoke('tidecode:projects:search', id, request, query, options),
+  cancelSearch: async request => { await ipcRenderer.invoke('tidecode:projects:cancel-search', request) },
   listProjects: () => ipcRenderer.invoke('tidecode:projects:list'),
   readWorkspaceState: () => ipcRenderer.invoke('tidecode:projects:read-workspace-state'),
   saveWorkspaceState: state => ipcRenderer.invoke('tidecode:projects:save-workspace-state', state),

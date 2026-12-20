@@ -68,7 +68,44 @@ export interface ProjectDocumentFailure {
 
 export type ProjectDocumentResult = { ok: true; value: ProjectDocument } | ProjectDocumentFailure
 
+export interface ProjectSearchOptions {
+  matchCase: boolean
+  wholeWord: boolean
+  regex: boolean
+}
+
+export interface ProjectSearchMatch {
+  path: string
+  line: number
+  column: number
+  length: number
+  before: string
+  match: string
+  after: string
+}
+
+export interface ProjectSearchResults {
+  matches: ProjectSearchMatch[]
+  limited: boolean
+}
+
+export interface ProjectReplaceRequest {
+  searchRequest: string
+  target: Pick<ProjectSearchMatch, 'path' | 'line' | 'column'> | 'all'
+  replacement: string
+  preserveCase: boolean
+}
+
+export interface ProjectReplaceOutcome {
+  changed: string[]
+  replaced: number
+  skipped: { path: string; reason: string }[]
+}
+
 export interface ProjectWorkspaceBridge {
+  replaceProjectMatches: (projectId: string, request: ProjectReplaceRequest) => Promise<WorkspaceResult<ProjectReplaceOutcome>>
+  searchProject: (id: string, request: string, query: string, options: ProjectSearchOptions) => Promise<WorkspaceResult<ProjectSearchResults>>
+  cancelSearch: (request: string) => Promise<void>
   listProjects: () => Promise<WorkspaceResult<WorkspaceProject[]>>
   readWorkspaceState: () => Promise<WorkspaceResult<WorkspaceState | null>>
   saveWorkspaceState: (state: WorkspaceState) => Promise<WorkspaceResult<void>>

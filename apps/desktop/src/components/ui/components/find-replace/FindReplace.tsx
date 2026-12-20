@@ -88,6 +88,27 @@ function Glyph({ name }: { name: FindReplaceIcon }) {
   );
 }
 
+export function FindReplaceDisclosure({
+  open, controls, onToggle, size = "sm", disabled, icon,
+}: {
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+  size?: ControlSize;
+  disabled?: boolean;
+  icon?: ReactNode;
+}) {
+  return (
+    <div className={s.disclosure}>
+      <IconButton className={s.disclosureButton} label={open ? "Hide replace" : "Show replace"}
+        size={size} variant="ghost" disabled={disabled} aria-expanded={open} aria-controls={controls} onClick={onToggle}>
+        {icon ?? <Glyph name={open ? "collapse" : "expand"} />}
+      </IconButton>
+      <Separator orientation="vertical" decorative className={s.separator} />
+    </div>
+  );
+}
+
 export function FindReplace({
   text,
   defaultText,
@@ -229,29 +250,11 @@ export function FindReplace({
     >
       <div className={s.layout}>
         {allowReplace && (
-          <div className={s.disclosure}>
-            <IconButton
-              className={s.disclosureButton}
-              label={open ? "Hide replace" : "Show replace"}
-              size={size}
-              variant="ghost"
-              disabled={disabled}
-              aria-expanded={open}
-              aria-controls={id}
-              onClick={() => {
-                if (open && replaceRef.current === document.activeElement)
-                  findRef.current?.focus();
-                setOpen(!open);
-              }}
-            >
-              {icon(open ? "collapse" : "expand")}
-            </IconButton>
-            <Separator
-              orientation="vertical"
-              decorative
-              className={s.separator}
-            />
-          </div>
+          <FindReplaceDisclosure open={open} controls={id} size={size} disabled={disabled}
+            icon={icon(open ? "collapse" : "expand")} onToggle={() => {
+              if (open && replaceRef.current === document.activeElement) findRef.current?.focus();
+              setOpen(!open);
+            }} />
         )}
         <div className={s.fields}>
           <div className={s.row}>
