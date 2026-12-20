@@ -1,6 +1,7 @@
 "use client";
 import "../../utilities/focusModality";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { cx } from "../../utilities/classes";
 import type { ElementProps } from "../../utilities/types";
 import { useMergedRef } from "../../utilities/useMergedRef";
@@ -30,6 +31,14 @@ import type { DiagramData, DiagramLayout, DiagramTextMetrics } from "./types";
 import { copyDiagramImage, saveDiagramImage } from "./utilities/exportSvg";
 import { DiagramViewport } from "./viewer/DiagramViewport";
 import type { ZoomMode } from "./viewer/viewportGeometry";
+
+/** Optional host for opening expanded diagrams in an application tab. */
+export const DiagramTabHost = createContext<{
+  activeId?: string;
+  target: HTMLElement | null;
+  open: (id: string, title: string) => void;
+  close: (id: string) => void;
+} | null>(null);
 
 export type DiagramProps = Omit<ElementProps<"div">, "children"> & {
   title?: string;
@@ -131,6 +140,10 @@ export function Diagram({
   const expandedSvg = useRef<SVGSVGElement>(null);
   const [expanded, setExpanded] = useState(false);
   const galleryId = useId();
+  const tabHost = useContext(DiagramTabHost);
+  const closeTab = tabHost?.close;
+  const inTab = tabHost?.activeId === galleryId && !!tabHost.target;
+  useEffect(() => () => closeTab?.(galleryId), [closeTab, galleryId]);
   const [selectedDiagramId, setSelectedDiagramId] = useState<string | null>(
     null,
   );
@@ -286,7 +299,7 @@ export function Diagram({
         onResolvedZoom={isExpanded ? setExpandedResolvedZoom : setResolvedZoom}
         resetKey={isExpanded ? expandedResetKey : resetKey}
         svgRef={isExpanded ? expandedSvg : svg}
-        active={isExpanded ? expanded : !expanded && !sourceView}
+        active={isExpanded ? expanded || inTab : !expanded && !sourceView}
         onGalleryNavigate={
           isExpanded && (galleryEntries?.length ?? 0) > 1
             ? navigateGallery
@@ -318,7 +331,7 @@ export function Diagram({
           );
           setSaveRequest({ expanded: isExpanded, filename });
         }}
-        onClose={isExpanded ? () => changeExpanded(false) : undefined}
+        onClose={isExpanded && !inTab ? () => changeExpanded(false) : undefined}
         movable={isExpanded}
         onExpand={
           isExpanded
@@ -326,7 +339,7 @@ export function Diagram({
             : () => {
                 setSourceView(false);
                 selectExpandedDiagram(galleryId);
-                changeExpanded(true);
+                if (tabHost) tabHost.open(galleryId, effectiveTitle); else changeExpanded(true);
               }
         }
         onSource={
@@ -339,6 +352,21 @@ export function Diagram({
       />
     );
   }
+  function expandedViewer() {
+    return (
+      <div className={cx(s.expanded, galleryStyles.host)} aria-label={inTab ? "Diagram preview" : undefined}>
+        {toolbar(true)}
+        {viewer(true)}
+        {galleryEntries && expandedEntry && (
+          <DiagramGalleryNavigation
+            entries={galleryEntries}
+            activeId={expandedEntry.id}
+            onSelect={selectExpandedDiagram}
+          />
+        )}
+      </div>
+    );
+  }
   return (
     <Card {...props} ref={mergedRef} className={cx(s.diagram, className)}>
       <div className={s.header}>
@@ -347,6 +375,7 @@ export function Diagram({
       </div>
       {sourceView && <DiagramSource source={sourceText} />}
       {(result.model || !sourceView) && viewer()}
+      {inTab && tabHost.target && createPortal(expandedViewer(), tabHost.target)}
       <Dialog
         title={expandedEntry?.title ?? effectiveTitle}
         hideClose
@@ -355,19 +384,7 @@ export function Diagram({
         open={expanded}
         onOpenChange={changeExpanded}
       >
-        {expanded && (
-          <div className={cx(s.expanded, galleryStyles.host)}>
-            {toolbar(true)}
-            {viewer(true)}
-            {galleryEntries && expandedEntry && (
-              <DiagramGalleryNavigation
-                entries={galleryEntries}
-                activeId={expandedEntry.id}
-                onSelect={selectExpandedDiagram}
-              />
-            )}
-          </div>
-        )}
+        {expanded && expandedViewer()}
       </Dialog>
       <DiagramSaveDialog
         filename={saveRequest?.filename ?? null}

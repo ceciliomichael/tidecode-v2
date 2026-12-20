@@ -830,6 +830,11 @@ app.whenReady().then(async () => {
     assert.deepEqual(await projectNames(), [])
     await closeDialog()
     await click('Chat history')
+    await until("document.querySelectorAll('dialog[open] [data-command-footer] kbd').length === 4", 'History shows four shortcut keycaps')
+    assert.ok(await js(`(() => {
+      const caps = [...document.querySelectorAll('dialog[open] [data-command-footer] kbd')].map(key => key.getBoundingClientRect())
+      return caps.every(rect => Math.abs(rect.height - caps[0].height) < 0.1 && Math.abs(rect.top - caps[0].top) < 0.1)
+    })()`), 'Arrow, Enter, and Esc keycaps share one height and baseline')
     assert.ok(await dialogTextHas('No projects yet'))
     assert.ok(!await dialogTextHas('Back to New chat'))
     assert.ok(await js(`!!document.querySelector('dialog[open] [data-command-palette]')`))

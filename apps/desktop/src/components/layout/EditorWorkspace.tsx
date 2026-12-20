@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, Code, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
@@ -23,6 +23,7 @@ import { SidebarResizeHandle } from './SidebarResizeHandle'
 import { ExplorerFileActions } from './ExplorerFileActions'
 import { WorkspaceFilePreview } from './WorkspaceFilePreview'
 import { WorkspaceSvgPreview } from './WorkspaceSvgPreview'
+import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { TerminalPanel } from './TerminalPanel'
 import styles from './EditorWorkspace.module.css'
@@ -163,6 +164,21 @@ export function EditorWorkspace({
     openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
   )
   const svg = useSvgPreviewTabs(openProjectId, tabs, active)
+  const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
+  const [activeDiagram, setActiveDiagram] = useState<string>()
+  const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
+  const closeDiagram = useCallback((id: string) => {
+    setDiagramTabs(current => current.some(tab => tab.id === id) ? current.filter(tab => tab.id !== id) : current)
+    setActiveDiagram(current => current === id ? undefined : current)
+  }, [])
+  const openDiagram = useCallback((id: string, label: string) => {
+    setDiagramTabs(current => current.some(tab => tab.id === id) ? current : [...current, { id, label }])
+    setActiveDiagram(id)
+  }, [])
+  const diagramHost = useMemo(() => ({
+    activeId: maximized ? undefined : activeDiagram,
+    target: diagramTarget, open: openDiagram, close: closeDiagram,
+  }), [activeDiagram, closeDiagram, diagramTarget, maximized, openDiagram])
   const tree = useMemo(() => project && root?.ok ? [folderNode('', project.name, directories)] : [], [project, root, directories])
   const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, rowClass: styles.explorerRow })
   function revealBreadcrumb(path: string, folder: boolean) {
@@ -186,6 +202,7 @@ export function EditorWorkspace({
   }, [active, breadcrumbReveal, openProjectId, section, tree, expanded])
 
   function selectFile(id: string) {
+    setActiveDiagram(undefined)
     svg.deselect()
     selection.select(id)
     openFile(id)
@@ -207,7 +224,7 @@ export function EditorWorkspace({
   const previewOpen = Boolean(previewKind === 'markdown' && previewId && previewId === activePreview)
 
   function toggleFilePreview(event?: KeyboardEvent<HTMLElement>) {
-    if (!previewKind || !previewId) return
+    if (activeDiagram || !previewKind || !previewId) return
     if (event) {
       if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
           event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
@@ -224,8 +241,10 @@ export function EditorWorkspace({
   const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file">
     <span aria-hidden="true" className={styles.loadingLineNumber}>1</span>
   </div>
-  const hasOpenFiles = tabs.length > 0
+  const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0
   function selectEditorTab(id: string) {
+    if (id.startsWith('diagram-preview:')) { setActiveDiagram(id.slice('diagram-preview:'.length)); return }
+    setActiveDiagram(undefined)
     const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
     if (!preview) { selectFile(id); return }
     selection.select(preview.source)
@@ -233,6 +252,7 @@ export function EditorWorkspace({
     svg.show(preview.source)
   }
   function closeEditorTab(id: string) {
+    if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); return }
     const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
     if (preview) svg.close(preview.source)
     else file.close(id)
@@ -329,7 +349,7 @@ export function EditorWorkspace({
           }} />
         <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized} onKeyDownCapture={toggleFilePreview}>
           {hasOpenFiles ? <header className={styles.editorHeader}>
-            <EditorTabs tabs={tabs.flatMap(id => {
+            <EditorTabs tabs={[...tabs.flatMap(id => {
               const label = id.split('/').at(-1)!
               const sourceTab = { id, label, tooltip: projectAbsolutePath(project, id), icon: <WorkspaceFileIcon filename={label} /> }
               const preview = svg.tabs.find(tab => tab.source === id)
@@ -339,12 +359,15 @@ export function EditorWorkspace({
                 id: svgPreviewTabId(id), label: previewLabel, accessibleLabel: previewLabel + ' (Preview)',
                 tooltip: projectAbsolutePath(project, preview.path), icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
               }]
-            })}
-              value={svg.active ? svgPreviewTabId(svg.active.source) : active}
+            }), ...diagramTabs.map(({ id, label }) => ({
+              id: 'diagram-preview:' + id, label, accessibleLabel: label + ' (Diagram preview)',
+              icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
+            }))]}
+              value={activeDiagram ? 'diagram-preview:' + activeDiagram : svg.active ? svgPreviewTabId(svg.active.source) : active}
               onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
-          {active ? <div className={styles.fileBody} hidden={Boolean(svg.active)}>
+          {active ? <div className={styles.fileBody} hidden={Boolean(svg.active || activeDiagram)}>
             <div className={styles.filePath} data-editor-breadcrumb>
               <div className={styles.breadcrumbs} aria-label="Current file path">
                 {active.split('/').map((part, index, parts) => {
@@ -379,17 +402,18 @@ export function EditorWorkspace({
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
                     }} wordWrap={wordWrap} showToolbar={false}
-                    showStatusBar={!previewOpen && !svg.active && !maximized} statusBarTarget={statusBarTarget}
+                    showStatusBar={!previewOpen && !svg.active && !activeDiagram && !maximized} statusBarTarget={statusBarTarget}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
                 {previewOpen && <WorkspaceFilePreview kind="markdown" text={file.text} />}
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
                 !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
-          </div> : <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
-          {svg.active && !maximized && <WorkspaceSvgPreview key={svg.active.projectId + ':' + svg.active.source}
+          </div> : !activeDiagram && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
+          {svg.active && !activeDiagram && !maximized && <WorkspaceSvgPreview key={svg.active.projectId + ':' + svg.active.source}
             projectId={svg.active.projectId} source={svg.active.source} path={svg.active.path}
             sourceText={file.text} onSelect={svg.page} />}
+          {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
         </main>
         <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"
           onResizePreview={setChatDragWidth} onResize={width => {
@@ -401,7 +425,7 @@ export function EditorWorkspace({
       <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent}
         hidden={enabled ? !chatOpen : maximized} data-editor-chat={enabled} aria-label="AI conversation">
         {enabled && renderHeader(editorActions)}
-        {children}
+        <DiagramTabHost.Provider value={enabled ? diagramHost : null}>{children}</DiagramTabHost.Provider>
       </section>
       {!enabled && chatSidePanel}
       {terminals.decks.map(deck => {

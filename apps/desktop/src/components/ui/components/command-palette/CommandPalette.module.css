@@ -144,6 +144,13 @@
   white-space: nowrap;
   color: var(--ss-muted);
 }
+.footer kbd {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: calc(1.3em + 6px);
+}
 .content kbd > svg {
   display: block;
   width: 1em;
