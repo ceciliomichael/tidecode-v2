@@ -598,13 +598,19 @@ app.whenReady().then(async () => {
       fontSize: item.fontSize, icons: menu.querySelectorAll('svg').length }
   })()`)
   const editMonaco = async value => {
-    await until("!!document.querySelector('main .monaco-editor textarea, main .monaco-editor [role=code] [contenteditable], main .monaco-editor .native-edit-context')", 'Expected an editable Monaco input')
-    await js(`document.querySelector('main .monaco-editor textarea, main .monaco-editor [role=code] [contenteditable], main .monaco-editor .native-edit-context').focus()`)
-    await wait(100)
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] })
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] })
-    await wait(100)
-    await win.webContents.insertText(value)
+    const sourceInput = 'main [data-code-editor][data-ready="true"][data-read-only="false"] .monaco-editor :is(.native-edit-context, textarea, [role=code] [contenteditable])'
+    const query = JSON.stringify(sourceInput)
+    await until(`!!document.querySelector(${query})`, 'Expected an editable Monaco input')
+    assert.ok(await js(`(() => {
+      const input = document.querySelector(${query})
+      input.focus()
+      return document.activeElement === input || input.contains(document.activeElement)
+    })()`), 'The editable Monaco input owns focus before keyboard input')
+    if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+    const selectAll = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 }
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...selectAll })
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...selectAll })
+    await win.webContents.debugger.sendCommand('Input.insertText', { text: value })
   }
   const untilDisk = async (filePath, expected, message) => {
     for (let attempt = 0; attempt < 80; attempt++) {
@@ -2240,9 +2246,10 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('[data-explorer-entry="src"]').click()`)
     await until(`!document.querySelector('[data-explorer-entry="src/folding.ts"]')`, 'Collapse the active file’s parent')
     await js(`document.querySelector('nav[aria-label="Workspace activity"] button[aria-label="Explorer"]').click()`)
-    await until(`!document.querySelector('[aria-label="Project files"]')`, 'Hide Explorer before revealing the breadcrumb')
+    await until(`!document.querySelector('[aria-label="Project files"]')?.checkVisibility()`, 'Hide Explorer before revealing the breadcrumb')
     await js(`document.querySelector('[data-editor-breadcrumb] button').click()`)
-    await until(`document.querySelector('[data-explorer-entry="src"]')?.getAttribute('aria-expanded') === 'true' &&
+    await until(`document.querySelector('[aria-label="Project files"]')?.checkVisibility() &&
+      document.querySelector('[data-explorer-entry="src"]')?.getAttribute('aria-expanded') === 'true' &&
       document.querySelector('[data-explorer-entry="src/folding.ts"]') &&
       document.querySelector('[data-explorer-entry="src"]')?.className.includes('explorerSelected')`,
       'A folder breadcrumb expands and selects the folder in Explorer')
