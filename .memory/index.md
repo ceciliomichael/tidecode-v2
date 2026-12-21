@@ -14,8 +14,16 @@ Read [persistent context](../PERSISTENT.md) for current essentials and [project 
 
 ## Timeline
 
+- [2026-12-11](2026-12-11/index.md): V2 repository, chat workspace and settings foundation.
+- [2026-12-13](2026-12-13/index.md): shared rich message rendering and chat workspace.
 - [2026-12-15](2026-12-15/index.md): adopted indexed project memory; preserved prior knowledge and recorded the current desktop checkpoint.
 
 - [2026-12-16](2026-12-16/index.md): new-chat palette refinement and verification.
+- [2026-12-17](2026-12-17/index.md): Editor workspace, projects, project-scoped History and navigation.
+- [2026-12-20](2026-12-20/index.md): native Explorer, saved workspace, editor and PowerShell.
+- [2026-12-21](2026-12-21/index.md): full-file diffs, real Git, preview parity, Search and measured optimization.
+- [2026-12-22](2026-12-22/index.md): Explorer responsiveness, interaction polish and AI chat handoff.
+
+Dates use Michael’s Philippine local time. Reconstructed milestones use Git author dates; the dates do not establish when every decision was first discussed. Days with no verifiable milestone or reusable note are not invented.
 
 Create dated folders only for meaningful reusable knowledge. Index each note in its day's index and keep this master index navigational. Follow [AGENTS.md](../AGENTS.md).
