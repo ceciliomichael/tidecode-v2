@@ -51,9 +51,10 @@ export function useWorkspaceState(initial: WorkspaceState | null, legacyView: Wo
     setWorkspace(previous => {
       const tabs = previous.projectTabs.find(project => project.projectId === projectId)
       const updated = change(tabs ?? { projectId, tabs: [], active: null })
-      if (tabs ? tabs.active === updated.active && tabs.tabs === updated.tabs : !updated.tabs.length) return previous
+      const hasState = updated.tabs.length > 0 || updated.expanded !== undefined
+      if (tabs ? tabs.active === updated.active && tabs.tabs === updated.tabs && tabs.expanded === updated.expanded : !hasState) return previous
       const remaining = previous.projectTabs.filter(project => project.projectId !== projectId)
-      if (updated.tabs.length) remaining.unshift(updated)
+      if (hasState) remaining.unshift(updated)
       return { ...previous, projectTabs: remaining }
     })
   }

@@ -13,6 +13,7 @@ import { GitFileDiff } from './GitFileDiff'
 import { graphRows, laneWidth } from './sourceControlGraph'
 import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
 import type { WorkspaceResult } from '../../shared/projectWorkspace'
+import type { ProjectGitReader } from './projectGitReader'
 import { useProjectGit } from './useProjectGit'
 import { SourceControlLaneContinuation, SourceControlSwimlanes } from './SourceControlSwimlanes'
 import { CommitDialog } from './CommitDialog'
@@ -67,21 +68,23 @@ function CommitHistoryTooltip({ commit, fileCount }: { commit: GitCommit; fileCo
 }
 
 interface Props {
+  reader?: ProjectGitReader
+  quietInitialRead?: boolean
   projectId?: string
   hasDraft?: (paths?: readonly string[]) => boolean
   onFilesChanged?: (paths?: string[]) => void
-  onRepositoryChanged?: () => void
+  onBranchRead?: (id: string, name: string | null) => void
   onOpenDiff?: (request: GitDiffRequest) => void
   onClose?: () => void
 }
 
-export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepositoryChanged, onOpenDiff, onClose }: Props) {
+export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
   const baseId = useId()
   const [changesOpen, setChangesOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [stagedOpen, setStagedOpen] = useState(true)
   const [unstagedOpen, setUnstagedOpen] = useState(true)
-  const { snapshot, error, busy, refresh, run } = useProjectGit(projectId)
+  const { snapshot, error, busy, refresh, run } = useProjectGit(projectId, onBranchRead, reader)
   const repo = snapshot?.kind === 'repository' ? snapshot : undefined
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
@@ -114,7 +117,6 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
     setNotice('')
     const result = await run(action)
     setNotice(result.ok ? result.value.message : result.message)
-    onRepositoryChanged?.()
     if (!result.ok) return
     if (result.value.committed) { setMessage(''); setAdvancedOpen(false) }
     if (action.kind === 'pull' || action.kind === 'discard') onFilesChanged?.(affected)
@@ -189,10 +191,11 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
   const commit = (step: import('../../shared/projectGit').GitCommitStep = 'commit', draft = message, branch = '') => {
     if (repo && canCommit && draft.trim()) void execute({ kind: 'commit', message: draft, branch, step, version: repo.version })
   }
+  const checking = Boolean(projectId && !snapshot && !error)
   const unavailable = error || (!projectId ? 'Choose a project to use Source Control.' :
     snapshot?.kind === 'git-unavailable' ? 'Git was not found. Install Git and refresh.' :
-      snapshot?.kind === 'not-repository' ? 'This folder is not a Git repository. Open a repository root.' : 'Checking for Git…')
-  return <section className={styles.panel} aria-label="Source Control">
+      snapshot?.kind === 'not-repository' ? 'This folder is not a Git repository. Open a repository root.' : quietInitialRead ? '' : 'Checking for Git…')
+  return <section className={styles.panel} aria-label="Source Control" aria-busy={checking || undefined}>
     <div ref={body} className={styles.body}>
       <section className={styles.changes} data-open={changesOpen} aria-label="Working changes">
         <div className={styles.changesHeading}>
@@ -203,7 +206,7 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
           {onClose && <Action label="Close Source Control panel" onClick={onClose}><X size={16} /></Action>}
         </div>
         <div id={baseId + '-changes'} className={styles.changeContent} hidden={!changesOpen}>
-          {repo ? <><div className={styles.commit}>
+          {repo || (quietInitialRead && checking) ? <><div className={styles.commit}>
             <Textarea variant="outline" className={commitStyles.commitField} rows={3} aria-label="Commit message"
               placeholder="Commit message" disabled={busy} value={message} onValueChange={setMessage} />
             <div className={styles.commitActions}>
@@ -214,18 +217,18 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
                   triggerContent={<ChevronDown size={13} />}
                   items={[
                     { id: 'commit', label: 'Commit', onSelect: () => commit() },
-                    ...(repo.canPush ? [{ id: 'push', label: 'Commit and push', onSelect: () => commit('push') }] : []),
+                    ...(repo?.canPush ? [{ id: 'push', label: 'Commit and push', onSelect: () => commit('push') }] : []),
                   ]} />
               </div>
               <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
             </div>
           </div>
-          <div className={styles.files}>
+          {repo && <div className={styles.files}>
             {fileSection(true)}
             {fileSection(false)}
             {!stagedFiles.length && !unstagedFiles.length && <p className={styles.clean}>No changes to commit.</p>}
             {repo.limited && <p className={styles.clean}>This large changes list is partial. Commit and bulk actions are disabled.</p>}
-          </div></> : <p className={styles.clean} role="status">{unavailable}</p>}
+          </div>}</> : unavailable && <p className={styles.clean} role="status">{unavailable}</p>}
         </div>
       </section>
       {changesOpen && historyOpen && <div role="separator" aria-label="Resize History section" aria-orientation="horizontal"

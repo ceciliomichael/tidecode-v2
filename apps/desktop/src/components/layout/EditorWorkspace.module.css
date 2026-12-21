@@ -10,15 +10,19 @@
   border-block-start: 1px solid var(--ss-line);
   background: var(--ss-bg);
 }
-.workspaceStatus > div {
+.documentStatus {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   margin-inline-start: auto;
   height: 100%;
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-  padding-block: 0;
-  border: 0;
+  gap: 12px;
+  padding-inline: 12px;
+  white-space: nowrap;
+  color: var(--ss-muted);
+  font-size: var(--ss-font-size-small);
+  line-height: var(--ss-line-small);
 }
-.workspaceStatus > div > span:first-child { margin-inline-end: 0; }
 .gitBranch { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding-inline: 9px; font-size: var(--ss-font-size-small); color: var(--ss-muted); }
 .gitBranch svg { flex: none; }
 .gitBranch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -21,10 +21,10 @@ interface ExplorerSelectionOptions {
   expanded: readonly string[]
   active?: string
   toggleFolder: (id: string) => void
-  rowClass: string
+  revealEntry: (id: string, focus?: boolean) => void
 }
 
-export function useExplorerSelection({ projectId, tree, expanded, active, toggleFolder, rowClass }: ExplorerSelectionOptions) {
+export function useExplorerSelection({ projectId, tree, expanded, active, toggleFolder, revealEntry }: ExplorerSelectionOptions) {
   const [perProject, setPerProject] = useState<ReadonlyMap<string, string>>(() => new Map())
   const expandedSet = useMemo(() => new Set(expanded), [expanded])
   const { entries, ordered } = useMemo(() => visibleEntries(tree, expandedSet), [tree, expandedSet])
@@ -55,7 +55,6 @@ export function useExplorerSelection({ projectId, tree, expanded, active, toggle
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>, id?: string) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-    const area = event.currentTarget.closest('[data-explorer-menu-open]')
     const current = id === undefined ? undefined : entries.get(id)
     const { key } = event
     if (key === 'Escape' && explicit !== undefined) {
@@ -89,13 +88,9 @@ export function useExplorerSelection({ projectId, tree, expanded, active, toggle
     } else return
 
     event.preventDefault()
-    if (!target || !area) return
-    const position = entries.get(target.id)?.position
-    if (position === undefined) return
-    const row = area.querySelectorAll<HTMLButtonElement>('.' + rowClass)[position]
-    if (!row) return
+    if (!target) return
     select(target.id)
-    row.focus()
+    revealEntry(target.id, true)
   }
 
   return { selected, select, replace, onKeyDown }

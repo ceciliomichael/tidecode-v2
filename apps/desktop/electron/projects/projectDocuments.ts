@@ -47,12 +47,20 @@ async function verifyNoRecovery(root: string, parent: string[], name: string) {
   }
 }
 
-export async function readProjectDocument(root: string, relative: unknown) {
+// Expanded limit is exclusive to explicitly requested read-only editor previews.
+const maxEditorPreviewBytes = 16 * 1024 * 1024
+
+export async function readProjectDocument(root: string, relative: unknown, editorPreview = false): Promise<ProjectDocument> {
   const parts = parseProjectReference(relative)
   const name = parts.at(-1)
   if (!name) throw new WorkspaceAccessError('Choose a text file.')
   await verifyNoRecovery(root, parts.slice(0, -1), name)
-  return describeDocument(await readProjectBytes(root, relative)).document
+  const stored = await readProjectBytes(root, relative, editorPreview ? maxEditorPreviewBytes : maxPreviewBytes)
+  if (stored.bytes.length > maxPreviewBytes) {
+    return { text: decodeProjectText(stored.bytes), version: projectDocumentVersion(stored), largePreview: true,
+      readOnlyReason: 'Large text preview is read-only. Syntax highlighting and word wrap are off.' }
+  }
+  return describeDocument(stored).document
 }
 
 export async function createProjectEntry(root: string, relativeParent: unknown, basename: unknown, folder: unknown) {

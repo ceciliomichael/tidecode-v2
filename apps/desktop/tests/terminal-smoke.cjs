@@ -3,6 +3,9 @@ const assert = require('node:assert/strict')
 const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
+const profileTerminals = process.argv.includes('--profile-terminals')
 
 delete process.env.VITE_DEV_SERVER_URL
 const tempRoot = realpathSync(tmpdir())
@@ -129,6 +132,12 @@ async function run() {
     for (const width of [1280, 860, 760]) {
       win.setSize(width, 800)
       await waitFor(() => js(value => Math.abs(innerWidth - value) < 3, width), 'Tab fixture window did not resize')
+      // A previous click or resize can move the add button under the virtual pointer.
+      // Establish an unhovered baseline before comparing its painted hover.
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 8, y: 8 })
+      await waitFor(() => js(q => !document.querySelector(q + ' button[aria-label="New terminal tab"]').matches(':hover'), selector),
+        'New terminal fixture pointer moved away')
+      await wait(180)
       const before = await js(q => {
         const add = document.querySelector(q + ' button[aria-label="New terminal tab"]')
         const box = add.getBoundingClientRect()
@@ -288,6 +297,66 @@ async function run() {
 
   await waitFor(() => js(() => Boolean(document.querySelector('textarea[aria-label="Message"]'))), 'Chat shell did not start')
   win.webContents.debugger.attach('1.3')
+  if (profileTerminals) {
+    // Count only TideCode's terminal-host layout observers, not xterm internals.
+    await js(() => {
+      const attached = new Map()
+      window.ResizeObserver = class extends ResizeObserver {
+        observe(target, options) {
+          if (target.matches('[aria-label="PowerShell terminal"]')) attached.set(this, target)
+          super.observe(target, options)
+        }
+        unobserve(target) { if (attached.get(this) === target) attached.delete(this); super.unobserve(target) }
+        disconnect() { attached.delete(this); super.disconnect() }
+      }
+      window.terminalLayoutObservers = () => attached.size
+    })
+    await label('Terminal')
+    await hot(selector + ' button', 'Add project')
+    await waitFor(async () => !(await term()), 'Project picker did not finish')
+    await label('Terminal')
+    const pids = []
+    const sample = async (count, shown) => {
+      await wait(800)
+      const before = app.getAppMetrics()
+      const start = performance.now()
+      await wait(2000)
+      const elapsed = (performance.now() - start) / 1000
+      const now = app.getAppMetrics()
+      const cpuSeconds = now.reduce((total, m) => total + (m.cpu.cumulativeCPUUsage ?? 0) -
+        (before.find(p => p.pid === m.pid)?.cpu.cumulativeCPUUsage ?? m.cpu.cumulativeCPUUsage ?? 0), 0)
+      const bytes = await promisify(execFile)(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id ' + pids.join(',') + ' | Measure-Object PrivateMemorySize64 -Sum).Sum'],
+        { windowsHide: true })
+      console.log('TERMINAL_PROFILE', JSON.stringify({ count, shown, electronPrivateMiB:
+        Math.round(now.reduce((sum, p) => sum + p.memory.privateBytes, 0) / 1024),
+        powershellPrivateMiB: Math.round(Number(bytes.stdout.trim()) / 1024 ** 2),
+        electronIdlePercentOfOneCore: Math.round(cpuSeconds * 1000 / elapsed) / 10,
+        terminalLayoutObservers: await js(() => window.terminalLayoutObservers()) }))
+    }
+    for (let n = 1; n <= 5; n++) {
+      if (n > 1) await addTab()
+      await output('PS ')
+      await command("Write-Output ('PERF_PID=' + $PID)")
+      let pid
+      await waitFor(async () => Boolean(pid = Number((await snapshot()).match(/PERF_PID=(\d+)/)?.[1])), 'Missing PowerShell PID')
+      assert.ok(!pids.includes(pid))
+      pids.push(pid)
+      if (n === 1 || n === 5) {
+        await sample(n, true)
+        await command("Start-Sleep -Milliseconds 800; Write-Output ('KEPT_' + 'IN_BACKGROUND')")
+        await label('Terminal')
+        await sample(n, false)
+        await label('Terminal')
+        await output('KEPT_IN_BACKGROUND')
+        assert.equal(ends.length, 0)
+      }
+    }
+    for (let n = 5; n > 0; n--) await closeTab(n)
+    await waitFor(() => ends.length === 5, 'Not all profiled terminals closed')
+    assert.deepEqual(errors, [])
+    return
+  }
   assert.equal(await editor(), false)
   assert.ok(await js(() => Boolean(document.querySelector('header button[aria-label="Terminal"]'))))
   await label('Source Control')
@@ -600,7 +669,8 @@ async function run() {
 const watchdog = setTimeout(() => { console.error('The isolated Terminal smoke timed out.'); app.exit(1) }, 90_000)
 void run().then(() => {
   clearTimeout(watchdog)
-  console.log('PASS: Independent Windows PTYs, compact V1 terminal tabs, launch/teardown, dark/light gutter and scrolling in Chat and Editor.')
+  console.log(profileTerminals ? 'PASS: Profiled 1 and 5 live Windows shells, shown and hidden, with preserved background output.' :
+    'PASS: Independent Windows PTYs, compact V1 terminal tabs, launch/teardown, dark/light gutter and scrolling in Chat and Editor.')
   app.quit()
 }, error => { clearTimeout(watchdog); console.error(error); app.exit(1) })
 app.once('quit', () => {

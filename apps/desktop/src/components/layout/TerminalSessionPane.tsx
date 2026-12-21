@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import { terminalLimits, type TerminalPhase } from '../../shared/terminalWorkspace'
+import { listenToTerminal } from './terminalUpdateRouter'
 import '@xterm/xterm/css/xterm.css'
 import styles from './TerminalPanel.module.css'
 
@@ -30,6 +31,7 @@ function terminalTheme() {
 export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow, focusRequest, onPhase }: TerminalSessionPaneProps) {
   const host = useRef<HTMLDivElement>(null)
   const terminal = useRef<Terminal>(null)
+  const watchLayout = useRef<((shown: boolean) => void) | null>(null)
   const [status, setStatus] = useState<Status>({ phase: 'starting' })
   const [inputIssue, setInputIssue] = useState<string>()
   const focusIfVisible = useEffectEvent(() => { if (visible && focusOnShow) terminal.current?.focus() })
@@ -43,6 +45,8 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
     if (visible && focusOnShow) terminal.current?.focus()
   }, [visible, focusOnShow, focusRequest])
 
+  useEffect(() => { watchLayout.current?.(visible) }, [visible])
+
   useEffect(() => {
     if (!projectId || !host.current) return
     const bridge = window.tidecodeTerminal
@@ -55,6 +59,7 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
     let busy = false
     let queuedInput = ''
     let animation = 0
+    let stopUpdates: (() => void) | undefined
     let terminalCleanup: (() => void) | undefined
 
     async function connect() {
@@ -112,23 +117,6 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
         void sendInput()
       })
 
-      const unsubscribe = bridge.onUpdate(update => {
-        if (!live || update.projectId !== projectId || update.sessionId !== session) return
-        if (update.type === 'output') {
-          const { sessionId, sequence } = update
-          emulator.write(update.data, () => {
-            if (live && session === sessionId) void bridge.acknowledge(projectId, sessionId, sequence).catch(() => undefined)
-          })
-        } else {
-          session = undefined
-          queuedInput = ''
-          emulator.options.disableStdin = true
-          showStatus(update.type === 'exit'
-            ? { phase: 'ended', message: 'PowerShell exited (' + update.code + ').' }
-            : { phase: 'error', message: update.message })
-        }
-      })
-
       function fitTerminal() {
         animation = 0
         if (!bridge || !live || !element.clientWidth || !element.clientHeight) return
@@ -142,12 +130,31 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
       }
       function scheduleFit() { if (!animation) animation = window.requestAnimationFrame(fitTerminal) }
       const observer = new ResizeObserver(scheduleFit)
-      observer.observe(element)
-      const themeObserver = new MutationObserver(() => { emulator.options.theme = terminalTheme() })
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+      let currentTheme = document.documentElement.dataset.theme
+      function syncTheme() {
+        if (currentTheme !== document.documentElement.dataset.theme) {
+          currentTheme = document.documentElement.dataset.theme
+          emulator.options.theme = terminalTheme()
+        }
+      }
+      const themeObserver = new MutationObserver(syncTheme)
+      watchLayout.current = shown => {
+        if (shown) {
+          syncTheme()
+          observer.observe(element)
+          themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+        } else {
+          observer.disconnect()
+          themeObserver.disconnect()
+          if (animation) window.cancelAnimationFrame(animation)
+          animation = 0
+        }
+      }
+      watchLayout.current(acceptsInput())
       terminalCleanup = () => {
         input.dispose()
-        unsubscribe()
+        stopUpdates?.()
+        watchLayout.current = null
         observer.disconnect()
         themeObserver.disconnect()
         if (animation) window.cancelAnimationFrame(animation)
@@ -157,27 +164,49 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
 
       fitTerminal()
       opening = true
-      const result = await bridge.open(projectId, { columns: emulator.cols, rows: emulator.rows }, requestId)
+      const openedSize = { columns: emulator.cols, rows: emulator.rows }
+      const result = await bridge.open(projectId, openedSize, requestId)
       if (!live) return
       if (!result.ok) {
         showStatus({ phase: 'error', message: result.message })
         return
       }
       session = result.value
+      stopUpdates = listenToTerminal(bridge, projectId, session, update => {
+        if (update.type === 'output') {
+          const { sessionId, sequence } = update
+          emulator.write(update.data, () => {
+            if (live && session === sessionId) void bridge.acknowledge(projectId, sessionId, sequence).catch(() => undefined)
+          })
+        } else {
+          stopUpdates?.()
+          session = undefined
+          queuedInput = ''
+          emulator.options.disableStdin = true
+          showStatus(update.type === 'exit'
+            ? { phase: 'ended', message: 'PowerShell exited (' + update.code + ').' }
+            : { phase: 'error', message: update.message })
+        }
+      })
+      // fitTerminal couldn't notify the PTY if its dimensions changed during open().
+      if (openedSize.columns !== emulator.cols || openedSize.rows !== emulator.rows) {
+        void bridge.resize(projectId, session, { columns: emulator.cols, rows: emulator.rows }).catch(() => undefined)
+      }
       const started = await bridge.ready(projectId, session)
       if (!live || session !== result.value) return
       if (!started.ok) {
+        stopUpdates()
         showStatus({ phase: 'error', message: started.message })
         await bridge.end(projectId, requestId)
         session = undefined
         return
       }
-      void bridge.resize(projectId, session, { columns: emulator.cols, rows: emulator.rows }).catch(() => undefined)
       showStatus({ phase: 'running' })
       focusIfVisible()
     }
 
     void connect().catch(() => {
+      stopUpdates?.()
       if (opening) void bridge.end(projectId, requestId).catch(() => undefined)
       session = undefined
       if (live) showStatus({ phase: 'error', message: 'The local terminal could not start.' })

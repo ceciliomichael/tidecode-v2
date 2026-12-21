@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { Activity, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, Code, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
+import { useExplorerGrammarWarmup } from '../../hooks/useExplorerGrammarWarmup'
 import { useProjectDocument } from '../../hooks/useProjectDocument'
 import { useWorkspaceEditorModels } from '../../hooks/useWorkspaceEditorModels'
 import { filePreviewTabId, useFilePreviewTabs } from '../../hooks/useFilePreviewTabs'
@@ -10,10 +11,9 @@ import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
 import { projectAbsolutePath, type DirectoryListing, type WorkspaceProject, type WorkspaceResult } from '../../shared/projectWorkspace'
 import { rasterMediaType, sourcePreviewType } from '../../shared/projectPreview'
 import type { ProjectTabs, WorkspaceLayout } from '../../shared/workspaceState'
-import { loadEditorEngine } from '../ui/components/code-editor/editorEngine'
 import { ActivityBar } from '../ui/components/activity-bar/ActivityBar'
 import { EditorTabs } from '../ui/components/editor-tabs/EditorTabs'
-import { FileExplorer, type FileExplorerNode } from '../ui/components/file-explorer/FileExplorer'
+import { FileExplorer, type FileExplorerHandle, type FileExplorerNode } from '../ui/components/file-explorer/FileExplorer'
 import { WorkspaceCodeEditor } from './WorkspaceCodeEditor'
 import { Button, IconButton } from '../ui/components/button/Button'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
@@ -26,11 +26,13 @@ import { WorkspaceAssetPreview } from './WorkspaceAssetPreview'
 import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
+import { ProjectGitReader } from '../source-control/projectGitReader'
 import { SourceControlPanel } from '../source-control/SourceControlPanel'
 import { GitFileDiff } from '../source-control/GitFileDiff'
 import type { GitDiffRequest } from '../../shared/projectGit'
 import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
-import type { editor as Monaco } from 'monaco-editor'
+import type { editor as Monaco, IPosition } from 'monaco-editor'
+import { getCodeLanguageInfo, resolveCodeLanguage } from '../ui/components/markdown/code/language'
 import { TerminalPanel } from './TerminalPanel'
 import styles from './EditorWorkspace.module.css'
 
@@ -40,16 +42,41 @@ const sections = [
   { id: 'source-control', label: 'Source Control', icon: <GitBranch size={20} /> },
 ]
 
-function folderNode(id: string, label: string, directories: Record<string, WorkspaceResult<DirectoryListing>>): FileExplorerNode {
+// Keep visited panel DOM (including scroll/selection) for this project. Activity
+// disconnects effects while hidden: no Git polling, search work or tree observers.
+function SidebarTab({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+  if (active && !visited) setVisited(true)
+  if (!visited && !active) return null
+  return <Activity mode={active ? 'visible' : 'hidden'}>{children}</Activity>
+}
+
+// Colons are not valid workspace segments, so continuation rows cannot collide with a file.
+const morePrefix = ':more:'
+function NextFolderPage({ folder, load }: { folder: string; load: (id: string) => void }) {
+  const marker = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const row = marker.current?.closest('button')
+    if (!row) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) load(folder)
+    }, { root: row.closest('[data-empty]'), rootMargin: '192px 0px' })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [load, folder])
+  return <span ref={marker} />
+}
+function folderNode(id: string, label: string, directories: Record<string, WorkspaceResult<DirectoryListing>>, loadMore: (id: string) => void): FileExplorerNode {
   const listing = Object.hasOwn(directories, id) ? directories[id] : undefined
   const children: FileExplorerNode[] = []
   if (listing?.ok) {
     for (const entry of listing.value.entries) {
       const childId = id ? `${id}/${entry.name}` : entry.name
       children.push(entry.kind === 'directory'
-        ? folderNode(childId, entry.name, directories)
-        : { id: childId, label: entry.name, icon: <WorkspaceFileIcon filename={entry.name} /> })
+        ? folderNode(childId, entry.name, directories, loadMore)
+        : { id: childId, label: entry.name, get icon() { return <WorkspaceFileIcon filename={entry.name} /> } })
     }
+    if (listing.value.limited) children.push({ id: morePrefix + id, label: 'Load more files', icon: <NextFolderPage key={listing.value.entries.length} folder={id} load={loadMore} /> })
   }
   return { id, label, children }
 }
@@ -75,6 +102,34 @@ interface EditorWorkspaceProps {
   onChangeProjectTabs: UpdateProjectTabs
 }
 
+const startPosition: IPosition = { lineNumber: 1, column: 1 }
+
+function EditorDocumentStatus({ filename, editor, retained }: {
+  filename?: string
+  editor?: Monaco.IStandaloneCodeEditor
+  retained?: IPosition
+}) {
+  const [live, setLive] = useState<{ editor: Monaco.IStandaloneCodeEditor; position: IPosition }>()
+  useLayoutEffect(() => {
+    if (!editor) {
+      setLive(undefined)
+      return
+    }
+    const update = () => {
+      const position = editor.getPosition()
+      if (position) setLive({ editor, position })
+    }
+    const cursor = editor.onDidChangeCursorPosition(update)
+    update()
+    return () => cursor.dispose()
+  }, [editor])
+  const position = (editor && live?.editor === editor ? live.position : retained) ?? startPosition
+  return <div className={styles.documentStatus} aria-hidden={!filename || undefined}>
+    <span>{filename && `Ln ${position.lineNumber}, Col ${position.column}`}</span>
+    <span data-editor-status-language>{filename && getCodeLanguageInfo(undefined, filename).label}</span>
+  </div>
+}
+
 export function EditorWorkspace({
   project, hasProjects, onProjects, onAddProject, enabled, wordWrap, hidden, onNewChat, onSettings, onHistory,
   children, renderHeader, chatViewActions, chatSidePanel,
@@ -84,7 +139,7 @@ export function EditorWorkspace({
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
-  const [statusBarTarget, setStatusBarTarget] = useState<HTMLElement | null>(null)
+
   const [breadcrumbReveal, setBreadcrumbReveal] = useState<{ projectId: string; file: string; path: string }>()
   const chatPanel = useRef<HTMLElement>(null)
   const chatId = useId()
@@ -132,38 +187,43 @@ export function EditorWorkspace({
     onHeight: setTerminalHeight }
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
   const openProjectId = enabled && !hidden ? project?.id ?? null : null
+  const gitReader = useMemo(() => openProjectId ? new ProjectGitReader(openProjectId) : undefined, [openProjectId])
   const [branchInfo, setBranchInfo] = useState<{ id: string; name: string | null }>()
-  const [branchRevision, setBranchRevision] = useState(0)
+  const acceptBranch = useCallback((id: string, name: string | null) => {
+    setBranchInfo(previous => previous?.id === id && previous.name === name ? previous : { id, name })
+  }, [])
+  const branchFromPanel = section === 'source-control'
   useEffect(() => {
     const bridge = window.tidecodeProjects
-    if (!openProjectId || !bridge) return
+    if (!openProjectId || !bridge || branchFromPanel) return
     let current = true
     let pending = false
     const update = () => {
       if (pending) return
       pending = true
       void bridge.gitBranch(openProjectId).then(result => {
-        if (current) setBranchInfo({ id: openProjectId, name: result.ok ? result.value : null })
+        if (current) acceptBranch(openProjectId, result.ok ? result.value : null)
       }, () => {
-        if (current) setBranchInfo({ id: openProjectId, name: null })
+        if (current) acceptBranch(openProjectId, null)
       }).finally(() => { pending = false })
     }
     update()
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') update() }, 8_000)
     window.addEventListener('focus', update)
     return () => { current = false; clearInterval(timer); window.removeEventListener('focus', update) }
-  }, [openProjectId, branchRevision])
+  }, [openProjectId, branchFromPanel, acceptBranch])
   const branchName = branchInfo?.id === openProjectId ? branchInfo.name : null
-  const canWarmEditor = Boolean(openProjectId)
+
+  // Only the selected, confirmed repository gets one bounded idle snapshot.
+  // No hidden panel is mounted or polled; opening early joins the same read.
   useEffect(() => {
-    if (!canWarmEditor) return
-    const task = window.requestIdleCallback(() => {
-      // Loads the shared tokenizer and theme without reading or opening a file.
-      // If initialization fails, opening a file retries through the same loader.
-      void loadEditorEngine().catch(() => {})
-    }, { timeout: 750 })
-    return () => window.cancelIdleCallback(task)
-  }, [canWarmEditor])
+    if (!gitReader || !branchName || branchFromPanel || gitReader.started) return
+    const idle = window.requestIdleCallback(() => {
+      if (!gitReader.started) void gitReader.read().catch(() => undefined)
+    }, { timeout: 1_000 })
+    return () => window.cancelIdleCallback(idle)
+  }, [gitReader, branchName, branchFromPanel])
+
   function dismissRenameError() {
     if (!openProjectId) return
     setBackgroundRenameErrors(previous => {
@@ -185,10 +245,11 @@ export function EditorWorkspace({
       setRenameLock(undefined)
     }
   }
-  const { directories, expanded, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, retry, fileMoved, notice, watchError,
+  const { directories, expanded, loadMore, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, treeReady, retry, fileMoved, notice, watchError,
     entryCreated, fileRecycled, documentSaved, reloadDocument, invalidateDocuments } = useEditorProjectFiles(
     openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
   )
+  useExplorerGrammarWarmup(directories)
   const previews = useFilePreviewTabs(openProjectId, tabs, active)
   const [rasterPages, setRasterPages] = useState<ReadonlyMap<string, string>>(() => new Map())
   const rasterPageKey = (source: string) => JSON.stringify([openProjectId, source])
@@ -234,8 +295,10 @@ export function EditorWorkspace({
     activeId: maximized ? undefined : activeDiagram,
     target: diagramTarget, open: openDiagram, close: closeDiagram,
   }), [activeDiagram, closeDiagram, diagramTarget, maximized, openDiagram])
-  const tree = useMemo(() => project && root?.ok ? [folderNode('', project.name, directories)] : [], [project, root, directories])
-  const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, rowClass: styles.explorerRow })
+  const explorerNavigation = useRef<FileExplorerHandle>(null)
+  const revealEntry = (id: string, focus?: boolean) => explorerNavigation.current?.reveal(id, focus)
+  const tree = useMemo(() => treeReady && project && root?.ok ? [folderNode('', project.name, directories, loadMore)] : [], [treeReady, project, root, directories, loadMore])
+  const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, revealEntry })
   function revealBreadcrumb(path: string, folder: boolean) {
     if (!openProjectId || !breadcrumbFile) return
     if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
@@ -249,11 +312,7 @@ export function EditorWorkspace({
       setBreadcrumbReveal(undefined)
       return
     }
-    const row = sidebar.current?.querySelector(`[data-explorer-entry="${CSS.escape(breadcrumbReveal.path)}"]`)
-    if (row) {
-      row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      setBreadcrumbReveal(undefined)
-    }
+    if (explorerNavigation.current?.reveal(breadcrumbReveal.path)) setBreadcrumbReveal(undefined)
   }, [breadcrumbFile, breadcrumbReveal, openProjectId, section, tree, expanded])
 
   function selectFile(id: string) {
@@ -324,8 +383,12 @@ export function EditorWorkspace({
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
   const breadcrumbPath = gitDiff?.request.path ?? previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
-  const previewKind = active && file.text !== undefined ? sourcePreviewType(active) : undefined
+  const largePreview = Boolean(content?.ok && content.value.largePreview && file.readOnlyReason)
+  const previewKind = !largePreview && active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
+  const knownSourceLanguage = active && resolveCodeLanguage(undefined, active) !== 'text'
+  const statusFile = !isRaster && !previews.active && !activeDiagram && !gitDiff && !maximized &&
+    (file.text !== undefined || (!content && knownSourceLanguage && (!root || root.ok))) ? active : undefined
 
   function toggleFilePreview(event: KeyboardEvent<HTMLElement>) {
     if (activeDiagram || gitDiff || !previewKind || !active) return
@@ -381,10 +444,8 @@ export function EditorWorkspace({
   </div>
   const listingMessages = Object.entries(directories).filter(([id]) => id !== '')
   const nestedError = listingMessages.find(([, result]) => !result.ok)?.[1]
-  const limited = Object.values(directories).some(result => result.ok && result.value.limited)
   const renameNotice = openProjectId ? backgroundRenameErrors.get(openProjectId) : undefined
   const explorerStatus = renameNotice || watchError || notice || (nestedError && !nestedError.ok ? nestedError.message : undefined) ||
-    (limited ? 'A large folder is showing only part of its contents.' : undefined) ||
     (root?.ok && root.value.entries.length === 0 ? 'This folder is empty.' : undefined)
 
   const editorActions = <>
@@ -408,8 +469,8 @@ export function EditorWorkspace({
             { id: 'projects', label: 'Projects', icon: <Layers size={20} />, onClick: onProjects },
             { id: 'settings', label: 'Settings', icon: <Settings size={20} />, onClick: onSettings },
           ]} />
-        <div ref={sidebar} id={sidebarId} className={styles.navigation} hidden={!section}>
-          {section === 'explorer' && <>
+        <div key={openProjectId} ref={sidebar} id={sidebarId} className={styles.navigation} hidden={!section}>
+          <SidebarTab active={!hidden && section === 'explorer'}>
             <ExplorerFileActions key={project?.id} projectId={root?.ok ? project?.id : undefined} projectName={project?.name}
               expandFolder={expandFolder} onOpen={selectFile} onSelect={selection.select}
               onTreeKeyDown={selection.onKeyDown}
@@ -421,8 +482,9 @@ export function EditorWorkspace({
               lockRename={lockRename} renamePending={Boolean(renameLock)} onBackgroundRenameError={message => {
                 if (openProjectId) setBackgroundRenameErrors(previous => new Map(previous).set(openProjectId, message))
               }}>
-            {getRowProps => <FileExplorer className={styles.explorerTree} aria-label="Project files" heading={null} nodes={tree} expanded={expanded} selected={selection.selected}
-              onToggleFolder={selectFolder} onSelectFile={selectFile} getRowProps={getRowProps}
+            {getRowProps => <FileExplorer className={styles.explorerTree} navigationRef={explorerNavigation} virtualRowHeight={32} aria-label="Project files" aria-busy={Boolean(project && !root) || undefined} heading={null} nodes={tree} expanded={expanded} selected={selection.selected}
+              onToggleFolder={selectFolder} onSelectFile={id => id.startsWith(morePrefix) ? loadMore(id.slice(morePrefix.length)) : selectFile(id)}
+              getRowProps={node => node.id.startsWith(morePrefix) ? { className: styles.explorerRow, onKeyDown: event => selection.onKeyDown(event, node.id) } : getRowProps(node)}
               empty={
                 <div className={styles.emptyNavigation}>
                   {project ? (
@@ -432,7 +494,7 @@ export function EditorWorkspace({
                           <Button size="sm" onClick={retry}>Retry</Button>
                           <Button size="sm" variant="ghost" onClick={onAddProject}>Add project</Button>
                         </div>} />
-                    ) : <p role="status">Loading project folder…</p>
+                    ) : null
                   ) : (
                     <EmptyState size="compact" icon={<Layers size={24} />}
                       title={hasProjects ? 'No project selected' : 'No projects yet'}
@@ -450,12 +512,15 @@ export function EditorWorkspace({
               {renameNotice && <Button size="sm" variant="ghost" onClick={dismissRenameError}>Dismiss</Button>}
               {(watchError || nestedError) && <Button size="sm" variant="ghost" onClick={retry}>Retry live updates</Button>}
             </footer>}
-          </>}
-          {section === 'search' && <WorkspaceSearchPanel key={openProjectId ?? 'none'}
-            projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />}
-          {section === 'source-control' && <SourceControlPanel key={openProjectId ?? 'none'} projectId={openProjectId ?? undefined}
-            hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff}
-            onRepositoryChanged={() => setBranchRevision(value => value + 1)} />}
+          </SidebarTab>
+          <SidebarTab active={!hidden && section === 'search'}>
+            <WorkspaceSearchPanel projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />
+          </SidebarTab>
+          <SidebarTab active={!hidden && section === 'source-control'}>
+            <SourceControlPanel projectId={openProjectId ?? undefined} reader={gitReader} quietInitialRead
+              hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff}
+              onBranchRead={acceptBranch} />
+          </SidebarTab>
         </div>
         <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
           onResizePreview={setSidebarDragWidth} onResize={width => {
@@ -519,13 +584,16 @@ export function EditorWorkspace({
                 image={root && !root.ok ? root : image} />
               : file.text !== undefined ? <>
                 <div className={styles.sourcePane}>
-                  <WorkspaceCodeEditor key={project?.id + ':' + active} value={file.text} filename={active}
-                    onEditorMount={editor => setSearchEditor({ projectId: openProjectId, path: active, editor })}
-                    modelRetention={previewId ? editorModels.forDocument(previewId) : undefined} loadingFallback={pendingSource}
+                  <WorkspaceCodeEditor key={project?.id + ':' + active + (largePreview ? ':large-preview' : '')} value={file.text} filename={active}
+                    onEditorMount={editor => {
+                      setSearchEditor({ projectId: openProjectId, path: active, editor })
+                      editor.onDidDispose(() => setSearchEditor(previous => previous?.editor === editor ? undefined : previous))
+                    }}
+                    syntaxHighlighting={!largePreview} modelRetention={!largePreview && previewId ? editorModels.forDocument(previewId) : undefined} loadingFallback={pendingSource}
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
-                    }} wordWrap={wordWrap} showToolbar={false}
-                    showStatusBar={!previews.active && !activeDiagram && !gitDiff && !maximized} statusBarTarget={statusBarTarget}
+                    }} wordWrap={!largePreview && wordWrap} showToolbar={false}
+                    showStatusBar={false}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
@@ -534,11 +602,12 @@ export function EditorWorkspace({
           </div> : !activeDiagram && !gitDiff && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
           {gitDiff && !maximized && <GitFileDiff key={gitDiff.id} projectId={gitDiff.projectId} request={gitDiff.request}
             inTab hideUnchanged={foldGitContext} />}
-          {previews.active?.kind === 'svg' && !activeDiagram && !gitDiff && !maximized && <WorkspaceAssetPreview
+          {previews.active && largePreview && !activeDiagram && !gitDiff && !maximized && <div className={styles.editorEmpty}>Large files are available in the source tab as plain text.</div>}
+          {previews.active?.kind === 'svg' && !largePreview && !activeDiagram && !gitDiff && !maximized && <WorkspaceAssetPreview
             key={previews.active.projectId + ':' + previews.active.source} kind="svg"
             projectId={previews.active.projectId} source={previews.active.source} path={previews.active.path}
             sourceText={file.text} onSelect={previews.page} />}
-          {previews.active?.kind === 'markdown' && !activeDiagram && !gitDiff && !maximized && file.text !== undefined &&
+          {previews.active?.kind === 'markdown' && !largePreview && !activeDiagram && !gitDiff && !maximized && file.text !== undefined &&
             <WorkspaceFilePreview key={filePreviewTabId(previews.active)} text={file.text} />}
           {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
         </main>
@@ -567,10 +636,13 @@ export function EditorWorkspace({
           hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
       </div>}
     </div>
-    {enabled && <footer className={styles.workspaceStatus} ref={setStatusBarTarget} aria-label="Editor status">
+    {enabled && <footer className={styles.workspaceStatus} aria-label="Editor status">
       {branchName && <span className={styles.gitBranch} title={branchName} aria-label={'Git branch: ' + branchName}>
         <GitBranch size={13} aria-hidden="true" /><span>{branchName}</span>
       </span>}
+      <EditorDocumentStatus filename={statusFile}
+        editor={statusFile && searchEditor?.projectId === openProjectId && searchEditor?.path === statusFile ? searchEditor.editor : undefined}
+        retained={statusFile && previewId ? editorModels.position(previewId) : undefined} />
     </footer>}
       {confirmReload?.projectId === openProjectId && confirmReload?.relative === active && <Dialog open role="alertdialog" title="Discard local file edits?" size="sm" hideClose
         description="This reloads the current file from disk and discards your unsaved changes."

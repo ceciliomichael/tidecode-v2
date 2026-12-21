@@ -33,9 +33,18 @@ function versionOf(...parts: (string | Buffer)[]) {
   return hash.digest('hex')
 }
 
-async function repository(root: string) {
+type HeadProbe = { head: string; branch?: string; ordinaryHistory: boolean }
+
+function parseHead(lines: string[]): HeadProbe {
+  const [shallow, candidate, ref, ...replacements] = lines
+  const head = candidate && objectId.test(candidate) ? candidate : ''
+  return { head, branch: head && ref?.startsWith('refs/heads/') ? ref.slice(11) : ref === 'HEAD' ? '' : undefined,
+    ordinaryHistory: shallow === 'false' && !!head && !replacements.length }
+}
+
+async function repository(root: string, probe?: 'branch' | 'history') {
   await inspectProjectTarget(root, [])
-  let linked = false
+  let linked: boolean
   try {
     const marker = await lstat(path.join(root, '.git'))
     if (marker.isSymbolicLink() || !(marker.isFile() || marker.isDirectory())) return noRepo
@@ -48,8 +57,18 @@ async function repository(root: string) {
   if (!executable) return noGit
   const run = gitRunner(executable, root)
   // Do not fall back to a containing repository or an inherited Git directory.
-  const top = await run(['rev-parse', '--show-toplevel'], { opaqueError: 'Git could not open this repository. Check its ownership and configuration.' })
-  if (path.relative(root, await realpath(top.text.trimEnd())) !== '') return noRepo
+  // Git can identify the current commit and its symbolic branch in the same
+  // invocation that verifies the root. Validate a linked worktree first.
+  const probeArgs = ['--is-shallow-repository', '--revs-only', 'HEAD', '--symbolic-full-name', 'HEAD',
+    ...(probe === 'history' ? ['--glob=refs/replace/*'] : [])]
+  const top = await run(['rev-parse', '--show-toplevel', ...(probe && !linked ? probeArgs : [])], {
+    readOnly: true, opaqueError: 'Git could not open this repository. Check its ownership and configuration.',
+  })
+  const output = top.text.trimEnd()
+  const split = probe && !linked ? [...output.matchAll(/\r?\n(?=(?:true|false)(?:\r?\n|$))/g)].at(-1) : undefined
+  const topPath = split ? output.slice(0, split.index) : output
+  if (path.relative(root, await realpath(topPath)) !== '') return noRepo
+  let refs = split ? parseHead(output.slice(split.index + split[0].length).split(/\r?\n/)) : undefined
   if (linked) {
     // A linked worktree must point back to the exact folder selected in TideCode.
     const dir = (await run(['rev-parse', '--absolute-git-dir'], { readOnly: true })).text.trimEnd()
@@ -64,7 +83,12 @@ async function repository(root: string) {
       throw error
     }
   }
-  return { kind: 'repository', run } as const
+  if (probe && linked) {
+    refs = parseHead((await run(['rev-parse', ...probeArgs], { readOnly: true })).text.trimEnd().split(/\r?\n/))
+    // The shallow and graft metadata may live in a separate common directory.
+    refs.ordinaryHistory = false
+  }
+  return { kind: 'repository', run, refs } as const
 }
 
 async function requireRepository(root: string) {
@@ -91,10 +115,10 @@ async function readStatus(run: Run) {
 }
 
 async function changes(run: Run, head: string): Promise<GitChanges> {
-  const [status, index] = await Promise.all([
-    readStatus(run),
-    run(['ls-files', '--stage', '-z'], { readOnly: true }),
-  ])
+  const status = await readStatus(run)
+  // A clean tree has no selectable paths. For dirty trees and all applicable
+  // write reviews, fingerprint the complete index exactly as before.
+  const index = status ? (await run(['ls-files', '--stage', '-z'], { readOnly: true })).text : ''
   const staged: GitFile[] = []
   const unstaged: GitFile[] = []
   let limited = false
@@ -110,7 +134,7 @@ async function changes(run: Run, head: string): Promise<GitChanges> {
       if (code[1] !== ' ') unstaged.push(statusEntry(entry, code[1]))
     }
   }
-  return { staged, unstaged, limited, version: versionOf(head, status, index.text) }
+  return { staged, unstaged, limited, version: versionOf(head, status, index) }
 }
 
 async function headOf(run: Run) {
@@ -119,10 +143,9 @@ async function headOf(run: Run) {
 }
 
 export async function gitBranch(root: string) {
-  const repo = await repository(root)
+  const repo = await repository(root, 'branch')
   if (repo.kind !== 'repository') return null
-  const name = await repo.run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFailure: true, readOnly: true })
-  return name.text.trim() || 'Detached HEAD'
+  return (repo.refs?.branch ?? await symbolicBranch(repo.run)) || 'Detached HEAD'
 }
 
 async function history(run: Run, head: string): Promise<GitCommit[]> {
@@ -151,13 +174,17 @@ function githubRepository(value: string) {
   return 'https://github.com/' + match[1] + '/' + match[2]
 }
 
-async function branchInfo(run: Run) {
-  const [branchResult, remotesResult] = await Promise.all([
-    run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFailure: true, readOnly: true }),
+async function symbolicBranch(run: Run) {
+  return (await run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFailure: true, readOnly: true })).text.trim()
+}
+
+async function branchInfo(run: Run, knownBranch?: string) {
+  const [branch, remotesResult] = await Promise.all([
+    knownBranch ?? symbolicBranch(run),
     run(['remote'], { readOnly: true }),
   ])
-  const branch = branchResult.text.trim()
   const remotes = remotesResult.text.trim().split(/\r?\n/).filter(safeRef)
+  if (!remotes.length) return { branch, remotes, remote: '', upstreamBranch: '', github: undefined }
   const config = async (key: string) => (await run(['config', '--get', key], { allowFailure: true, readOnly: true })).text.trim()
   const configured = branch && safeRef(branch) ? await config('branch.' + branch + '.remote') : ''
   const merge = branch && safeRef(branch) ? await config('branch.' + branch + '.merge') : ''
@@ -167,15 +194,21 @@ async function branchInfo(run: Run) {
   return { branch, remote, upstreamBranch, remotes, github }
 }
 
-export async function gitSnapshot(root: string): Promise<GitSnapshot> {
-  const repo = await repository(root)
+export async function gitSnapshot(root: string, knownHistory?: unknown): Promise<GitSnapshot<GitCommit[] | null>> {
+  const repo = await repository(root, 'history')
   if (repo.kind !== 'repository') return repo
   const { run } = repo
-  const head = await headOf(run)
-  const [info, current, commits] = await Promise.all([branchInfo(run), changes(run, head), history(run, head)])
+  const head = repo.refs?.head ?? await headOf(run)
+  // A normal log is wholly determined by its immutable tip. Replacement refs,
+  // grafts, shallow boundaries and linked worktrees must not use that shortcut.
+  const ordinary = repo.refs?.ordinaryHistory && await lstat(path.join(root, '.git', 'info', 'grafts')).then(() => false,
+    error => (error as NodeJS.ErrnoException).code === 'ENOENT')
+  const historyKey = ordinary ? head : undefined
+  const [info, current, commits] = await Promise.all([branchInfo(run, repo.refs?.branch), changes(run, head),
+    historyKey && historyKey === knownHistory ? null : history(run, head)])
   return { kind: 'repository', ...current, branch: info.branch, head, hasRemote: !!info.remotes.length,
     upstream: info.upstreamBranch ? info.remote + '/' + info.upstreamBranch : '',
-    canPush: safeRef(info.branch) && !!info.remote, canOpenPullRequest: !!info.github, history: commits }
+    canPush: safeRef(info.branch) && !!info.remote, canOpenPullRequest: !!info.github, historyKey, history: commits }
 }
 
 async function commitParents(run: Run, id: unknown) {

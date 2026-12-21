@@ -1,0 +1,141 @@
+const assert = require('node:assert/strict')
+const { mkdir, mkdtemp, opendir, readFile, realpath, rm, stat, utimes, writeFile } = require('node:fs/promises')
+const { registerHooks } = require('node:module')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
+const { test } = require('node:test')
+
+// Run the same Electron backend directly in Node 24. Resolve its bundler-style relative TS imports.
+registerHooks({
+  resolve(specifier, context, next) {
+    try { return next(specifier, context) } catch (error) {
+      if (error.code === 'ERR_MODULE_NOT_FOUND' && specifier.startsWith('.') && !path.extname(specifier)) {
+        return next(specifier + '.ts', context)
+      }
+      throw error
+    }
+  },
+})
+const backend = import('../electron/projects/projectSearch.ts')
+const defaults = { regex: false, wholeWord: false, matchCase: false }
+
+async function fixture(t) {
+  const parent = await realpath(tmpdir())
+  const root = await mkdtemp(path.join(parent, 'tidecode-search-test-'))
+  t.after(async () => {
+    assert.equal(path.dirname(await realpath(root)), parent)
+    assert.ok(path.basename(root).startsWith('tidecode-search-test-'))
+    await rm(root, { recursive: true, force: true })
+  })
+  return {
+    root,
+    write: (file, text) => writeFile(path.join(root, file), text),
+    search: async (query, options, previous, signal = new AbortController().signal) =>
+      (await backend).searchProject(root, query, { ...defaults, ...options }, signal, previous?.misses),
+  }
+}
+
+test('incremental search reuses only verified negatives; edited, new and deleted files stay current', async t => {
+  const { root, write, search } = await fixture(t)
+  const padding = 'one ordinary line\r\n'.repeat(900)
+  const original = padding + 'abc_000\r\n'
+  await write('edited.txt', original)
+  await write('unchanged.txt', padding)
+  const first = await search('qz_')
+  assert.equal(first.results.matches.length, 0)
+  assert.equal(first.misses.hashes.size, 2)
+  const saved = await stat(path.join(root, 'edited.txt'))
+  await write('edited.txt', padding + 'QZ_0000\r\n') // Same byte size; even restore the old write time.
+  await utimes(path.join(root, 'edited.txt'), saved.atime, saved.mtime)
+  await write('new.txt', 'qz_0000')
+  const next = await search('qz_0000', {}, first)
+  assert.deepEqual(next.results.matches.map(m => [m.path, m.line, m.column]).sort(), [['edited.txt', 901, 1], ['new.txt', 1, 1]])
+  assert.equal(next.results.limited, false)
+  assert.equal(next.versions.size, 2)
+  assert.equal(next.misses.hashes.size, 1)
+  await rm(path.join(root, 'new.txt'))
+  assert.deepEqual((await search('QZ_0000', {}, next)).results.matches.map(m => m.path), ['edited.txt'])
+})
+
+test('a changed case mode, whole-word constraint or Unicode boundary cannot hide new matches', async t => {
+  const { write, search } = await fixture(t)
+  await write('example.txt', ' '.repeat(9000) + 'DOGGY\r\n😀\r\nÅ cat\r\n')
+  const exact = await search('dog', { matchCase: true })
+  assert.equal(exact.results.matches.length, 0)
+  const relaxed = await search('dogg', {}, exact)
+  assert.equal(relaxed.results.matches[0].match, 'DOGG')
+  const whole = await search('dog', { wholeWord: true })
+  assert.equal(whole.results.matches.length, 0)
+  assert.equal((await search('doggy', {}, whole)).results.matches.length, 1)
+  const half = await search('\uD83D')
+  assert.equal(half.results.matches.length, 0)
+  assert.deepEqual((await search('😀', {}, half)).results.matches.map(m => [m.line, m.column, m.length]), [[2, 1, 2]])
+})
+
+test('ordered capped matches, regex captures, exclusions and cancellation survive prefetch', async t => {
+  const { root, write, search } = await fixture(t)
+  await write('a.txt', 'foo 123\r\nfoo 456\n')
+  await write('binary.dat', Buffer.from([0, 102, 111, 111]))
+  await mkdir(path.join(root, 'node_modules'))
+  await write('node_modules/ignored', 'foo 404')
+  await write('.tidecode-save-hidden', 'foo 808')
+  const found = await search('foo (\\d+)', { regex: true })
+  assert.deepEqual(found.results.matches.map(m => [m.path, m.line, m.column]), [['a.txt', 1, 1], ['a.txt', 2, 1]])
+  assert.deepEqual(found.regexDetails.get(found.results.matches[1]).captures, [[13, 16]])
+  await assert.rejects(() => search('[', { regex: true }), /Invalid regular expression/)
+  await write('many.txt', 'foo\n'.repeat(510))
+  const capped = await search('foo')
+  assert.equal(capped.results.matches.length, 500)
+  assert.equal(capped.results.limited, true)
+  const controller = new AbortController()
+  const underway = search('foo', {}, undefined, controller.signal)
+  controller.abort()
+  assert.equal((await underway).results.matches.length, 0)
+})
+
+test('aborting a pending four-file batch stops delivery and releases its handles', async t => {
+  const { root, write } = await fixture(t)
+  for (let i = 0; i < 8; i++) await write(String(i), 'fixture')
+  const { projectSearchFiles } = await import('../electron/projects/projectSearchFiles.ts')
+  const controller = new AbortController()
+  const rows = projectSearchFiles(root, controller.signal, { limited: false })
+  const first = await rows.next()
+  assert.equal(first.done, false)
+  controller.abort()
+  assert.equal((await rows.next()).done, true)
+  for (let i = 0; i < 8; i++) await rm(path.join(root, String(i)))
+})
+
+test('Replace uses the searched bytes and skips files modified after the search', async t => {
+  const { root, write, search } = await fixture(t)
+  await write('safe.txt', 'x=old\r\n')
+  await write('external.txt', 'x=old\r\n')
+  const result = await search('x=(old)', { regex: true })
+  await write('external.txt', 'x=new\r\n')
+  const { replaceProjectMatches } = await import('../electron/projects/projectReplace.ts')
+  const { saveProjectDocument } = await import('../electron/projects/projectDocuments.ts')
+  const outcome = await replaceProjectMatches(root, result.results.matches, result.versions, result.regexDetails,
+    '$1!', false, (relative, version, text) => saveProjectDocument(root, relative, version, text))
+  assert.deepEqual(outcome.changed, ['safe.txt'])
+  assert.deepEqual(outcome.skipped.map(entry => entry.path), ['external.txt'])
+  assert.equal(await readFile(path.join(root, 'external.txt'), 'utf8'), 'x=new\r\n')
+  assert.equal(await readFile(path.join(root, 'safe.txt'), 'utf8'), 'old!\r\n')
+})
+
+test('bounded parallel reads do not skip a fitting tail file or exceed the aggregate byte cap', async t => {
+  const { root, write, search } = await fixture(t)
+  const blockSize = 2 * 1024 * 1024
+  const block = Buffer.alloc(blockSize, 32)
+  // Exercise the actual listing order rather than relying on the filesystem to sort names.
+  for (let i = 0; i < 35; i++) await write(String(i), '')
+  const ordered = []
+  for await (const entry of await opendir(root)) ordered.push(entry.name)
+  for (const name of ordered.slice(0, 31)) await write(name, block)
+  await write(ordered[31], block.subarray(0, blockSize - 3))
+  await write(ordered[32], 'large')
+  await write(ordered[33], 'hit')
+  await write(ordered[34], 'hit')
+  const result = await search('hit')
+  assert.equal(result.results.limited, true)
+  assert.deepEqual(result.results.matches.map(m => m.path), [ordered[33]])
+})

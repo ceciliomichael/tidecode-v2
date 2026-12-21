@@ -80,15 +80,47 @@ export async function loadCodeHighlighter(requested: readonly string[]) {
 
 export const codeHighlightLanguages = Object.keys(loaders);
 
-/** A separate tokenizer instance prevents editor theme state from being
- * changed by read-only dual-theme CodeBlock highlighting. */
-export async function createEditorHighlighter() {
-  const engine = await createHighlighter();
-  for (const load of Object.values(loaders)) {
-    const language = await load();
-    await engine.loadLanguage(language.default);
+/** Keep editor theme state separate from dual-theme CodeBlock highlighting. */
+let editorHighlighter: ReturnType<typeof createHighlighter> | undefined;
+const editorGrammars = new Map<Language, Promise<void>>();
+
+export function loadEditorHighlighter() {
+  return (editorHighlighter ??= createHighlighter().catch((error) => {
+    editorHighlighter = undefined;
+    throw error;
+  }));
+}
+
+export function warmEditorGrammar(name: string): Promise<void> | undefined {
+  const language = normalizeCodeLanguage(name) as Language;
+  if (!Object.hasOwn(loaders, language)) return;
+  let task = editorGrammars.get(language);
+  if (!task) {
+    task = Promise.all([loadEditorHighlighter(), loaders[language]()])
+      .then(([engine, module]) =>
+        engine.getLoadedLanguages().includes(language)
+          ? undefined
+          : engine.loadLanguage(module.default),
+      )
+      .catch((error) => {
+        editorGrammars.delete(language);
+        throw error;
+      });
+    editorGrammars.set(language, task);
   }
-  return engine;
+  return task;
+}
+
+export async function warmMarkdownEmbeds(sources: readonly string[]) {
+  const { guessEmbeddedLanguages } = await import("shiki/core");
+  const languages = new Set<string>();
+  for (const source of sources) {
+    for (const id of guessEmbeddedLanguages(source, "markdown"))
+      languages.add(id);
+    // Raw HTML is an embedded Markdown grammar even without a lang attribute.
+    if (/<(?:[!?]|\/?[a-z][\w-]*(?=[\s/>]))/i.test(source)) languages.add("html");
+  }
+  await Promise.all(Array.from(languages, warmEditorGrammar));
 }
 
 export async function highlightCode(

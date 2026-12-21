@@ -92,8 +92,10 @@ mkdirSync(crashFolder)
 writeFileSync(path.join(crashFolder, 'original.txt'), 'interrupted original')
 writeFileSync(path.join(crashFolder, 'edited.txt'), 'interrupted edit')
 for (let index = 0; index < 520; index++) writeFileSync(path.join(largeDirectory, `${index}.txt`), '')
+writeFileSync(path.join(largeDirectory, 'zzz-last.txt'), 'last directory entry')
 writeFileSync(path.join(alpha, 'src/binary.dat'), Buffer.from([0, 17, 2]))
-writeFileSync(path.join(alpha, 'src/large.txt'), Buffer.alloc(2 * 1024 * 1024 + 1, 65))
+writeFileSync(path.join(alpha, 'src/another-binary.dat'), Buffer.from([0, 21, 3]))
+writeFileSync(path.join(alpha, 'src/large.txt'), 'largePreviewStartsHere\n' + ('sample text '.repeat(8) + '\n').repeat(22000))
 symlinkSync(path.join(beta, 'src'), path.join(alpha, 'linked-folder'), 'junction')
 const catalog = path.join(home, '.tidecode/v2/projects.json')
 const folderPicks = []
@@ -119,6 +121,10 @@ shell.trashItem = async filename => {
   assert.ok(!existsSync(restoreTarget))
   renameSync(absolute, restoreTarget)
 }
+let sidebarGitReads = 0
+let sidebarGitCompleted = 0
+let sidebarSearchReads = 0
+let sidebarSnapshotHold
 let documentReads = 0
 let holdImage
 let delayPreview = false
@@ -139,6 +145,11 @@ const register = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, listener) => register(channel, async (event, ...args) => {
   if (channel === 'tidecode:projects:directory') directoryRequests.push(args)
   if (channel === 'tidecode:projects:document') documentReads++
+  if (channel === 'tidecode:projects:search') sidebarSearchReads++
+  if (channel === 'tidecode:projects:git-snapshot') {
+    sidebarGitReads++
+    if (sidebarSnapshotHold) await sidebarSnapshotHold
+  }
   if (channel === 'tidecode:projects:watch') watchRequests.push(args)
   if (channel === 'tidecode:projects:unwatch') stoppedSubscriptions.push(args[0])
   if (channel === 'tidecode:projects:save-document' && delaySave) {
@@ -153,6 +164,7 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
     }
   }
   const result = await listener(event, ...args)
+  if (channel === 'tidecode:projects:git-snapshot') sidebarGitCompleted++
   if (channel === 'tidecode:projects:image' && holdImage) await holdImage
   if (channel === 'tidecode:projects:document' && delayPreview) {
     delayPreview = false
@@ -646,7 +658,7 @@ app.whenReady().then(async () => {
       const frames = window.firstTidecodeSyntaxFrames = [];
       function inspect() {
         const lines = [...document.querySelectorAll('main .monaco-editor .view-line')];
-        if (lines.some(line => line.textContent.includes(${JSON.stringify(probe)}))) {
+        if (lines.some(line => line.textContent.replaceAll('\\u00a0', ' ').includes(${JSON.stringify(probe)}))) {
           frames.push(lines.slice(0, 12).map(line => [...line.querySelectorAll('span[class]')]
             .filter(token => token.textContent.trim())
             .map(token => [token.textContent, getComputedStyle(token).color])));
@@ -836,12 +848,47 @@ app.whenReady().then(async () => {
       assert.ok(await js(`[...document.querySelectorAll('main .line-numbers')].some(line => line.textContent === '1')`))
       await openProjectFile('preview.md')
       await until(previewHas('Preview'), 'Markdown source opens')
+      const markdownStatus = 'footer[aria-label="Editor status"] [data-editor-status-language]'
+      await until(`document.querySelector('${markdownStatus}')?.textContent === 'Markdown'`, 'Markdown status appears')
+      await js(`void (window.originalMarkdownStatus = document.querySelector('${markdownStatus}'))`)
+      releasePreview = undefined
+      delayPreview = true
+      try {
+        await openProjectFile(longBreadcrumbName)
+        await until(`Boolean(document.querySelector('main [data-source-loading]'))`, 'The other Markdown source is still being read')
+        assert.ok(await js(`document.querySelector('${markdownStatus}') === window.originalMarkdownStatus &&
+          window.originalMarkdownStatus.textContent === 'Markdown'`), 'Markdown status stays mounted during the tab switch')
+        for (let attempt = 0; !releasePreview && attempt < 30; attempt++) await wait(50)
+        assert.ok(releasePreview, 'The second Markdown read is held for the status check')
+      } finally {
+        delayPreview = false
+        releasePreview?.()
+      }
+      await until(previewHas('Long'), 'The second Markdown source finishes opening')
+      for (const [tabId, marker] of [['src/preview.md', 'Preview'], ['src/' + longBreadcrumbName, 'Long']]) {
+        const paint = await js(`(() => {
+          const tab = [...document.querySelectorAll('[data-tab-id]')].find(button => button.dataset.tabId === ${JSON.stringify(tabId)})
+          tab.click()
+          return new Promise(resolve => requestAnimationFrame(() => resolve({
+            ready: Boolean(document.querySelector('main [data-code-editor][data-ready="true"]')),
+            text: document.querySelector('main .monaco-editor .view-lines')?.textContent.includes(${JSON.stringify(marker)}) ?? false,
+            loading: Boolean(document.querySelector('main [data-source-loading]')),
+          })))
+        })()`)
+        assert.deepEqual(paint, { ready: true, text: true, loading: false },
+          'The first frame after switching to a warm Markdown tab shows its own content')
+      }
+      await click('Close ' + longBreadcrumbName)
+      await until(previewHas('Preview'), 'The first Markdown tab returns')
+      assert.ok(await js(`document.querySelector('${markdownStatus}') === window.originalMarkdownStatus`))
       await js(`document.querySelector('[aria-label="Open files"]').style.maxWidth = '180px'`)
       assert.ok(await js(`![...document.querySelectorAll('[data-editor-breadcrumb] button')].some(button => button.textContent.trim() === 'Preview')`))
       await js(`document.querySelector('[data-tab-id="src/preview.md"]').focus()`)
       await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'rawKeyDown' })
       await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'keyUp' })
       await until(`Boolean(document.querySelector('[aria-label="Markdown preview"] h1'))`, 'Markdown renders in a preview tab')
+      assert.ok(await js(`document.querySelector('${markdownStatus}') === window.originalMarkdownStatus &&
+        window.originalMarkdownStatus.textContent === ''`), 'A preview leaves the same footer field mounted without a source-language label')
       const mdSourceTab = '[data-tab-id="src/preview.md"]'
       const mdPreviewTab = '[data-tab-id="markdown-preview:src/preview.md"]'
       assert.ok(await js(`Boolean(document.querySelector('${mdSourceTab}') &&
@@ -866,7 +913,27 @@ app.whenReady().then(async () => {
       await click('Close preview.md (Preview)')
       await until(`Boolean(document.querySelector('${mdSourceTab}[aria-pressed="true"]')) &&
         !document.querySelector('${mdPreviewTab}')`, 'Closing preview leaves the Markdown source tab open')
-      console.log('PASS: Inline diagram, expanded diagram, and SVG preview use their intended control radii')
+      await openProjectFile('binary.dat')
+      await until("document.querySelector('main').innerText.includes('not supported as a text preview')", 'Unsupported preview reports the real error')
+      releasePreview = undefined
+      delayPreview = true
+      try {
+        await openProjectFile('another-binary.dat')
+        await until("Boolean(document.querySelector('main [data-source-loading]'))", 'Second unsupported file is still being read')
+        assert.ok(await js(`document.querySelector('${markdownStatus}') === window.originalMarkdownStatus &&
+          window.originalMarkdownStatus.textContent === ''`), 'Unsupported tabs never paint a provisional language label')
+        for (let attempt = 0; !releasePreview && attempt < 30; attempt++) await wait(50)
+        assert.ok(releasePreview)
+      } finally {
+        delayPreview = false
+        releasePreview?.()
+      }
+      await until("document.querySelector('main').innerText.includes('not supported as a text preview')", 'Second unsupported preview reports the error')
+      await openProjectFile('large.txt')
+      await until(`Boolean(document.querySelector('main [data-code-editor][data-read-only="true"]')) &&
+        (${previewHas('largePreviewStartsHere')})`, 'The editor displays the large file in read-only mode')
+      assert.ok(await js("document.querySelector('main').innerText.includes('Large text preview is read-only')"))
+      console.log('PASS: Viewer controls, warm Markdown frames, stable editor status and large text previews')
       return
     }
     if (process.argv.includes('--code-wrap-only')) {
@@ -940,6 +1007,95 @@ app.whenReady().then(async () => {
       app.exit(0)
       return
     }
+    if (process.argv.includes('--sidebar-state-only')) {
+      const { execFileSync } = require('node:child_process')
+      const repo = makeProject('TabStateRepo', 'const SidebarStateNeedle = 3;\n')
+      const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' })
+      git('init', '-b', 'main')
+      git('add', 'src/main.ts')
+      git('-c', 'user.name=TideCode test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+        '-c', 'core.hooksPath=NUL', 'commit', '-m', 'Initial state fixture')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      let release
+      sidebarSnapshotHold = new Promise(resolve => { release = resolve })
+      await pick(repo)
+      await until(hasExplorerText('src'), 'Real project Explorer is ready')
+      await clickText('[aria-label="Project files"] button', 'src')
+      await until(hasExplorerText('main.ts'), 'Explorer folder expands')
+      await click('Search')
+      await click('Match case')
+      await click('Show replace')
+      await type('Replace', 'Preserved replacement')
+      await type('Search project files', 'SidebarStateNeedle')
+      const result = "document.querySelector('[aria-label=\"Workspace search\"] mark')"
+      await until(result + '?.textContent === "SidebarStateNeedle"', 'Search returns fixture result')
+      const searches = sidebarSearchReads
+      await js("window.__sidebarSearch = document.querySelector('[aria-label=\"Search project files\"]'); document.querySelector('[aria-label=\"Workspace search\"] summary').click()")
+      await click('Explorer')
+      assert.ok(await js(hasExplorerText('main.ts')), 'Expanded folder did not close')
+      await click('Search')
+      assert.ok(await js("window.__sidebarSearch === document.querySelector('[aria-label=\"Search project files\"]') && window.__sidebarSearch.value === 'SidebarStateNeedle'"))
+      assert.ok(await js("document.querySelector('[aria-label=\"Match case\"]').getAttribute('aria-pressed') === 'true' && document.querySelector('input[aria-label=Replace]').value === 'Preserved replacement'"))
+      assert.ok(await js("!document.querySelector('[aria-label=\"Workspace search\"] details').open"))
+      await wait(250)
+      assert.equal(sidebarSearchReads, searches, 'Revisiting completed Search did not rescan project')
+      for (let i = 0; i < 40 && !sidebarGitReads; i++) await wait(100)
+      assert.equal(sidebarGitReads, 1, 'One idle Git snapshot started before first visit')
+      assert.ok(!await js("!!document.querySelector('section[aria-label=\"Source Control\"]')"), 'Warm-up does not mount a hidden panel')
+      await click('Source Control')
+      assert.equal(sidebarGitReads, 1, 'Opening before warm-up finishes shares the outstanding read')
+      const sc = "document.querySelector('section[aria-label=\"Source Control\"]')"
+      const draft = sc + ".querySelector('textarea[aria-label=\"Commit message\"]')"
+      assert.ok(await js(sc + ".getAttribute('aria-busy') === 'true' && !" + sc + ".textContent.includes('Checking for Git')"))
+      assert.ok(await js(draft + ".getClientRects().length > 0 && !" + draft + ".disabled"))
+      assert.ok(await js("[..."+sc+".querySelectorAll('button')].filter(b => ['Advanced','Commit'].includes(b.textContent.trim()) && b.getClientRects().length).filter(b => b.disabled).length === 2"))
+      await type('Commit message', 'Keep my draft')
+      await js('void (window.__sidebarDraft = ' + draft + ')')
+      release()
+      sidebarSnapshotHold = undefined
+      await until("!!document.querySelector('[data-source-commit][data-head]')", 'Real Git history arrives')
+      assert.ok(await js('window.__sidebarDraft === ' + draft + " && window.__sidebarDraft.value === 'Keep my draft'"))
+      await js("document.querySelector('[data-source-commit][data-head]').click()")
+      await until("!!document.querySelector('button[aria-label=\"Preview src/main.ts\"]')", 'History initially expanded')
+      await click('Explorer')
+      const reads = sidebarGitReads
+      await js("window.dispatchEvent(new Event('focus'))")
+      await wait(250)
+      assert.equal(sidebarGitReads, reads, 'Hidden Git does not poll on focus')
+      sidebarSnapshotHold = new Promise(resolve => { release = resolve })
+      await click('Source Control')
+      assert.ok(await js(draft + ".value === 'Keep my draft' && document.querySelector('[data-source-commit][data-head]').getAttribute('aria-expanded') === 'true'"))
+      assert.ok(await js("document.querySelector('button[aria-label=\"Preview src/main.ts\"]').getClientRects().length > 0"))
+      release()
+      sidebarSnapshotHold = undefined
+      await click('Search')
+      await click('Replace all matches')
+      await clickText('dialog[open] button', 'Replace all')
+      await untilDisk(path.join(repo, 'src/main.ts'), 'const Preserved replacement = 3;\n', 'Guarded replace still targets the original retained snapshot')
+      await click('Projects')
+      await pick(beta)
+      await until("document.querySelector('[aria-label=\"Search project files\"]')?.value === ''", 'Project switch never exposes old search results')
+      assert.ok(!await js(result))
+      await click('Source Control')
+      await until(sc + ".textContent.includes('not a Git repository')", 'Confirmed non-repository feedback retained')
+      await click('Explorer')
+      const completions = sidebarGitCompleted
+      await switchProject('Beta', 'TabStateRepo')
+      for (let i = 0; i < 40 && sidebarGitCompleted === completions; i++) await wait(100)
+      assert.equal(sidebarGitCompleted, completions + 1, 'A new project session can safely warm on its own')
+      await wait(1_150)
+      sidebarSnapshotHold = new Promise(resolve => { release = resolve })
+      await click('Source Control')
+      assert.ok(await js("document.querySelector('[data-source-commit][data-head]')?.getClientRects().length > 0"), 'Warm Git history paints before background revalidation completes')
+      assert.equal(await js(draft + '.value'), '', 'Draft from previous project session is not exposed')
+      release()
+      sidebarSnapshotHold = undefined
+      assert.deepEqual(errors, [])
+      console.log('PASS: Sidebar tab state, guarded Replace, shared idle Git warm-up, draft/history, no hidden polling and project isolation')
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--source-control-only')) {
       const { execFileSync } = require('node:child_process')
       const repo = makeProject('GitProject', 'base\n')
@@ -996,7 +1152,15 @@ app.whenReady().then(async () => {
       const panel = 'section[aria-label="Source Control"]'
       await until("Boolean(document.querySelector('[data-source-commit][data-head]'))", 'Live Git history appears')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: main\"]'))", 'Branch appears in the bottom status bar')
-      assert.equal(await js("document.querySelector('[data-source-commit][data-head]').textContent.trim()"), 'Merge fixture')
+      // Switching branches at the same commit must update the shared status without losing History.
+      for (const branch of ['same-tip', 'main']) {
+        git(repo, 'switch', ...(branch === 'same-tip' ? ['-c', branch] : [branch]))
+        await js("window.dispatchEvent(new Event('focus'))")
+        await until(`!!document.querySelector('[aria-label="Editor status"] [aria-label="Git branch: ${branch}"]')`,
+          'External branch switch updates the status bar: ' + branch)
+        assert.equal(await js("document.querySelector('[data-source-commit][data-head]')?.textContent.trim()"), 'Merge fixture')
+      }
+      git(repo, 'branch', '-d', 'same-tip')
       assert.ok(await js("Number(document.querySelector('[data-source-commit][data-head] [data-source-control-swimlanes]').dataset.lanes) > 1"))
       await js("document.querySelector('[data-source-commit][data-head]').click()")
       assert.ok(await js("!document.querySelector('[aria-label=\"History\"]').textContent.includes('Loading commit')"))
@@ -1421,7 +1585,8 @@ app.whenReady().then(async () => {
       app.exit(0)
       return
     }
-    assert.ok(await js("document.body.innerText.includes('New conversation')"))
+    await until(`document.querySelector('[aria-label="Conversation"] :is(h1, h2)')?.innerText === 'What are we building?'`,
+      'The empty conversation should show What are we building?')
     assert.ok(await noMockComposerControls())
     assert.ok(await composerHasHint())
     await click('Projects (All threads)')
@@ -1597,7 +1762,8 @@ app.whenReady().then(async () => {
     assert.ok(!await js(`document.querySelector('[data-command-id="choose-project"]')`))
     await clickText('[data-command-id]', 'New thread')
     assert.ok(await js("!document.querySelector('dialog[open]')"))
-    assert.ok(await js("document.body.innerText.includes('New conversation')"))
+    await until(`document.querySelector('[aria-label="Conversation"] :is(h1, h2)')?.innerText === 'Start a conversation in Chats'`,
+      'The empty conversation should show Start a conversation in Chats')
     assert.ok(await js("document.body.innerText.includes('No projects yet')"))
 
     await click('Projects')
@@ -1915,8 +2081,9 @@ app.whenReady().then(async () => {
     await until(hasExplorerText('created.txt'), 'New File on the empty background creates in the selected root')
     assert.ok(await js(`(() => {
       const tabs = document.querySelector('main[data-empty="false"] > header:has([aria-label="Open files"])')
-      return !!tabs && parseFloat(getComputedStyle(tabs).borderBottomWidth) > 0
-    })()`), 'Opening a file restores the tab header and its divider')
+      const active = tabs?.querySelector('[data-tab-id="created.txt"][aria-pressed="true"]')
+      return active?.getBoundingClientRect().width > 0 && getComputedStyle(tabs).boxShadow.includes('0px -1px 0px 0px inset')
+    })()`), 'Opening a file restores the selected tab and the bottom inset divider behind it')
     await click('Close created.txt')
     assert.ok(await hasEmptyEditorSurface(), 'Closing the last file removes the empty tab strip again')
     await clickText('[aria-label="Project files"] button', 'created.txt')
@@ -1971,9 +2138,28 @@ app.whenReady().then(async () => {
     assert.ok(await js("document.querySelector('nav[aria-label=\"Workspace activity\"]').getClientRects().length > 0"))
     await click('Explorer')
     await clickText('[aria-label="Project files"] button', 'many-files')
-    await until("document.body.innerText.includes('showing only part of its contents')", 'Explorer must report an oversized directory')
-    assert.equal(await js(`[...document.querySelectorAll('[aria-label="Project files"] button')].find(button =>
-      button.textContent.trim() === 'many-files').parentElement.querySelectorAll('button').length - 1`), 512)
+    const treeScroller = '[aria-label="Project files"] > [data-empty=false]'
+    const lastEntry = '[data-explorer-entry="many-files/zzz-last.txt"]'
+    await until(`document.querySelector(${JSON.stringify(treeScroller)})?.scrollHeight >
+      document.querySelector(${JSON.stringify(treeScroller)})?.clientHeight`, 'The large folder has scrollable contents')
+    let maxMounted = 0
+    for (let step = 0; step < 130; step++) {
+      const { found, mounted } = await js(`(() => {
+        const tree = document.querySelector(${JSON.stringify(treeScroller)})
+        const found = !!tree.querySelector(${JSON.stringify(lastEntry)})
+        const mounted = tree.querySelectorAll('[data-explorer-entry]').length
+        if (!found) tree.scrollTop += tree.clientHeight * 0.85
+        return { found, mounted }
+      })()`)
+      maxMounted = Math.max(maxMounted, mounted)
+      if (found) break
+      await wait(60)
+    }
+    assert.ok(await js(`!!document.querySelector(${JSON.stringify(lastEntry)})`), 'Scrolling reaches a file beyond the first 512 entries')
+    assert.ok(maxMounted < 200, 'Browsing a large directory does not mount hundreds of rows: ' + maxMounted)
+    await clickText(lastEntry, 'zzz-last.txt')
+    await until(previewHas('last'), 'An entry on the final page opens normally')
+    await click('Close zzz-last.txt')
     assert.ok(await js(`(() => {
       const list = document.querySelector('[aria-label="Project files"] > [data-empty=false]')
       if (list.scrollHeight <= list.clientHeight) return false
@@ -1991,6 +2177,7 @@ app.whenReady().then(async () => {
       item.textContent.trim() === 'New File')`), 'The gutter uses the background menu')
     await pressExplorerKey('Escape', 27)
     await js("document.querySelector('[aria-label=\"Project files\"] > [data-empty=false]').scrollTop = 0")
+    await until(`!!document.querySelector('[data-explorer-entry="many-files"]')`, 'Scrolling back restores the folder row')
     await clickText('[aria-label="Project files"] button', 'many-files')
     await openProjectFile('main.ts')
     await until(previewHas('42'), 'Expected first folder preview')
@@ -2110,8 +2297,9 @@ app.whenReady().then(async () => {
       'The compact breadcrumb keeps its height while the next file is loading')
     releasePreview()
     await until(previewHas('Long'), 'A long Markdown filename is open in the source editor')
-    assert.ok(await js("!!document.querySelector('[data-editor-breadcrumb] button[aria-keyshortcuts]')"))
-    assert.deepEqual(await editorGeometry(), originalGeometry, 'A long path and Preview button do not shift the editor')
+    assert.ok(await js("!document.querySelector('[data-editor-breadcrumb] button[aria-keyshortcuts]')"),
+      'Markdown source uses the keyboard shortcut rather than a Preview button')
+    assert.deepEqual(await editorGeometry(), originalGeometry, 'A long path does not shift the editor')
     await click('Close ' + longBreadcrumbName)
     await click('Close folding.ts')
 
@@ -2282,7 +2470,7 @@ app.whenReady().then(async () => {
     await openProjectFile('binary.dat')
     await until("document.body.innerText.includes('not supported as a text preview')", 'Binary preview must be refused')
     await openProjectFile('large.txt')
-    await until("document.body.innerText.includes('exceeds the 2 MiB preview limit')", 'Preview size must be bounded')
+    await until("document.body.innerText.includes('Large text preview is read-only') && " + previewHas('largePreviewStartsHere'), 'Large text opens as a read-only plain-text preview')
     await openProjectFile('main.ts')
     await until(previewHas('42'), 'Expected selected text file again')
     await click('Close binary.dat')
@@ -2846,7 +3034,8 @@ app.whenReady().then(async () => {
     await click('Projects')
     assert.equal(await currentProject(), 'Beta')
     await closeDialog()
-    assert.ok(await js("document.body.innerText.includes('New conversation')"))
+    await until(`document.querySelector('[aria-label="Conversation"] :is(h1, h2)')?.innerText === 'Start a conversation in Beta'`,
+      'The empty conversation should show Start a conversation in Beta')
     await click('Chat history')
     await clickText('[data-command-id^="thread-"] [data-command-label]', 'Beta thread')
     assert.ok(await js("!document.querySelector('dialog[open]')"))

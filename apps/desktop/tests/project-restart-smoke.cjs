@@ -82,11 +82,18 @@ async function runStage(location) {
 
   await app.whenReady()
   const docReads = []
+  const directoryReads = []
+  let releaseSlow
+  const slowGate = new Promise(resolve => { releaseSlow = resolve })
   const stateSaves = []
   const originalHandle = ipcMain.handle
   ipcMain.handle = function (channel, handler) {
     return originalHandle.call(this, channel, (event, ...args) => {
       if (channel === 'tidecode:projects:document') docReads.push(args)
+      if (channel === 'tidecode:projects:directory') {
+        directoryReads.push(args)
+        if (stage === 'visible' && args[1] === 'slow') return slowGate.then(() => handler(event, ...args))
+      }
       if (channel === 'tidecode:projects:save-workspace-state') stateSaves.push(args[0])
       return handler(event, ...args)
     })
@@ -145,6 +152,8 @@ async function runStage(location) {
     .filter(element => element.getAttribute('role') === 'separator')
     .map(element => Math.round(document.getElementById(element.getAttribute('aria-controls')).getBoundingClientRect().width)))
   const explorer = '[aria-label="Project files"]'
+  const hasEntry = name => js((selector, text) => [...document.querySelectorAll(selector + ' button')]
+    .some(button => button.textContent.trim() === text), explorer, name)
   const shell = '[data-sidebar-panel]'
   const waitForProject = name => waitFor(() => js((selector, value) =>
     document.querySelector(selector)?.innerText.includes(value), explorer, name), 'Project did not switch to ' + name)
@@ -163,6 +172,9 @@ async function runStage(location) {
     await label('Projects')
     await click('[data-command-id="add-project"]')
     await waitForProject(primary)
+    await file('source')
+    await file('feature')
+    await waitFor(() => hasEntry('nested.txt'), 'Nested fixture did not expand')
     await file(readme)
     await preview(primaryText)
     await file(note)
@@ -173,6 +185,7 @@ async function runStage(location) {
     await waitForProject(secondary)
     await file(readme)
     await preview(secondaryText)
+    await file(secondary)
     await selectProject(primary)
     await preview(primaryText)
     assert.deepEqual(await tabs(), [[readme, true], [note, false]])
@@ -207,7 +220,11 @@ async function runStage(location) {
     assert.ok(docReads.length > 0 && docReads.every(([id, file]) => id === ids[0] && file === readme),
       'Only the selected file may be read on startup')
     assert.deepEqual(stateSaves, [], 'Loading the workspace must not trigger a write')
+    assert.ok(directoryReads.every(([, relative]) => relative === ''), 'A hidden Explorer must not restore directory contents yet')
     await label('Explorer')
+    await waitFor(() => hasEntry('nested.txt'), 'Remembered nested folder did not restore automatically')
+    assert.ok(directoryReads.every(([id, relative]) => id === ids[0] && ['', 'source', 'source/feature'].includes(relative)),
+      'Only the active project root and its remembered open directories should be read')
     await label('Open AI chat')
     const preferredWidthsRestored = async () => {
       const [left, chat] = await measureEditorPanels()
@@ -224,6 +241,7 @@ async function runStage(location) {
     await selectProject(secondary)
     assert.deepEqual(await tabs(), [[readme, true]])
     await preview(secondaryText)
+    assert.equal(await hasEntry(readme), false, 'The second project must remember its own collapsed root')
     await selectProject(primary)
     await preview(primaryText)
     assert.deepEqual(await tabs(), [[readme, true], [note, false]])
@@ -233,6 +251,37 @@ async function runStage(location) {
     assert.equal(await measure(shell), 0, 'Chat sidebar should initially be collapsed')
     await label('Open sidebar')
     await waitFor(async () => await measure(shell) === layout.chatSidebarWidth, 'Desktop Chat sidebar width did not restore')
+    await label('New chat')
+    await click('[data-command-id="settings"]')
+    await selectView('Editor View')
+    await waitForProject(primary)
+    await file('slow')
+    await waitFor(() => stateSaves.at(-1)?.projectTabs[0]?.expanded?.includes('slow'), 'Expansion change was not sent')
+    assert.ok(!JSON.parse(readFileSync(filename, 'utf8')).projectTabs[0].expanded.includes('slow'),
+      'The final expansion should still be pending when the app quits')
+    await label('Source Control')
+    await waitFor(() => stateSaves.at(-1)?.layout.editorSection === 'source-control',
+      'Quit the app with Source Control actively selected')
+    return
+  }
+
+  if (stage === 'visible') {
+    assert.ok(await js(() => document.querySelector('button[aria-label="Explorer"]')?.getAttribute('aria-pressed') === 'true'),
+      'A legacy saved Source Control selection must open Explorer on launch')
+    await preview(primaryText)
+    await waitFor(() => hasEntry('nested.txt'), 'One blocked optional folder must not stall the editor or other restored folders')
+    assert.ok(!(await hasEntry('later.txt')))
+    assert.ok(await js(() => [...document.querySelectorAll('[aria-label="Project files"] button[aria-expanded=true]')]
+      .some(button => button.textContent.trim() === 'slow')), 'Pending directory should already render expanded')
+    assert.ok(!await js(() => document.body.innerText.includes('Loading project folder.')))
+    assert.ok(directoryReads.every(([id, relative]) => id === ids[0] && ['', 'source', 'source/feature', 'slow'].includes(relative)))
+    releaseSlow()
+    await waitFor(() => hasEntry('later.txt'), 'Slow remembered directory never finished')
+    await selectProject(secondary)
+    await preview(secondaryText)
+    await label('Close ' + readme)
+    await waitFor(() => stateSaves.at(-1)?.projectTabs.some(item =>
+      item.projectId === ids[1] && item.tabs.length === 0 && item.expanded?.length === 0), 'Expansion-only project state was lost')
     return
   }
 
@@ -242,6 +291,10 @@ async function runStage(location) {
     assert.ok(await js(() => document.body.innerText.includes('No project selected')))
     assert.deepEqual(docReads, [], 'Unknown active project must not read any files')
     await selectProject(primary)
+    const normalized = await js(() => window.tidecodeProjects.readWorkspaceState())
+    assert.ok(normalized.ok)
+    assert.deepEqual(normalized.value.projectTabs.find(p => p.projectId === ids[0]).expanded,
+      ['', 'source', 'source/feature'], 'Invalid, duplicate and orphaned folder refs must not be restored')
     assert.deepEqual(await tabs(), [['missing.txt', true], [readme, false]], 'Invalid saved refs and duplicates must be dropped')
     await waitFor(() => js(() => document.body.innerText.includes('no longer available')), 'Missing tab did not fail safely')
     assert.ok(docReads.length > 0 && docReads.every(([id, file]) => id === ids[0] && file === 'missing.txt'))
@@ -266,7 +319,7 @@ async function runStage(location) {
 }
 
 async function run() {
-  const stages = ['write', 'read', 'stale', 'oversized', 'future']
+  const stages = ['write', 'read', 'visible', 'stale', 'oversized', 'future']
   if (stage) {
     assert.ok(app && stages.includes(stage), 'Valid restart stage must run in Electron')
     await runStage(validateFixture(process.env.TIDECODE_RESTART_FIXTURE))
@@ -281,6 +334,11 @@ async function run() {
     writeFileSync(path.join(location, primary, readme), primaryText)
     writeFileSync(path.join(location, primary, note), ignoredText)
     writeFileSync(path.join(location, secondary, readme), secondaryText)
+    for (const folder of ['source/feature', 'source/never-open', 'closed', 'slow']) {
+      mkdirSync(path.join(location, primary, folder), { recursive: true })
+    }
+    writeFileSync(path.join(location, primary, 'source/feature/nested.txt'), 'nested')
+    writeFileSync(path.join(location, primary, 'slow/later.txt'), 'late')
     await launch(location, 'write')
     const metadata = JSON.parse(readFileSync(path.join(location, 'home/.tidecode/v2/projects.json'), 'utf8'))
     assert.equal(metadata.version, 1)
@@ -297,20 +355,29 @@ async function run() {
     assert.equal(state.layout.chatSidebarOpen, false)
     assert.ok(state.layout.editorSidebarWidth > 248 && state.layout.editorChatWidth > 460 && state.layout.chatSidebarWidth > 352)
     assert.deepEqual(state.projectTabs, [
-      { projectId: first.id, tabs: [readme, note], active: readme },
-      { projectId: second.id, tabs: [readme], active: readme },
+      { projectId: first.id, tabs: [readme, note], active: readme, expanded: ['', 'source', 'source/feature'] },
+      { projectId: second.id, tabs: [readme], active: readme, expanded: [] },
     ])
     for (const value of [primaryText, secondaryText, ignoredText, first.root, second.root]) assert.ok(!source.includes(value))
     assert.deepEqual(Object.keys(state).sort(), ['layout', 'projectId', 'projectTabs', 'version', 'view'])
     await launch(location, 'read', metadata)
+    const reopened = JSON.parse(readFileSync(filename, 'utf8'))
+    assert.ok(reopened.projectTabs[0].expanded.includes('slow'),
+      'Graceful quit should flush the last expanded folder without waiting for the debounce')
+    assert.equal(reopened.layout.editorSection, 'explorer', 'Save Explorer instead of a transient Source Control tab')
+    writeFileSync(filename, JSON.stringify({ ...reopened, layout: { ...reopened.layout, editorSection: 'source-control' } }))
+    await launch(location, 'visible', metadata)
+    assert.ok(JSON.parse(readFileSync(filename, 'utf8')).projectTabs.some(item =>
+      item.projectId === second.id && !item.tabs.length && item.expanded.length === 0))
 
     const unknown = 'fefefefe-fefe-fefe-fefe-fefefefefefe'
     writeFileSync(filename, JSON.stringify({
       ...state, layout: { ...state.layout, editorSection: 'explorer' }, projectId: unknown,
       projectTabs: [
         { projectId: unknown, tabs: [readme], active: readme },
-        { projectId: first.id, tabs: ['../README.txt', 'C:\\outside.txt', 'missing.txt', readme, readme], active: 'missing.txt' },
-        state.projectTabs[1],
+        { projectId: first.id, tabs: ['../README.txt', 'C:\\outside.txt', 'missing.txt', readme, readme], active: 'missing.txt',
+          expanded: ['', 'source', '../escape', 'C:\\outside', 'missing/ancestor', 'source/feature', 'source'] },
+        { projectId: second.id, tabs: [readme], active: readme },
       ],
     }))
     renameSync(path.join(location, secondary), path.join(location, 'Other Project (offline)'))
@@ -324,7 +391,7 @@ async function run() {
   } finally {
     rmSync(validateFixture(location), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
-  console.log('PASS: Fresh production Electron launches restore project, panel sizes/visibility, ordered tabs, and only the active preview; missing and invalid state recover safely.')
+  console.log('PASS: Fresh production Electron launches restore per-project expanded folders, ordered tabs, panel layout and only the active preview. Hidden/slow/collapsed folders, quit-time saves and invalid/legacy state handled safely.')
 }
 
 function finish(code) {

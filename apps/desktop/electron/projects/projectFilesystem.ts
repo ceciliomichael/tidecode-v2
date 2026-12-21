@@ -1,10 +1,18 @@
 import { constants, type Stats } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import path from 'node:path'
-import type { DirectoryListing, WorkspaceEntry } from '../../src/shared/projectWorkspace'
+import { directoryPageSize as maxDirectoryEntries, type DirectoryListing, type WorkspaceEntry } from '../../src/shared/projectWorkspace'
 
-const maxDirectoryEntries = 512
-const maxScannedEntries = 2048
+const collator = new Intl.Collator()
+function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry) {
+  if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
+  return collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
+// Keep just the two latest moderate-sized paged folders, not open directory handles.
+// A first page always reads live. Continuations reuse a snapshot only while metadata matches.
+const cacheableDirectorySize = 8192
+const recentListings = new Map<string, { info: Stats; entries: WorkspaceEntry[]; expires: number }>()
 export const maxPreviewBytes = 2 * 1024 * 1024
 const activeSaveStages = new Set<string>()
 
@@ -86,29 +94,58 @@ export function sameEntry(left: Stats, right: Stats) {
   return left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs
 }
 
-export async function readProjectDirectory(root: string, relativePath: unknown): Promise<DirectoryListing> {
+export async function readProjectDirectory(root: string, relativePath: unknown, after?: unknown): Promise<DirectoryListing> {
   const parts = parseProjectReference(relativePath)
   const { target, info } = await inspectProjectTarget(root, parts)
   if (!info.isDirectory()) throw new WorkspaceAccessError('This location is not a folder.')
 
-  const entries: WorkspaceEntry[] = []
-  let scanned = 0
-  let limited = false
+  let cursor: WorkspaceEntry | undefined
+  if (after !== undefined) {
+    if (!after || typeof after !== 'object' || !('name' in after) || typeof after.name !== 'string' ||
+        after.name.length > 255 || !safeSegment(after.name) || !('kind' in after) ||
+        (after.kind !== 'file' && after.kind !== 'directory')) throw new WorkspaceAccessError('Invalid folder page.')
+    cursor = { name: after.name, kind: after.kind }
+  }
+  const cached = recentListings.get(target)
+  if (cursor && cached && cached.expires > Date.now() && sameEntry(info, cached.info) &&
+      info.mtimeMs === cached.info.mtimeMs && info.ctimeMs === cached.info.ctimeMs) {
+    let lo = 0, hi = cached.entries.length
+    while (lo < hi) {
+      const mid = Math.floor((hi + lo) / 2)
+      if (compareEntries(cached.entries[mid], cursor) <= 0) lo = mid + 1
+      else hi = mid
+    }
+    return { entries: cached.entries.slice(lo, lo + maxDirectoryEntries), limited: lo + maxDirectoryEntries < cached.entries.length }
+  }
+  recentListings.delete(target)
+  let entries: WorkspaceEntry[] = []
+  let eligible = 0
+  let cacheable = !cursor
   const directory = await opendir(target)
   for await (const entry of directory) {
-    if (++scanned > maxScannedEntries || entries.length === maxDirectoryEntries) {
-      limited = true
-      break
-    }
     if (!safeSegment(entry.name) || entry.isSymbolicLink() || activeSaveStages.has(path.join(target, entry.name))) continue
-    if (entry.isDirectory()) entries.push({ name: entry.name, kind: 'directory' })
-    else if (entry.isFile()) entries.push({ name: entry.name, kind: 'file' })
+    const kind = entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : undefined
+    if (!kind) continue
+    const item: WorkspaceEntry = { name: entry.name, kind }
+    if (cursor && compareEntries(item, cursor) <= 0) continue
+    eligible++
+    entries.push(item)
+    if (entries.length > cacheableDirectorySize) cacheable = false
+    // Huge directories still have no user-facing ceiling: keep the next sorted page
+    // in bounded memory, without opening any child or collecting the entire folder.
+    if (!cacheable && entries.length >= maxDirectoryEntries * 2) {
+      entries.sort(compareEntries)
+      entries.length = maxDirectoryEntries
+    }
   }
   const afterScan = await inspectProjectTarget(root, parts)
   if (!sameEntry(info, afterScan.info)) throw new WorkspaceAccessError('The folder changed. Retry to open its latest contents.')
-
-  entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'directory' ? -1 : 1)
-  return { entries, limited }
+  entries.sort(compareEntries)
+  if (cacheable && eligible > maxDirectoryEntries && info.mtimeMs === afterScan.info.mtimeMs && info.ctimeMs === afterScan.info.ctimeMs) {
+    if (recentListings.size >= 2) recentListings.delete(recentListings.keys().next().value!)
+    recentListings.set(target, { info, entries, expires: Date.now() + 30_000 })
+  }
+  return { entries: entries.slice(0, maxDirectoryEntries), limited: eligible > maxDirectoryEntries }
 }
 
 export async function readProjectBytes(root: string, relativePath: unknown, byteLimit = maxPreviewBytes) {

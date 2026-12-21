@@ -30,8 +30,12 @@ function createModelPool() {
       open = keys
       for (const key of models.keys()) if (!open.has(key)) discard(key)
     },
+    position(key: string) {
+      return models.get(key)?.viewState?.cursorState[0]?.position
+    },
     forDocument(key: string): CodeEditorModelRetention {
       return {
+        peek: () => models.get(key)?.model,
         acquire(create) {
           const retained = models.get(key)
           models.delete(key)

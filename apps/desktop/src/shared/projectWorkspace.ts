@@ -31,6 +31,8 @@ export interface WorkspaceEntry {
   kind: 'directory' | 'file'
 }
 
+export const directoryPageSize = 512
+
 export interface DirectoryListing {
   entries: WorkspaceEntry[]
   limited: boolean
@@ -59,6 +61,7 @@ export interface ProjectDocument {
   text: string
   version: string
   readOnlyReason?: string
+  largePreview?: true
 }
 
 export interface ProjectDocumentFailure {
@@ -104,7 +107,7 @@ export interface ProjectReplaceOutcome {
 }
 
 export interface ProjectWorkspaceBridge {
-  gitSnapshot: (projectId: string) => Promise<WorkspaceResult<GitSnapshot>>
+  gitSnapshot: (projectId: string, knownHistory?: string) => Promise<WorkspaceResult<GitSnapshot<GitCommit[] | null>>>
   gitBranch: (projectId: string) => Promise<WorkspaceResult<string | null>>
   gitCommitFiles: (projectId: string, commit: GitCommit['id']) => Promise<WorkspaceResult<GitFile[]>>
   gitDiff: (projectId: string, request: GitDiffRequest) => Promise<WorkspaceResult<GitDiff>>
@@ -119,7 +122,7 @@ export interface ProjectWorkspaceBridge {
   pickProject: () => Promise<WorkspaceResult<ProjectSelection | null>>
   saveProject: (token: string) => Promise<WorkspaceResult<WorkspaceProject>>
   cancelProject: (token: string) => Promise<void>
-  listDirectory: (projectId: string, relativePath: string) => Promise<WorkspaceResult<DirectoryListing>>
+  listDirectory: (projectId: string, relativePath: string, after?: WorkspaceEntry) => Promise<WorkspaceResult<DirectoryListing>>
   readTextFile: (projectId: string, relativePath: string) => Promise<WorkspaceResult<string>>
   watchDirectories: (projectId: string, subscription: string, directories: string[]) => Promise<WorkspaceResult<void>>
   stopWatching: (subscription: string) => Promise<void>
@@ -133,6 +136,6 @@ export interface ProjectWorkspaceBridge {
   recycleFile: (projectId: string, token: string, confirmedName: string) => Promise<WorkspaceResult<void>>
   createEntry: (projectId: string, parent: string, name: string, folder: boolean) => Promise<WorkspaceResult<string>>
   readImage: (projectId: string, relativePath: string) => Promise<WorkspaceResult<ProjectImage>>
-  readDocument: (projectId: string, relativePath: string) => Promise<WorkspaceResult<ProjectDocument>>
+  readDocument: (projectId: string, relativePath: string, purpose?: 'editor-preview') => Promise<WorkspaceResult<ProjectDocument>>
   saveDocument: (projectId: string, relativePath: string, expected: string, draft: string) => Promise<ProjectDocumentResult>
 }

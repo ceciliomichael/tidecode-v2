@@ -2,6 +2,7 @@
 import "../../utilities/focusModality";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,7 +23,7 @@ import {
 } from "../markdown/code/language";
 import { attachReadOnlyFeedback } from "./internal/readOnlyFeedback";
 import { attachEditorScrollbars } from "./internal/scrollbars";
-import { loadEditorEngine } from "./editorEngine";
+import { getReadyEditorEngine, loadEditorEngine, loadEditorLanguage } from "./editorEngine";
 import s from "./CodeEditor.module.css";
 
 export interface CodeEditorControls {
@@ -40,6 +41,8 @@ export interface CodeEditorControls {
 
 /** Optional model owner for applications with a bounded document cache. */
 export interface CodeEditorModelRetention {
+  /** Inspect a retained model without transferring ownership. */
+  peek?: () => MonacoEditor.ITextModel | undefined;
   acquire: (create: () => MonacoEditor.ITextModel) => {
     model: MonacoEditor.ITextModel;
     viewState?: MonacoEditor.ICodeEditorViewState | null;
@@ -287,110 +290,120 @@ export function CodeEditor({
     resolved,
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let disposed = false;
     let cleanup: (() => void) | undefined;
-    loadEditorEngine()
-      .then((monaco) => {
-        if (disposed || !host.current) return;
-        engine.current = monaco;
-        const initial = latest.current;
-        const retention = initial.modelRetention;
-        const language =
-          initial.syntaxHighlighting &&
-          monaco.languages
-            .getLanguages()
-            .some((item) => item.id === initial.resolved)
-            ? initial.resolved
-            : "plaintext";
-        const create = () => monaco.editor.createModel(initial.value, language);
-        const retained = retention?.acquire(create);
-        const model = retained?.model ?? create();
-        // A reopened model keeps its tokenization and undo history if the
-        // controlled document has not changed while the editor was detached.
-        if (model.getValue() !== initial.value) model.setValue(initial.value);
-        if (model.getLanguageId() !== language)
-          monaco.editor.setModelLanguage(model, language);
-        const editor = monaco.editor.create(host.current, {
-          model,
-          theme: editorTheme(),
-          automaticLayout: true,
-          roundedSelection: false,
-          minimap: { enabled: false },
-          glyphMargin: false,
-          folding: false,
-          scrollBeyondLastLine: false,
-          scrollBeyondLastColumn: 2,
-          overviewRulerLanes: 0,
-          overviewRulerBorder: false,
-          renderWhitespace: "none",
-          occurrencesHighlight: "off",
-          selectionHighlight: false,
-          stickyScroll: { enabled: false },
-          quickSuggestions: false,
-          suggestOnTriggerCharacters: false,
-          parameterHints: { enabled: false },
-          hover: { enabled: "off" },
-          links: false,
-          contextmenu: false,
-          bracketPairColorization: { enabled: false },
-          guides: { indentation: false, bracketPairs: false },
-          fontLigatures: false,
-          scrollbar: {
-            verticalScrollbarSize: 6,
-            horizontalScrollbarSize: 6,
-            useShadows: false,
-            alwaysConsumeMouseWheel: false,
-          },
-          accessibilitySupport: "auto",
-          cursorBlinking: "blink",
-          cursorSmoothCaretAnimation: "off",
-          ...editorWithFont(host.current, latest.current.editorOptions),
-        });
-        instance.current = editor;
-        const scrollbars = attachEditorScrollbars(editor, host.current);
-        const feedback = attachReadOnlyFeedback(
-          editor,
-          monaco.editor.ContentWidgetPositionPreference,
-        );
-        const changes = editor.onDidChangeModelContent(() => {
-          if (!syncing.current) {
-            latest.current.setValue(model.getValue());
-            setRevision((previous) => previous + 1);
-          }
-        });
-        const cursor = editor.onDidChangeCursorPosition((event) =>
-          setPosition(event.position),
-        );
-        const theme = new MutationObserver(() =>
-          monaco.editor.setTheme(editorTheme()),
-        );
-        theme.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ["data-theme"],
-        });
-        cleanup = () => {
-          theme.disconnect();
-          changes.dispose();
-          cursor.dispose();
-          feedback.dispose();
-          scrollbars.dispose();
-          const viewState = retention ? editor.saveViewState() : null;
-          editor.dispose();
-          if (retention) retention.release(model, viewState);
-          else model.dispose();
-          instance.current = null;
-          engine.current = null;
-        };
-        latest.current.onEditorMount?.(editor);
-        if (retained?.viewState) editor.restoreViewState(retained.viewState);
-        renderInitialViewport(editor, model);
-        setReady(true);
-        if (latest.current.autoFocus) editor.focus();
-      })
-      .catch(() => {
-        if (!disposed) setError(true);
+    const mount = (monaco: Awaited<ReturnType<typeof loadEditorEngine>>, language: string) => {
+      if (disposed || !host.current) return;
+      engine.current = monaco;
+      const initial = latest.current;
+      const retention = initial.modelRetention;
+
+      const create = () => monaco.editor.createModel(initial.value, language);
+      const retained = retention?.acquire(create);
+      const model = retained?.model ?? create();
+      // A reopened model keeps its tokenization and undo history if the
+      // controlled document has not changed while the editor was detached.
+      if (model.getValue() !== initial.value) model.setValue(initial.value);
+      if (model.getLanguageId() !== language)
+        monaco.editor.setModelLanguage(model, language);
+      const editor = monaco.editor.create(host.current, {
+        model,
+        theme: editorTheme(),
+        automaticLayout: true,
+        roundedSelection: false,
+        minimap: { enabled: false },
+        glyphMargin: false,
+        folding: false,
+        scrollBeyondLastLine: false,
+        scrollBeyondLastColumn: 2,
+        overviewRulerLanes: 0,
+        overviewRulerBorder: false,
+        renderWhitespace: "none",
+        occurrencesHighlight: "off",
+        selectionHighlight: false,
+        stickyScroll: { enabled: false },
+        quickSuggestions: false,
+        suggestOnTriggerCharacters: false,
+        parameterHints: { enabled: false },
+        hover: { enabled: "off" },
+        links: false,
+        contextmenu: false,
+        bracketPairColorization: { enabled: false },
+        guides: { indentation: false, bracketPairs: false },
+        fontLigatures: false,
+        scrollbar: {
+          verticalScrollbarSize: 6,
+          horizontalScrollbarSize: 6,
+          useShadows: false,
+          alwaysConsumeMouseWheel: false,
+        },
+        accessibilitySupport: "auto",
+        cursorBlinking: "blink",
+        cursorSmoothCaretAnimation: "off",
+        ...editorWithFont(host.current, latest.current.editorOptions),
       });
+      instance.current = editor;
+      const scrollbars = attachEditorScrollbars(editor, host.current);
+      const feedback = attachReadOnlyFeedback(
+        editor,
+        monaco.editor.ContentWidgetPositionPreference,
+      );
+      const changes = editor.onDidChangeModelContent(() => {
+        if (!syncing.current) {
+          latest.current.setValue(model.getValue());
+          setRevision((previous) => previous + 1);
+        }
+      });
+      const cursor = editor.onDidChangeCursorPosition((event) =>
+        setPosition(event.position),
+      );
+      const theme = new MutationObserver(() =>
+        monaco.editor.setTheme(editorTheme()),
+      );
+      theme.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+      cleanup = () => {
+        theme.disconnect();
+        changes.dispose();
+        cursor.dispose();
+        feedback.dispose();
+        scrollbars.dispose();
+        const viewState = retention ? editor.saveViewState() : null;
+        editor.dispose();
+        if (retention) retention.release(model, viewState);
+        else model.dispose();
+        instance.current = null;
+        engine.current = null;
+      };
+      latest.current.onEditorMount?.(editor);
+      if (retained?.viewState) editor.restoreViewState(retained.viewState);
+      renderInitialViewport(editor, model);
+      setReady(true);
+      if (latest.current.autoFocus) editor.focus();
+    };
+    const initial = latest.current;
+    const cached = initial.modelRetention?.peek?.();
+    const monaco = getReadyEditorEngine();
+    const requested = initial.syntaxHighlighting ? initial.resolved : "plaintext";
+    const readyLanguage = requested === "text" ? "plaintext" : requested;
+    const handleError = () => {
+      if (!disposed) setError(true);
+    };
+    // A ready, unchanged model already has the correct tokenizer and view state.
+    // Mount it before the browser paints the tab's empty loading shell.
+    if (monaco && cached && !cached.isDisposed() &&
+        cached.getLanguageId() === readyLanguage && cached.getValue() === initial.value) {
+      try { mount(monaco, readyLanguage); }
+      catch { handleError(); }
+    } else {
+      void loadEditorLanguage(
+        () => latest.current.syntaxHighlighting ? latest.current.resolved : "plaintext",
+        () => [latest.current.value],
+      ).then(({ monaco, language }) => mount(monaco, language)).catch(handleError);
+    }
     return () => {
       disposed = true;
       cleanup?.();
@@ -407,22 +420,41 @@ export function CodeEditor({
   }, [ready, detectIndentation, tabSize]);
 
   useEffect(() => {
-    const editor = instance.current;
     const monaco = engine.current;
-    if (!ready || !editor || !monaco) return;
-    const model = editor.getModel();
-    const lang =
-      syntaxHighlighting &&
-      monaco.languages.getLanguages().some((item) => item.id === resolved)
-        ? resolved
-        : "plaintext";
-    if (model && model.getLanguageId() !== lang)
-      monaco.editor.setModelLanguage(model, lang);
+    const model = instance.current?.getModel();
+    if (!ready || !monaco || !model) return;
+    let current = true;
+    const requested = syntaxHighlighting ? resolved : "plaintext";
+    const apply = (lang: string) => {
+      if (current && model.getLanguageId() !== lang)
+        monaco.editor.setModelLanguage(model, lang);
+    };
+    if (model.getLanguageId() !== requested)
+      void monaco.prepareLanguage(
+        requested,
+        requested === "markdown" ? [latest.current.value] : undefined,
+      ).then(apply, () => apply("plaintext"));
+    return () => { current = false };
+  }, [ready, resolved, syntaxHighlighting]);
+
+  useEffect(() => {
+    const monaco = engine.current;
+    if (!ready || !monaco || !syntaxHighlighting || resolved !== "markdown") return;
+    // Only inspect already-open Markdown; delay until a burst of edits settles.
+    const timer = setTimeout(() => {
+      void monaco.prepareLanguage("markdown", [value]).catch(() => {});
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [ready, resolved, syntaxHighlighting, value]);
+
+  useEffect(() => {
+    const editor = instance.current;
+    if (!ready || !editor) return;
     if (host.current)
       editor.updateOptions(editorWithFont(host.current, editorOptions));
     if (disabled) editor.getDomNode()?.setAttribute("inert", "");
     else editor.getDomNode()?.removeAttribute("inert");
-  }, [ready, resolved, syntaxHighlighting, disabled, editorOptions]);
+  }, [ready, disabled, editorOptions]);
 
   useEffect(() => {
     if (!ready || !instance.current) return;

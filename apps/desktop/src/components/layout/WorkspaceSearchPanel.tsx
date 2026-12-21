@@ -34,6 +34,9 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
   const busyRef = useRef(false)
   const [confirmAll, setConfirmAll] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  // Activity re-connects effects when returning to Search. Keep completed
+  // results and their guarded Replace request; retry only interrupted work.
+  const settledSearch = useRef(false)
   const latestRequest = useRef<string | undefined>(undefined)
   const [result, setResult] = useState<WorkspaceResult<ProjectSearchResults>>()
   const input = useRef<HTMLInputElement>(null)
@@ -43,25 +46,33 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
 
   useEffect(() => {
     const bridge = window.tidecodeProjects
-    if (!projectId || !term || !bridge) return
-    const request = instance + ':' + ++generation.current
+    if (!projectId || !term || !bridge || settledSearch.current) return
+    const epoch = ++generation.current
+    const request = instance + ':' + epoch
     let active = true
-    let started = false
+    let pending = false
     const debounce = window.setTimeout(() => {
-      started = true
+      pending = true
       void bridge.searchProject(projectId, request, term, { matchCase, wholeWord, regex }).then(
         value => {
-          if (!active) return
+          pending = false
+          if (!active || epoch !== generation.current) return
+          settledSearch.current = true
           latestRequest.current = value.ok ? request : undefined
           setResult(value)
         },
-        () => { if (active) setResult({ ok: false, message: 'Search is unavailable.' }) },
+        () => {
+          pending = false
+          if (!active || epoch !== generation.current) return
+          settledSearch.current = true
+          setResult({ ok: false, message: 'Search is unavailable.' })
+        },
       )
     }, 160)
     return () => {
       active = false
       window.clearTimeout(debounce)
-      if (started) void bridge.cancelSearch(request).catch(() => undefined)
+      if (pending) void bridge.cancelSearch(request).catch(() => undefined)
     }
   }, [instance, matchCase, projectId, refresh, regex, term, wholeWord])
 
@@ -74,17 +85,23 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
     }
   }
 
-  function changeOption(setOption: (value: boolean) => void, value: boolean) {
+  function invalidateSearch() {
+    generation.current++
+    settledSearch.current = false
+    latestRequest.current = undefined
     setResult(undefined)
     setSelected(undefined)
+  }
+
+  function changeOption(setOption: (value: boolean) => void, value: boolean) {
+    invalidateSearch()
     setReplaceNotice('')
     setOption(value)
   }
   function changeQuery(value: string) {
     if (value === query) return
-    setResult(undefined)
+    invalidateSearch()
     setQuery(value)
-    setSelected(undefined)
     setReplaceNotice('')
   }
 
@@ -121,9 +138,7 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
     } catch {
       setReplaceNotice('Could not verify all changes. Search again before retrying.')
     } finally {
-      latestRequest.current = undefined
-      setSelected(undefined)
-      setResult(undefined)
+      invalidateSearch()
       setRefresh(value => value + 1)
       busyRef.current = false
       setBusy(false)

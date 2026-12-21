@@ -147,11 +147,13 @@ export function registerProjectIpc(rendererUrl: string) {
     }
     const sender = event.sender
     searches.get(sender)?.controller.abort()
+    const previous = searchSnapshots.get(sender)
     searchSnapshots.delete(sender)
     const controller = new AbortController()
     searches.set(sender, { request, controller })
     try {
-      const snapshot = await searchProject(await store.rootFor(id), query, options, controller.signal)
+      const snapshot = await searchProject(await store.rootFor(id), query, options, controller.signal,
+        previous?.id === id ? previous?.snapshot.misses : undefined)
       if (!controller.signal.aborted && searches.get(sender)?.controller === controller) {
         searchSnapshots.set(sender, { id, request, snapshot })
       }
@@ -206,16 +208,16 @@ export function registerProjectIpc(rendererUrl: string) {
     }
   })
 
-  handle('directory', 'Could not list this folder.', async (_event, id, relative) =>
-    readProjectDirectory(await store.rootFor(id), relative))
+  handle('directory', 'Could not list this folder.', async (_event, id, relative, after) =>
+    readProjectDirectory(await store.rootFor(id), relative, after))
   handle('file', 'Could not preview this file.', async (_event, id, relative) =>
     readProjectText(await store.rootFor(id), relative))
 
   handle('image', 'Could not open this image.', async (_event, id, relative) =>
     readProjectImage(await store.rootFor(id), relative))
 
-  handle('git-snapshot', 'Could not load Source Control.', async (_event, id) =>
-    gitSnapshot(await store.rootFor(id)))
+  handle('git-snapshot', 'Could not load Source Control.', async (_event, id, knownHistory) =>
+    gitSnapshot(await store.rootFor(id), knownHistory))
   handle('git-branch', 'Could not read the Git branch.', async (_event, id) =>
     gitBranch(await store.rootFor(id)))
   handle('git-commit-files', 'Could not load the files in this commit.', async (_event, id, commit) =>
@@ -258,10 +260,10 @@ export function registerProjectIpc(rendererUrl: string) {
     return createProjectEntry(await store.rootFor(id), parent, name, folder)
   })
 
-  handle('document', 'Could not open this text file.', async (_event, id, relative) => {
+  handle('document', 'Could not open this text file.', async (_event, id, relative, purpose) => {
     const key = documentKey(id, relative)
     await documentSaves.get(key)?.catch(() => undefined)
-    return readProjectDocument(await store.rootFor(id), relative)
+    return readProjectDocument(await store.rootFor(id), relative, purpose === 'editor-preview')
   })
 
   handle('save-document', 'Could not save this file. Your edits were kept.', async (event, id, relative, version, text) => {

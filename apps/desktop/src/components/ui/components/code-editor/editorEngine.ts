@@ -1,19 +1,50 @@
 import type * as Monaco from "monaco-editor";
 import {
   codeHighlightLanguages,
-  createEditorHighlighter,
+  loadEditorHighlighter,
+  warmEditorGrammar,
+  warmMarkdownEmbeds,
 } from "../markdown/code/highlight";
 
-let loading: Promise<typeof Monaco> | undefined;
+let loading: ReturnType<typeof initialize> | undefined;
+let ready: Awaited<ReturnType<typeof initialize>> | undefined;
+
+/** A retained, already-tokenized model can mount without waiting for a promise. */
+export function getReadyEditorEngine() {
+  return ready;
+}
 
 /** Load once on the client, without a CDN or global mutable editor instances. */
 export function loadEditorEngine() {
   if (!loading)
-    loading = initialize().catch((error) => {
-      loading = undefined;
-      throw error;
-    });
+    loading = initialize()
+      .then((engine) => (ready = engine))
+      .catch((error) => {
+        loading = undefined;
+        throw error;
+      });
   return loading;
+}
+
+/** Resolve the current language before the first model can be shown. */
+export async function loadEditorLanguage(
+  requested: () => string,
+  markdownSources?: () => readonly string[],
+) {
+  let candidate = requested();
+  const [monaco] = await Promise.all([
+    loadEditorEngine(),
+    warmEditorGrammar(candidate),
+  ]);
+  for (;;) {
+    const language = await monaco.prepareLanguage(
+      candidate,
+      candidate === "markdown" ? markdownSources?.() : undefined,
+    );
+    const latest = requested();
+    if (latest === candidate) return { monaco, language };
+    candidate = latest;
+  }
 }
 
 async function initialize() {
@@ -66,16 +97,55 @@ async function initialize() {
   const [monaco, bridge, highlighter] = await Promise.all([
     import("monaco-editor"),
     import("@shikijs/monaco"),
-    createEditorHighlighter(),
+    loadEditorHighlighter(),
   ]);
-  const adapter = { ...monaco, editor: { ...monaco.editor } };
+  const registered = new Set(monaco.languages.getLanguages().map(({ id }) => id));
   for (const id of codeHighlightLanguages) {
-    if (!monaco.languages.getLanguages().some((language) => language.id === id))
-      monaco.languages.register({ id });
+    if (registered.has(id)) continue;
+    monaco.languages.register({ id });
+    registered.add(id);
   }
+  const tokenizers = new Map<string, () => Monaco.IDisposable>();
+  const installed = new Map<string, Monaco.IDisposable>();
+  let markdownGrammarCount = 0;
+  const adapter = {
+    ...monaco,
+    editor: { ...monaco.editor },
+    async prepareLanguage(id: string, markdownSources?: readonly string[]) {
+      if (
+        !registered.has(id) &&
+        !monaco.languages.getLanguages().some((item) => item.id === id)
+      ) return "plaintext";
+      const install = tokenizers.get(id);
+      if (!install) return id;
+      if (!installed.has(id)) await warmEditorGrammar(id);
+      if (id === "markdown" && markdownSources?.length) {
+        await warmMarkdownEmbeds(markdownSources);
+        const count = highlighter.getLoadedLanguages().length;
+        if (markdownGrammarCount !== count) {
+          installed.get(id)?.dispose();
+          installed.delete(id);
+          markdownGrammarCount = count;
+        }
+      }
+      if (!installed.has(id)) installed.set(id, install());
+      return id;
+    },
+  };
+  // Shiki's adapter installs tokenizers for a fixed list in one call and
+  // owns the theme mapping. Capture their registrations until each real
+  // grammar is ready, rather than reinstalling the adapter on every open.
   bridge.shikiToMonaco(
-    highlighter,
-    adapter as unknown as Parameters<typeof bridge.shikiToMonaco>[1],
+    { ...highlighter, getLoadedLanguages: () => codeHighlightLanguages },
+    {
+      ...adapter,
+      languages: {
+        ...monaco.languages,
+        setTokensProvider(id: string, provider: Monaco.languages.TokensProvider) {
+          tokenizers.set(id, () => monaco.languages.setTokensProvider(id, provider));
+        },
+      },
+    } as unknown as Parameters<typeof bridge.shikiToMonaco>[1],
   );
   for (const dark of [false, true]) {
     const name = dark ? "github-dark" : "github-light";
@@ -114,5 +184,46 @@ async function initialize() {
       },
     });
   }
+  releaseIdleScriptWorkers(monaco);
   return adapter;
+}
+
+const scriptWorkerGraceMs = 30_000;
+
+function releaseIdleScriptWorkers(monaco: typeof Monaco) {
+  const { editor, typescript } = monaco;
+
+  for (const [id, defaults] of [
+    ["typescript", typescript.typescriptDefaults],
+    ["javascript", typescript.javascriptDefaults],
+  ] as const) {
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const hasModels = (except?: Monaco.editor.ITextModel) =>
+      editor.getModels().some((model) => model !== except && model.getLanguageId() === id);
+    const cancel = () => {
+      clearTimeout(pending);
+      pending = undefined;
+    };
+    const schedule = (removed?: Monaco.editor.ITextModel) => {
+      if (pending !== undefined || hasModels(removed)) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        // Monaco 0.58 ignores setMaximumWorkerIdleTime. Reapplying the
+        // unchanged options stops its worker via the supported reset path.
+        // The same providers and settings recreate it when needed.
+        if (!hasModels()) defaults.setWorkerOptions(defaults.workerOptions);
+      }, scriptWorkerGraceMs);
+    };
+
+    editor.onDidCreateModel((model) => {
+      if (model.getLanguageId() === id) cancel();
+    });
+    editor.onWillDisposeModel((model) => {
+      if (model.getLanguageId() === id) schedule(model);
+    });
+    editor.onDidChangeModelLanguage(({ model, oldLanguage }) => {
+      if (model.getLanguageId() === id) cancel();
+      else if (oldLanguage === id) schedule();
+    });
+  }
 }

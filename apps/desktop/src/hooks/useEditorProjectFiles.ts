@@ -1,8 +1,8 @@
-import { useEffect, useEffectEvent, useId, useState } from 'react'
-import type { DirectoryListing, ProjectDocument, ProjectWatchUpdate, WorkspaceResult } from '../shared/projectWorkspace'
+import { useCallback, useEffect, useEffectEvent, useId, useState } from 'react'
+import { directoryPageSize, type DirectoryListing, type ProjectDocument, type ProjectWatchUpdate, type WorkspaceResult } from '../shared/projectWorkspace'
 import { rasterMediaType, type ProjectImage } from '../shared/projectPreview'
 import { documentKey, retainDocument } from '../shared/documentCache'
-import { maxWorkspaceTabs, type ProjectTabs } from '../shared/workspaceState'
+import { maxExpandedFolders, maxWorkspaceTabs, type ProjectTabs } from '../shared/workspaceState'
 import type { UpdateProjectTabs } from './useWorkspaceState'
 
 interface ExplorerSnapshot {
@@ -10,8 +10,13 @@ interface ExplorerSnapshot {
   revision: number
   directories: Record<string, WorkspaceResult<DirectoryListing>>
   dirty: Record<string, number>
+  pageLimits: Record<string, number>
+  revealPath?: string
   previewRevision: number
   watchUnavailable: string[]
+  restorePlan: string[]
+  pendingRestore: string[]
+  treeReady: boolean
 }
 
 interface Preview {
@@ -23,11 +28,14 @@ interface Preview {
 const defaultExpansion = ['']
 const emptyTabs: string[] = []
 const emptyDirectories: ExplorerSnapshot['directories'] = Object.create(null)
-const maxExpanded = 16
 const emptyUnavailable: string[] = []
 
-function emptySnapshot(projectId: string | null, revision: number): ExplorerSnapshot {
-  return { projectId, revision, directories: emptyDirectories, dirty: {}, previewRevision: 0, watchUnavailable: emptyUnavailable }
+function emptySnapshot(projectId: string | null, revision: number, expanded?: string[]): ExplorerSnapshot {
+  const restorePlan = expanded?.filter(path => path !== '') ?? emptyTabs
+  return {
+    projectId, revision, directories: emptyDirectories, dirty: {}, pageLimits: {}, previewRevision: 0,
+    watchUnavailable: emptyUnavailable, restorePlan, pendingRestore: restorePlan, treeReady: !restorePlan.length,
+  }
 }
 
 function parentFolder(relative: string) { return relative.slice(0, Math.max(0, relative.lastIndexOf('/'))) }
@@ -40,17 +48,31 @@ function nextDirectory(
   directories: ExplorerSnapshot['directories'],
   dirty: ExplorerSnapshot['dirty'],
   expanded: readonly string[],
+  pendingRestore: readonly string[],
+  pageLimits: ExplorerSnapshot['pageLimits'],
+  revealPath?: string,
   relative = '',
 ): string | undefined {
+  if (pendingRestore.includes(relative)) return undefined
   if (!Object.hasOwn(directories, relative) || Object.hasOwn(dirty, relative)) return relative
   const directory = directories[relative]
   if (!directory.ok || !expanded.includes(relative)) return undefined
+
+  const prefix = relative ? relative + '/' : ''
+  const revealChild = revealPath?.startsWith(prefix) ? revealPath.slice(prefix.length).split('/')[0] : undefined
+  // A remembered open child can be beyond its parent's first directory page.
+  const entries = directory.value.entries
+  const missingExpandedChild = directory.value.limited && entries.at(-1)?.kind === 'directory' &&
+    expanded.some(path => path !== '' && parentFolder(path) === relative && directories[path]?.ok &&
+      !entries.some(entry => entry.name === path.slice(prefix.length)))
+  if (directory.value.limited && (directory.value.entries.length < (Object.hasOwn(pageLimits, relative) ? pageLimits[relative] : 0) ||
+      missingExpandedChild || (revealChild && !entries.some(entry => entry.name === revealChild)))) return relative
 
   for (const entry of directory.value.entries) {
     if (entry.kind !== 'directory') continue
     const id = relative ? `${relative}/${entry.name}` : entry.name
     if (!expanded.includes(id)) continue
-    const next = nextDirectory(directories, dirty, expanded, id)
+    const next = nextDirectory(directories, dirty, expanded, pendingRestore, pageLimits, revealPath, id)
     if (next !== undefined) return next
   }
   return undefined
@@ -60,15 +82,14 @@ export function useEditorProjectFiles(
   projectId: string | null, explorerVisible: boolean, projectTabs: ProjectTabs[], onChangeProjectTabs: UpdateProjectTabs,
 ) {
   const bridge = window.tidecodeProjects
-  const [expansions, setExpansions] = useState<Record<string, string[]>>({})
-  const expanded = (projectId ? expansions[projectId] : undefined) ?? defaultExpansion
   const current = projectTabs.find(project => project.projectId === projectId)
+  const expanded = current?.expanded ?? defaultExpansion
   const tabs = current?.tabs ?? emptyTabs
   const active = current?.active ?? undefined
-  const [snapshot, setSnapshot] = useState<ExplorerSnapshot>(() => emptySnapshot(projectId, 0))
+  const [snapshot, setSnapshot] = useState<ExplorerSnapshot>(() => emptySnapshot(projectId, 0, current?.expanded))
   const watchId = useId()
   const revision = snapshot.revision
-  const currentSnapshot = snapshot.projectId === projectId ? snapshot : emptySnapshot(projectId, revision + 1)
+  const currentSnapshot = snapshot.projectId === projectId ? snapshot : emptySnapshot(projectId, revision + 1, current?.expanded)
   const { directories, dirty, previewRevision, watchUnavailable } = currentSnapshot
   if (snapshot !== currentSnapshot) setSnapshot(currentSnapshot)
 
@@ -82,8 +103,60 @@ export function useEditorProjectFiles(
   const watched = [...new Set(['', ...(explorerVisible ? expanded.filter(id => directories[id]?.ok) : []),
     ...(activeParent === undefined ? [] : [activeParent])])]
   const watchedPaths = JSON.stringify(watched)
-  const requestedDirectory = nextDirectory(directories, dirty, explorerVisible ? expanded : [])
+  const requestedDirectory = nextDirectory(directories, dirty, explorerVisible ? expanded : [], currentSnapshot.pendingRestore, currentSnapshot.pageLimits, currentSnapshot.revealPath)
   const requestVersion = requestedDirectory === undefined || !Object.hasOwn(dirty, requestedDirectory) ? 0 : dirty[requestedDirectory]
+
+  const currentDirectory = requestedDirectory === undefined ? undefined : directories[requestedDirectory]
+  const previousPage = currentDirectory?.ok ? currentDirectory.value : undefined
+  const appendPage = !requestVersion && previousPage?.limited ? previousPage : undefined
+  const refreshCount = requestVersion && previousPage ? previousPage.entries.length : 0
+
+  // Use only saved open paths. Show a fast local tree together, but never hold the
+  // active editor (or delay the Explorer beyond a short frame budget) for a slow folder.
+  const { restorePlan } = currentSnapshot
+  const acceptRestored = useEffectEvent((plan: string[], results: Map<string, WorkspaceResult<DirectoryListing>>, finished: boolean) => {
+    setSnapshot(previous => {
+      if (previous.projectId !== projectId || previous.restorePlan !== plan) return previous
+      const nextDirectories: ExplorerSnapshot['directories'] = Object.assign(Object.create(null), previous.directories)
+      for (const [path, listing] of results) {
+        if (expanded.includes(path)) nextDirectories[path] = listing
+      }
+      return {
+        ...previous, directories: nextDirectories, treeReady: true,
+        pendingRestore: finished ? emptyTabs : previous.pendingRestore.filter(path => !results.has(path)),
+        restorePlan: finished ? emptyTabs : plan,
+      }
+    })
+  })
+  useEffect(() => {
+    if (!bridge || !projectId || !explorerVisible || !restorePlan.length) return
+    const list = (path: string) => bridge.listDirectory(projectId, path)
+    let live = true
+    let released = false
+    let next = 0
+    let remaining = restorePlan.length
+    let ready = new Map<string, WorkspaceResult<DirectoryListing>>()
+    function publish() {
+      if (!live) return
+      released = true
+      acceptRestored(restorePlan, ready, remaining === 0)
+      ready = new Map()
+    }
+    const timeout = window.setTimeout(publish, 80)
+    async function readNext() {
+      while (live && next < restorePlan.length) {
+        const path = restorePlan[next++]
+        const result = await list(path).catch(() =>
+          ({ ok: false as const, message: 'The folder could not be loaded.' }))
+        if (!live) return
+        ready.set(path, result)
+        remaining--
+        if (released || !remaining) publish()
+      }
+    }
+    for (let i = 0; i < Math.min(4, restorePlan.length); i++) void readNext()
+    return () => { live = false; window.clearTimeout(timeout) }
+  }, [bridge, projectId, explorerVisible, restorePlan])
 
   // Keep the same file painted during a live reload, but never carry a preview into another file or project.
   const previewIdentity = projectId && active && root?.ok ? documentKey(projectId, active) : undefined
@@ -160,20 +233,39 @@ export function useEditorProjectFiles(
         delete nextDirty[relative]
         const nextDirectories = { ...previous.directories, [relative]: result }
         const treePrefix = relative ? `${relative}/` : ''
+        const directoriesComplete = !result.ok || !result.value.limited || result.value.entries.at(-1)?.kind === 'file'
         const children = new Set(result.ok ? result.value.entries.filter(entry => entry.kind === 'directory').map(entry => entry.name) : [])
         for (const path of new Set([...Object.keys(nextDirectories), ...Object.keys(nextDirty)])) {
           if (path === relative || !path.startsWith(treePrefix)) continue
-          if (!children.has(path.slice(treePrefix.length).split('/')[0])) {
+          if (directoriesComplete && !children.has(path.slice(treePrefix.length).split('/')[0])) {
             delete nextDirectories[path]
             delete nextDirty[path]
           }
         }
-        return { ...previous, dirty: nextDirty, directories: nextDirectories }
+        const reveal = previous.revealPath
+        const foundOrExhausted = reveal && parentFolder(reveal) === relative &&
+          (!result.ok || !result.value.limited || result.value.entries.some(entry => entry.name === reveal.slice(treePrefix.length)))
+        return { ...previous, dirty: nextDirty, directories: nextDirectories, revealPath: foundOrExhausted ? undefined : reveal }
       })
     }
-    void bridge.listDirectory(projectId, relative).then(remember, () => remember({ ok: false, message: 'The folder could not be loaded.' }))
+    const list = (after?: DirectoryListing['entries'][number]) => bridge.listDirectory(projectId, relative, after)
+    async function readPages() {
+      const listing = await list(appendPage?.entries.at(-1))
+      if (!live || !listing.ok) return listing
+      const entries = appendPage ? [...appendPage.entries, ...listing.value.entries] : listing.value.entries
+      let limited = listing.value.limited
+      // A watch refresh revalidates the previously visible pages, without dropping the scroll position.
+      while (live && limited && entries.length < refreshCount) {
+        const more = await list(entries.at(-1))
+        if (!more.ok) return more
+        entries.push(...more.value.entries)
+        limited = more.value.limited
+      }
+      return { ok: true as const, value: { entries, limited } }
+    }
+    void readPages().then(remember, () => remember({ ok: false, message: 'The folder could not be loaded.' }))
     return () => { live = false }
-  }, [bridge, projectId, revision, requestedDirectory, requestVersion])
+  }, [bridge, projectId, revision, requestedDirectory, requestVersion, appendPage, refreshCount])
 
   useEffect(() => {
     if (!bridge || !projectId || !active || !previewKey) return
@@ -190,7 +282,7 @@ export function useEditorProjectFiles(
       }
       void bridge.readImage(projectId, active).then(rememberImage, () => rememberImage({ ok: false, message: 'The image could not be loaded.' }))
     } else {
-      void bridge.readDocument(projectId, active).then(remember, () => remember({ ok: false, message: 'The file could not be loaded.' }))
+      void bridge.readDocument(projectId, active, 'editor-preview').then(remember, () => remember({ ok: false, message: 'The file could not be loaded.' }))
     }
     return () => { live = false }
   }, [bridge, projectId, active, previewKey])
@@ -198,7 +290,10 @@ export function useEditorProjectFiles(
   const [notice, setNotice] = useState<{ projectId: string; message: string }>()
 
   function updateExpansion(change: (expanded: string[]) => string[]) {
-    if (projectId) setExpansions(previous => ({ ...previous, [projectId]: change(previous[projectId] ?? defaultExpansion) }))
+    if (projectId) onChangeProjectTabs(projectId, session => {
+      const next = change(session.expanded ?? defaultExpansion)
+      return { ...session, expanded: next.length === 1 && next[0] === '' ? undefined : next }
+    })
   }
 
   function expandToEntry(relative: string, folder: boolean): boolean {
@@ -207,10 +302,13 @@ export function useEditorProjectFiles(
     const parts = directory ? directory.split('/') : []
     const parents = ['', ...parts.map((_, index) => parts.slice(0, index + 1).join('/'))]
     const missing = parents.filter(path => !expanded.includes(path))
-    if (expanded.length + missing.length > maxExpanded) {
+    if (expanded.length + missing.length > maxExpandedFolders) {
       setNotice({ projectId, message: 'Collapse a folder before expanding another.' })
       return false
     }
+    const parent = directories[parentFolder(relative)]
+    const missingEntry = relative && (!parent?.ok || !parent.value.entries.some(entry => entry.name === relative.split('/').at(-1)))
+    if (missingEntry) setSnapshot(previous => previous.projectId !== projectId || previous.revealPath === relative ? previous : { ...previous, revealPath: relative })
     if (missing.length) updateExpansion(previous => [...new Set([...parents, ...previous])])
     setNotice(undefined)
     return true
@@ -219,7 +317,7 @@ export function useEditorProjectFiles(
   function expandFolder(relative: string): boolean {
     if (!projectId) return false
     if (expanded.includes(relative)) return true
-    if (expanded.length >= maxExpanded) {
+    if (expanded.length >= maxExpandedFolders) {
       setNotice({ projectId, message: 'Collapse a folder before expanding another.' })
       return false
     }
@@ -228,12 +326,24 @@ export function useEditorProjectFiles(
     return true
   }
 
+  const loadMore = useCallback((relative: string) => {
+    if (!projectId) return
+    setSnapshot(previous => {
+      const result = previous.directories[relative]
+      if (previous.projectId !== projectId || !result?.ok || !result.value.limited) return previous
+      const wanted = result.value.entries.length + directoryPageSize
+      return previous.pageLimits[relative] === wanted ? previous : { ...previous, pageLimits: { ...previous.pageLimits, [relative]: wanted } }
+    })
+  }, [projectId])
+
   function toggleFolder(relative: string) {
     if (!projectId) return
     if (expanded.includes(relative)) {
       updateExpansion(previous => previous.filter(item => !withinBranch(item, relative)))
       setSnapshot(previous => ({
         ...previous,
+        revealPath: undefined,
+        pageLimits: Object.fromEntries(Object.entries(previous.pageLimits).filter(([id]) => !withinBranch(id, relative))),
         directories: Object.fromEntries(Object.entries(previous.directories)
           .filter(([id]) => id === '' || !withinBranch(id, relative))),
         dirty: Object.fromEntries(Object.entries(previous.dirty)
@@ -278,7 +388,7 @@ export function useEditorProjectFiles(
   }
 
   function retry() {
-    setSnapshot(previous => emptySnapshot(previous.projectId, previous.revision + 1))
+    setSnapshot(previous => emptySnapshot(previous.projectId, previous.revision + 1, current?.expanded))
     setWatchFailure(undefined)
     setNotice(undefined)
   }
@@ -305,6 +415,7 @@ export function useEditorProjectFiles(
       const relative = entry.key.slice(prefix.length)
       return folder ? !withinBranch(relative, source) : relative !== source
     }))
+    setSnapshot(previous => previous.projectId !== projectId ? previous : { ...previous, revealPath: destination })
     invalidateDirectories(parentFolder(source), parentFolder(destination))
   }
 
@@ -328,10 +439,10 @@ export function useEditorProjectFiles(
     updateExpansion(previous => {
       const expandedParents = parent ? ['', ...parent.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/'))] : ['']
       if (folder) expandedParents.push(relative)
-      return [...new Set([...expandedParents, ...previous])].slice(0, maxExpanded)
+      return [...new Set([...expandedParents, ...previous])].slice(0, maxExpandedFolders)
     })
     setSnapshot(previous => previous.projectId !== projectId ? previous : {
-      ...previous, dirty: { ...previous.dirty, [parent]: (Object.hasOwn(previous.dirty, parent) ? previous.dirty[parent] : 0) + 1 },
+      ...previous, revealPath: relative, dirty: { ...previous.dirty, [parent]: (Object.hasOwn(previous.dirty, parent) ? previous.dirty[parent] : 0) + 1 },
     })
     if (!folder) openFile(relative)
   }
@@ -357,8 +468,8 @@ export function useEditorProjectFiles(
   }
 
   return {
-    active, directories, expanded, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument, invalidateDocuments,
-    root,
+    active, directories, expanded, loadMore, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument, invalidateDocuments,
+    root, treeReady: currentSnapshot.treeReady,
     content: previewIdentity === lastIdentity ? preview.result : undefined,
     image: previewIdentity === lastIdentity ? preview.image : undefined,
     notice: notice?.projectId === projectId ? notice.message : undefined,

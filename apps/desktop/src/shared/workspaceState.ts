@@ -14,6 +14,8 @@ export interface ProjectTabs {
   projectId: string
   tabs: string[]
   active: string | null
+  /** Omitted for the default (open root); [] explicitly means the root is closed. */
+  expanded?: string[]
 }
 
 export interface WorkspaceState {
@@ -24,6 +26,7 @@ export interface WorkspaceState {
 }
 
 export const maxWorkspaceTabs = 64
+export const maxExpandedFolders = 16
 export const maxWorkspaceProjects = 32
 export const maxPanelWidth = 4096
 export const defaultWorkspaceLayout: WorkspaceLayout = {

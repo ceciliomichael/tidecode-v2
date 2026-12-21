@@ -1,5 +1,5 @@
 import {
-  defaultWorkspaceLayout, maxPanelWidth, maxWorkspaceProjects, maxWorkspaceTabs,
+  defaultWorkspaceLayout, maxExpandedFolders, maxPanelWidth, maxWorkspaceProjects, maxWorkspaceTabs,
   type ProjectTabs, type WorkspaceState,
 } from '../../src/shared/workspaceState'
 import { readProfileFile, writeProfileFile } from './profileStorage'
@@ -33,6 +33,23 @@ function serialize(state: WorkspaceState) {
   return JSON.stringify({ version: 1, ...state }) + '\n'
 }
 
+function expandedRefs(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  if (!value.length) return []
+  const refs = new Set(value.slice(0, maxExpandedFolders).filter((ref): ref is string => ref === '' || tabRef(ref)))
+  // Only restore visible branches: every ancestor, including the root, must be open.
+  if (!refs.has('')) return undefined
+  const expanded = [...refs].filter(ref => {
+    let parent = ref
+    while (parent.includes('/')) {
+      parent = parent.slice(0, parent.lastIndexOf('/'))
+      if (!refs.has(parent)) return false
+    }
+    return true
+  })
+  return expanded.length === 1 ? undefined : expanded
+}
+
 function normalize(value: unknown, known: ReadonlySet<string>): WorkspaceState {
   const state = object(value)
   const layout = object(state.layout)
@@ -42,7 +59,8 @@ function normalize(value: unknown, known: ReadonlySet<string>): WorkspaceState {
   const normalized: WorkspaceState = {
     view: state.view === 'editor' ? 'editor' : 'chat',
     layout: {
-      editorSection: section === null || section === 'search' || section === 'source-control' ? section : defaults.editorSection,
+      // Sidebar tabs are session-only; keep an explicitly collapsed sidebar.
+      editorSection: section === null ? null : defaults.editorSection,
       editorSidebarWidth: width(layout.editorSidebarWidth, 180, defaults.editorSidebarWidth),
       editorChatOpen: typeof layout.editorChatOpen === 'boolean' ? layout.editorChatOpen : defaults.editorChatOpen,
       editorChatWidth: typeof layout.editorChatWidth === 'number' && Number.isFinite(layout.editorChatWidth)
@@ -80,11 +98,16 @@ function normalize(value: unknown, known: ReadonlySet<string>): WorkspaceState {
         if (tab !== active) remaining -= size
       }
     }
-    if (!project.tabs.length) continue
-    project.active ??= project.tabs[0]
+    project.active ??= project.tabs[0] ?? null
     // Account for the active path when the earlier active candidate could not be restored.
-    const cost = Buffer.byteLength(JSON.stringify(project)) + 1
+    let cost = Buffer.byteLength(JSON.stringify(project)) + 1
     if (cost > bytesLeft) continue
+    const expanded = expandedRefs(snapshot.expanded)
+    if (expanded && cost + Buffer.byteLength(JSON.stringify({ expanded })) <= bytesLeft) {
+      project.expanded = expanded
+      cost = Buffer.byteLength(JSON.stringify(project)) + 1
+    }
+    if (!project.tabs.length && project.expanded === undefined) continue
     normalized.projectTabs.push(project)
     bytesLeft -= cost
     if (normalized.projectTabs.length >= maxWorkspaceProjects) break

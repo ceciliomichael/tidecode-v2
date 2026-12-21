@@ -21,10 +21,10 @@ export interface GitChanges {
   limited: boolean
 }
 
-export type GitSnapshot =
+export type GitSnapshot<History = GitCommit[]> =
   | { kind: 'not-repository' | 'git-unavailable' }
   | ({ kind: 'repository'; branch: string; head: string; hasRemote: boolean; upstream: string;
-      canPush: boolean; canOpenPullRequest: boolean; history: GitCommit[] } & GitChanges)
+      canPush: boolean; canOpenPullRequest: boolean; historyKey?: string; history: History } & GitChanges)
 
 export type GitDiffRequest =
   | { kind: 'staged' | 'unstaged'; path: string }

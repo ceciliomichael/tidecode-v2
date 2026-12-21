@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -163,7 +164,7 @@ function DiffBody({
 }: DiffBodyProps) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<{
-    engine: typeof Monaco;
+
     editor: Monaco.editor.IStandaloneDiffEditor;
     original: Monaco.editor.ITextModel;
     modified: Monaco.editor.ITextModel;
@@ -197,12 +198,13 @@ function DiffBody({
       ),
     [label, first, contextLines, mode, hideUnchangedRegions, lineNumberDigits],
   );
-  const status = useViewerEngine(host, (engine, element) => {
-    const original = engine.editor.createModel(oldContent, "plaintext");
-    const modified = engine.editor.createModel(newContent, "plaintext");
+  const sources = useMemo(() => [oldContent, newContent], [oldContent, newContent]);
+  const status = useViewerEngine(host, resolved, sources, (engine, element, lang) => {
+    const original = engine.editor.createModel(oldContent, lang);
+    const modified = engine.editor.createModel(newContent, lang);
     const editor = engine.editor.createDiffEditor(element, options(element));
     editor.setModel({ original, modified });
-    instance.current = { engine, editor, original, modified };
+    instance.current = { editor, original, modified };
     const a = editor.getOriginalEditor(),
       b = editor.getModifiedEditor();
     const resize = () =>
@@ -223,28 +225,23 @@ function DiffBody({
       attachEditorScrollbars(b, b.getDomNode()!),
     ];
     resize();
-    return () => {
-      element.removeAttribute("data-diff-scrolled");
-      subscriptions.forEach((subscription) => subscription.dispose());
-      scrollbars.forEach((scroll) => scroll.dispose());
-      editor.dispose();
-      original.dispose();
-      modified.dispose();
-      instance.current = null;
+    return {
+      models: [original, modified],
+      dispose() {
+        element.removeAttribute("data-diff-scrolled");
+        subscriptions.forEach((subscription) => subscription.dispose());
+        scrollbars.forEach((scroll) => scroll.dispose());
+        editor.dispose();
+        original.dispose();
+        modified.dispose();
+        instance.current = null;
+      },
     };
   });
   useEffect(() => {
     const view = instance.current;
     if (status !== "ready" || !view || !host.current) return;
-    const lang = view.engine.languages
-      .getLanguages()
-      .some((item) => item.id === resolved)
-      ? resolved
-      : "plaintext";
-    for (const model of [view.original, view.modified]) {
-      if (model.getLanguageId() !== lang)
-        view.engine.editor.setModelLanguage(model, lang);
-    }
+
     updateViewerModel(view.original, oldContent);
     updateViewerModel(view.modified, newContent);
     view.editor.updateOptions({
@@ -257,7 +254,7 @@ function DiffBody({
         view.editor.getModifiedEditor().getContentHeight(),
       ),
     );
-  }, [status, oldContent, newContent, resolved, options]);
+  }, [status, oldContent, newContent, options]);
   return (
     <div className={codeStyles.viewer} data-viewer-status={status}>
       {status !== "ready" &&

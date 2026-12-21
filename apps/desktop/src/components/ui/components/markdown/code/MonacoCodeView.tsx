@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type * as Monaco from "monaco-editor";
 import { useViewerEngine } from "../../code-editor/internal/useViewerEngine";
 import {
@@ -46,8 +46,9 @@ export const MonacoCodeView = function MonacoCodeView(
     decorations: Monaco.editor.IEditorDecorationsCollection;
   } | null>(null);
   const [height, setHeight] = useState(24);
-  const status = useViewerEngine(host, (engine, element) => {
-    const model = engine.editor.createModel(code, "plaintext");
+  const sources = useMemo(() => [code], [code]);
+  const status = useViewerEngine(host, highlight ? language : "plaintext", sources, (engine, element, lang) => {
+    const model = engine.editor.createModel(code, lang);
     const editor = engine.editor.create(element, {
       ...viewerOptions(element, lineNumbers, wrap),
       model,
@@ -60,25 +61,22 @@ export const MonacoCodeView = function MonacoCodeView(
       setHeight(event.contentHeight);
     });
     setHeight(editor.getContentHeight());
-    return () => {
-      size.dispose();
-      scrollbars.dispose();
-      editor.dispose();
-      model.dispose();
-      instance.current = null;
+    return {
+      models: [model],
+      dispose() {
+        size.dispose();
+        scrollbars.dispose();
+        editor.dispose();
+        model.dispose();
+        instance.current = null;
+      },
     };
   });
   useEffect(() => {
     const view = instance.current;
     if (status !== "ready" || !view || !host.current) return;
     const { editor, engine, model, decorations } = view;
-    const languageId =
-      highlight &&
-      engine.languages.getLanguages().some((item) => item.id === language)
-        ? language
-        : "plaintext";
-    if (model.getLanguageId() !== languageId)
-      engine.editor.setModelLanguage(model, languageId);
+
     updateViewerModel(model, code);
     editor.updateOptions({
       ...viewerOptions(host.current, lineNumbers, wrap),

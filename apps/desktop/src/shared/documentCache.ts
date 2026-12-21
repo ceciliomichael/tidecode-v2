@@ -13,7 +13,7 @@ interface RecentDocument {
 
 export function retainDocument(entries: RecentDocument[], key: string, document?: ProjectDocument) {
   const remaining = entries.filter(entry => entry.key !== key)
-  if (!document || sourceBytes(document.text) > recentDocumentBytes) return remaining
+  if (!document || document.largePreview || sourceBytes(document.text) > recentDocumentBytes) return remaining
   const next = [{ key, document }, ...remaining]
   let used = 0
   return next.slice(0, recentDocumentLimit).filter(entry => {

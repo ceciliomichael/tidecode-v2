@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('tidecodeAppearance', {
 })
 
 const projects: ProjectWorkspaceBridge = {
-  gitSnapshot: id => ipcRenderer.invoke('tidecode:projects:git-snapshot', id),
+  gitSnapshot: (id, knownHistory) => ipcRenderer.invoke('tidecode:projects:git-snapshot', id, knownHistory),
   gitBranch: id => ipcRenderer.invoke('tidecode:projects:git-branch', id),
   gitCommitFiles: (id, commit) => ipcRenderer.invoke('tidecode:projects:git-commit-files', id, commit),
   gitDiff: (id, request) => ipcRenderer.invoke('tidecode:projects:git-diff', id, request),
@@ -22,7 +22,7 @@ const projects: ProjectWorkspaceBridge = {
   pickProject: () => ipcRenderer.invoke('tidecode:projects:pick'),
   saveProject: token => ipcRenderer.invoke('tidecode:projects:save', token),
   cancelProject: async token => { await ipcRenderer.invoke('tidecode:projects:cancel', token) },
-  listDirectory: (id, relative) => ipcRenderer.invoke('tidecode:projects:directory', id, relative),
+  listDirectory: (id, relative, after) => ipcRenderer.invoke('tidecode:projects:directory', id, relative, after),
   readTextFile: (id, relative) => ipcRenderer.invoke('tidecode:projects:file', id, relative),
   watchDirectories: (id, subscription, directories) => ipcRenderer.invoke('tidecode:projects:watch', id, subscription, directories),
   stopWatching: async subscription => { await ipcRenderer.invoke('tidecode:projects:unwatch', subscription) },
@@ -40,7 +40,7 @@ const projects: ProjectWorkspaceBridge = {
   recycleFile: (id, token, confirmedName) => ipcRenderer.invoke('tidecode:projects:recycle-file', id, token, confirmedName),
   createEntry: (id, folder, name, directory) => ipcRenderer.invoke('tidecode:projects:create-entry', id, folder, name, directory),
   readImage: (id, relative) => ipcRenderer.invoke('tidecode:projects:image', id, relative),
-  readDocument: (id, relative) => ipcRenderer.invoke('tidecode:projects:document', id, relative),
+  readDocument: (id, relative, purpose) => ipcRenderer.invoke('tidecode:projects:document', id, relative, purpose),
   saveDocument: (id, relative, expected, text) => ipcRenderer.invoke('tidecode:projects:save-document', id, relative, expected, text),
 }
 
