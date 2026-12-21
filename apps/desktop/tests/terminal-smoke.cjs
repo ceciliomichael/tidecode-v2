@@ -291,7 +291,7 @@ async function run() {
   assert.equal(await editor(), false)
   assert.ok(await js(() => Boolean(document.querySelector('header button[aria-label="Terminal"]'))))
   await label('Source Control')
-  assert.ok(await js(() => Boolean(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control preview"]'))))
+  assert.ok(await js(() => Boolean(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]'))))
   await label('Diff')
   assert.ok(await js(() => document.querySelector('[aria-label="Diff panel"]').innerText.includes('Workspace changes are not connected yet.')))
   assert.ok(!await js(() => document.querySelector('[aria-label="Source Control panel"]')))

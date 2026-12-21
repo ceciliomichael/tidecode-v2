@@ -227,7 +227,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         onSettings={openSettings} onNewChat={() => setDialog('newChat')} onHistory={() => setDialog('history')}
         chatViewActions={<ChatWorkspacePanelActions active={chatTool}
           onToggle={panel => setChatTool(previous => previous === panel ? null : panel)} />}
-        chatSidePanel={chatTool && <ChatWorkspacePanel tool={chatTool} onClose={() => setChatTool(null)} />}
+        chatSidePanel={chatTool ? (hasDraft, refresh) => <ChatWorkspacePanel tool={chatTool} projectId={editorProject?.id}
+          hasDraft={hasDraft} onFilesChanged={refresh} onClose={() => setChatTool(null)} /> : null}
         renderHeader={actions => <ChatHeader
           key={chat.active?.id ?? 'new'}
           actions={actions}

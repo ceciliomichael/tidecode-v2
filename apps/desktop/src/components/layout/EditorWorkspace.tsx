@@ -26,7 +26,9 @@ import { WorkspaceAssetPreview } from './WorkspaceAssetPreview'
 import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
-import { SourceControlMock } from '../source-control/SourceControlMock'
+import { SourceControlPanel } from '../source-control/SourceControlPanel'
+import { GitFileDiff } from '../source-control/GitFileDiff'
+import type { GitDiffRequest } from '../../shared/projectGit'
 import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
 import type { editor as Monaco } from 'monaco-editor'
 import { TerminalPanel } from './TerminalPanel'
@@ -66,7 +68,7 @@ interface EditorWorkspaceProps {
   renderHeader: (actions: ReactNode) => ReactNode
   children: ReactNode
   chatViewActions: ReactNode
-  chatSidePanel: ReactNode
+  chatSidePanel: ((guard: (paths?: readonly string[]) => boolean, refresh: (paths?: string[]) => void) => ReactNode) | null
   layout: WorkspaceLayout
   onLayoutChange: (patch: Partial<WorkspaceLayout>) => void
   projectTabs: ProjectTabs[]
@@ -130,6 +132,28 @@ export function EditorWorkspace({
     onHeight: setTerminalHeight }
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
   const openProjectId = enabled && !hidden ? project?.id ?? null : null
+  const [branchInfo, setBranchInfo] = useState<{ id: string; name: string | null }>()
+  const [branchRevision, setBranchRevision] = useState(0)
+  useEffect(() => {
+    const bridge = window.tidecodeProjects
+    if (!openProjectId || !bridge) return
+    let current = true
+    let pending = false
+    const update = () => {
+      if (pending) return
+      pending = true
+      void bridge.gitBranch(openProjectId).then(result => {
+        if (current) setBranchInfo({ id: openProjectId, name: result.ok ? result.value : null })
+      }, () => {
+        if (current) setBranchInfo({ id: openProjectId, name: null })
+      }).finally(() => { pending = false })
+    }
+    update()
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') update() }, 8_000)
+    window.addEventListener('focus', update)
+    return () => { current = false; clearInterval(timer); window.removeEventListener('focus', update) }
+  }, [openProjectId, branchRevision])
+  const branchName = branchInfo?.id === openProjectId ? branchInfo.name : null
   const canWarmEditor = Boolean(openProjectId)
   useEffect(() => {
     if (!canWarmEditor) return
@@ -181,6 +205,20 @@ export function EditorWorkspace({
   }
   const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
   const [activeDiagram, setActiveDiagram] = useState<string>()
+  const [gitDiffTabs, setGitDiffTabs] = useState<{ id: string; projectId: string; request: GitDiffRequest }[]>([])
+  const [activeGitDiff, setActiveGitDiff] = useState<string>()
+  const [foldGitContext, setFoldGitContext] = useState(false)
+  const gitTabs = gitDiffTabs.filter(tab => tab.projectId === openProjectId)
+  const gitDiff = gitTabs.find(tab => tab.id === activeGitDiff)
+  const breadcrumbFile = gitDiff?.request.path ?? active
+  function openGitDiff(request: GitDiffRequest) {
+    if (!openProjectId) return
+    const id = 'git-diff:' + JSON.stringify([openProjectId, request])
+    setGitDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { id, projectId: openProjectId, request }])
+    setActiveDiagram(undefined)
+    previews.deselect()
+    setActiveGitDiff(id)
+  }
   const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
   const closeDiagram = useCallback((id: string) => {
     setDiagramTabs(current => current.some(tab => tab.id === id) ? current.filter(tab => tab.id !== id) : current)
@@ -189,6 +227,7 @@ export function EditorWorkspace({
   const openDiagram = useCallback((id: string, label: string) => {
     setDiagramTabs(current => current.some(tab => tab.id === id) ? current : [...current, { id, label }])
     setActiveDiagram(id)
+    setActiveGitDiff(undefined)
   }, [])
   const diagramHost = useMemo(() => ({
     activeId: maximized ? undefined : activeDiagram,
@@ -197,15 +236,15 @@ export function EditorWorkspace({
   const tree = useMemo(() => project && root?.ok ? [folderNode('', project.name, directories)] : [], [project, root, directories])
   const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, rowClass: styles.explorerRow })
   function revealBreadcrumb(path: string, folder: boolean) {
-    if (!openProjectId || !active) return
+    if (!openProjectId || !breadcrumbFile) return
     if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
     if (!expandToEntry(path, folder)) return
     selection.select(path)
-    setBreadcrumbReveal({ projectId: openProjectId, file: active, path })
+    setBreadcrumbReveal({ projectId: openProjectId, file: breadcrumbFile, path })
   }
   useLayoutEffect(() => {
     if (!breadcrumbReveal) return
-    if (breadcrumbReveal.projectId !== openProjectId || breadcrumbReveal.file !== active || section !== 'explorer') {
+    if (breadcrumbReveal.projectId !== openProjectId || breadcrumbReveal.file !== breadcrumbFile || section !== 'explorer') {
       setBreadcrumbReveal(undefined)
       return
     }
@@ -214,11 +253,12 @@ export function EditorWorkspace({
       row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       setBreadcrumbReveal(undefined)
     }
-  }, [active, breadcrumbReveal, openProjectId, section, tree, expanded])
+  }, [breadcrumbFile, breadcrumbReveal, openProjectId, section, tree, expanded])
 
   function selectFile(id: string) {
     setSearchJump(undefined)
     setActiveDiagram(undefined)
+    setActiveGitDiff(undefined)
     previews.deselect()
     selection.select(id)
     openFile(id)
@@ -229,6 +269,11 @@ export function EditorWorkspace({
   }
   const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
     onSaved: documentSaved, onClose: id => { previews.close(id); setRasterPage(id, id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+  const hasGitDraft = (paths?: readonly string[]) => !!project && file.hasProjectDraft(project.id, paths)
+  function refreshAfterGit(paths?: string[]) {
+    if (openProjectId) invalidateDocuments(openProjectId, paths ?? tabs)
+    retry()
+  }
   async function applyProjectReplace(request: ProjectReplaceRequest, paths: string[]) {
     const projectId = openProjectId
     const bridge = window.tidecodeProjects
@@ -277,12 +322,12 @@ export function EditorWorkspace({
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
-  const breadcrumbPath = previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
+  const breadcrumbPath = gitDiff?.request.path ?? previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
   const previewKind = active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
 
   function toggleFilePreview(event: KeyboardEvent<HTMLElement>) {
-    if (activeDiagram || !previewKind || !active) return
+    if (activeDiagram || gitDiff || !previewKind || !active) return
     if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
         event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
     event.preventDefault()
@@ -298,8 +343,12 @@ export function EditorWorkspace({
     }
   }
   const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file" />
-  const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0
+  const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0 || gitTabs.length > 0
   function selectEditorTab(id: string) {
+    if (id.startsWith('git-diff:')) {
+      setActiveDiagram(undefined); previews.deselect(); setActiveGitDiff(id); return
+    }
+    setActiveGitDiff(undefined)
     if (id.startsWith('diagram-preview:')) { setActiveDiagram(id.slice('diagram-preview:'.length)); return }
     setActiveDiagram(undefined)
     const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
@@ -309,6 +358,11 @@ export function EditorWorkspace({
     previews.show(preview.source)
   }
   function closeEditorTab(id: string) {
+    if (id.startsWith('git-diff:')) {
+      setGitDiffTabs(current => current.filter(tab => tab.id !== id))
+      setActiveGitDiff(current => current === id ? undefined : current)
+      return
+    }
     if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); return }
     const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
     if (preview) previews.close(preview.source)
@@ -398,7 +452,9 @@ export function EditorWorkspace({
           </>}
           {section === 'search' && <WorkspaceSearchPanel key={openProjectId ?? 'none'}
             projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />}
-          {section === 'source-control' && <SourceControlMock key={openProjectId ?? 'demo'} />}
+          {section === 'source-control' && <SourceControlPanel key={openProjectId ?? 'none'} projectId={openProjectId ?? undefined}
+            hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff}
+            onRepositoryChanged={() => setBranchRevision(value => value + 1)} />}
         </div>
         <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
           onResizePreview={setSidebarDragWidth} onResize={width => {
@@ -421,8 +477,13 @@ export function EditorWorkspace({
             }), ...diagramTabs.map(({ id, label }) => ({
               id: 'diagram-preview:' + id, label, accessibleLabel: label + ' (Diagram preview)',
               icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
-            }))]}
-              value={activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active}
+            })), ...gitTabs.map(({ id, request }) => {
+              const label = request.path.split('/').at(-1) ?? request.path
+              const labelKind = request.kind === 'commit' ? request.commit.slice(0, 7) : request.kind
+              return { id, label, accessibleLabel: label + ' (' + labelKind + ' diff)',
+                tooltip: projectAbsolutePath(project, request.path) + ' (' + labelKind + ' diff)', icon: <WorkspaceFileIcon filename={label} /> }
+            })]}
+              value={gitDiff?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)}
               onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
@@ -439,8 +500,10 @@ export function EditorWorkspace({
                   </span>
                 })}
               </div>
+              {gitDiff && <Button className={styles.gitFoldToggle} size="sm" variant="ghost" aria-pressed={foldGitContext}
+                onClick={() => setFoldGitContext(value => !value)}>Hide unchanged lines</Button>}
             </div>}
-          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram)}>
+          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram || gitDiff)}>
             {file.error && <div className={styles.documentIssue} role="alert">
               <span>{file.error}</span>
               {!file.conflict && <Button size="sm" variant="ghost" onClick={file.retrySave}>Retry save</Button>}
@@ -459,18 +522,20 @@ export function EditorWorkspace({
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
                     }} wordWrap={wordWrap} showToolbar={false}
-                    showStatusBar={!previews.active && !activeDiagram && !maximized} statusBarTarget={statusBarTarget}
+                    showStatusBar={!previews.active && !activeDiagram && !gitDiff && !maximized} statusBarTarget={statusBarTarget}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
                 !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
-          </div> : !activeDiagram && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
-          {previews.active?.kind === 'svg' && !activeDiagram && !maximized && <WorkspaceAssetPreview
+          </div> : !activeDiagram && !gitDiff && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
+          {gitDiff && !maximized && <GitFileDiff key={gitDiff.id} projectId={gitDiff.projectId} request={gitDiff.request}
+            inTab hideUnchanged={foldGitContext} />}
+          {previews.active?.kind === 'svg' && !activeDiagram && !gitDiff && !maximized && <WorkspaceAssetPreview
             key={previews.active.projectId + ':' + previews.active.source} kind="svg"
             projectId={previews.active.projectId} source={previews.active.source} path={previews.active.path}
             sourceText={file.text} onSelect={previews.page} />}
-          {previews.active?.kind === 'markdown' && !activeDiagram && !maximized && file.text !== undefined &&
+          {previews.active?.kind === 'markdown' && !activeDiagram && !gitDiff && !maximized && file.text !== undefined &&
             <WorkspaceFilePreview key={filePreviewTabId(previews.active)} text={file.text} />}
           {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
         </main>
@@ -486,7 +551,7 @@ export function EditorWorkspace({
         {enabled && renderHeader(editorActions)}
         <DiagramTabHost.Provider value={enabled ? diagramHost : null}>{children}</DiagramTabHost.Provider>
       </section>
-      {!enabled && chatSidePanel}
+      {!enabled && chatSidePanel?.(hasGitDraft, refreshAfterGit)}
       {terminals.decks.map(deck => {
         const current = terminalProject === deck.project.id && deck.visible
         return <div key={deck.project.id} className={styles.terminalSlot} hidden={!current}>
@@ -499,7 +564,11 @@ export function EditorWorkspace({
           hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
       </div>}
     </div>
-    {enabled && <footer className={styles.workspaceStatus} ref={setStatusBarTarget} aria-label="Editor status" />}
+    {enabled && <footer className={styles.workspaceStatus} ref={setStatusBarTarget} aria-label="Editor status">
+      {branchName && <span className={styles.gitBranch} title={branchName} aria-label={'Git branch: ' + branchName}>
+        <GitBranch size={13} aria-hidden="true" /><span>{branchName}</span>
+      </span>}
+    </footer>}
       {confirmReload?.projectId === openProjectId && confirmReload?.relative === active && <Dialog open role="alertdialog" title="Discard local file edits?" size="sm" hideClose
         description="This reloads the current file from disk and discards your unsaved changes."
         onOpenChange={open => { if (!open) setConfirmReload(undefined) }}

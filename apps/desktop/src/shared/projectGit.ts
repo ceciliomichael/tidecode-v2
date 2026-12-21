@@ -1,0 +1,54 @@
+export interface GitFile {
+  path: string
+  status: 'A' | 'M' | 'D' | 'R' | 'U'
+  previousPath?: string
+  untracked?: boolean
+}
+
+export interface GitCommit {
+  id: string
+  parents: string[]
+  subject: string
+  body: string
+  author: string
+  authoredAt: string
+}
+
+export interface GitChanges {
+  staged: GitFile[]
+  unstaged: GitFile[]
+  version: string
+  limited: boolean
+}
+
+export type GitSnapshot =
+  | { kind: 'not-repository' | 'git-unavailable' }
+  | ({ kind: 'repository'; branch: string; head: string; hasRemote: boolean; upstream: string;
+      canPush: boolean; canOpenPullRequest: boolean; history: GitCommit[] } & GitChanges)
+
+export type GitDiffRequest =
+  | { kind: 'staged' | 'unstaged'; path: string }
+  | { kind: 'commit'; commit: string; path: string }
+
+export interface GitDiff {
+  before: string
+  after: string
+}
+
+export interface GitDiscardReview {
+  version: string
+  paths: string[]
+}
+
+export type GitCommitStep = 'commit' | 'push' | 'pull-request'
+
+export type GitAction =
+  | { kind: 'stage' | 'unstage' | 'discard'; paths: string[]; version: string }
+  | { kind: 'commit'; message: string; branch: string; step: GitCommitStep; version: string }
+  | { kind: 'fetch' | 'pull' | 'push' }
+
+export interface GitActionResult {
+  message: string
+  committed?: boolean
+  pullRequest?: string
+}

@@ -196,7 +196,7 @@
     "components/markdown/code/MonacoCodeView.tsx": "a96525e3e8972a983561b6059f05fd45c9fbd1d5b639c440500058ab2818b8f2",
     "components/overlay-scrollbars/internal/scrollAdapter.ts": "f22d6e9fe861395e6041f35405b3d8a12543c73e52f61ee14aee06524bc20826",
     "components/diff-viewer/DiffViewer.module.css": "ff65d891ecad1a3dc35a88d6e8d8c727f30998069c966bc6a939ab2c23d04613",
-    "components/diff-viewer/DiffViewer.tsx": "70b3db26650f91db63a84e269eecb330cfa516f919dac56fde5bfa0f2795d2e0",
+    "components/diff-viewer/DiffViewer.tsx": "86726b8db195e51524e5575d50b4f3397b47e2aa07c39ed95a17724ba4880b7c",
     "components/diff-viewer/DiffHeader.module.css": "0f03042dcd600cbc2e435c6ed0c452e537273b34c6f68ac3a2621b3a6c7ad049",
     "components/diff-viewer/DiffHeader.tsx": "7193f82ef8d9bdeec253199d3e385fe280fb28e597b7460f961d55ec798c3b9b",
     "components/diff-viewer/diffOptions.ts": "a4abe6c524cf5b27440bff993dcb1ac24b78048661f44a1edb822958c170b7cd",

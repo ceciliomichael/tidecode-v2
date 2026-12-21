@@ -1,4 +1,4 @@
-import { graphRows, laneHeight, laneWidth, type Lane } from './mockSourceControl'
+import { graphRows, laneHeight, laneWidth, type Lane } from './sourceControlGraph'
 
 const x = (lane: number) => laneWidth * (lane + 1)
 const middle = laneHeight / 2

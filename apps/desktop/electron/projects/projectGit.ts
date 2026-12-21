@@ -1,0 +1,372 @@
+import { createHash } from 'node:crypto'
+import { lstat, readFile, realpath } from 'node:fs/promises'
+import path from 'node:path'
+import type { GitActionResult, GitChanges, GitCommit, GitDiffRequest, GitFile, GitSnapshot } from '../../src/shared/projectGit'
+import { decodeProjectText, inspectProjectTarget, parseProjectReference, readProjectBytes, WorkspaceAccessError } from './projectFilesystem'
+import { captureProjectFile, recycleProjectFile } from './projectTransfer'
+import { findGit, gitRunner } from './projectGitRunner'
+
+const maxChanges = 500
+const maxBatch = 500
+const maxBlob = 2 * 1024 * 1024
+const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const conflictCodes = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
+const noRepo = { kind: 'not-repository' } as const
+const noGit = { kind: 'git-unavailable' } as const
+type Run = ReturnType<typeof gitRunner>
+
+function fail(message: string): never { throw new WorkspaceAccessError(message) }
+
+function filePath(value: unknown) {
+  const parts = parseProjectReference(value)
+  if (!parts.length || parts.some(part => part.toLowerCase() === '.git')) fail('Choose a regular repository file.')
+  return parts.join('/')
+}
+
+function candidatePath(value: string) {
+  try { return filePath(value) } catch { return undefined }
+}
+
+function versionOf(...parts: (string | Buffer)[]) {
+  const hash = createHash('sha256')
+  for (const part of parts) hash.update(String(Buffer.byteLength(part)) + ':').update(part)
+  return hash.digest('hex')
+}
+
+async function repository(root: string) {
+  await inspectProjectTarget(root, [])
+  let linked = false
+  try {
+    const marker = await lstat(path.join(root, '.git'))
+    if (marker.isSymbolicLink() || !(marker.isFile() || marker.isDirectory())) return noRepo
+    linked = marker.isFile()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return noRepo
+    throw error
+  }
+  const executable = findGit()
+  if (!executable) return noGit
+  const run = gitRunner(executable, root)
+  // Do not fall back to a containing repository or an inherited Git directory.
+  const top = await run(['rev-parse', '--show-toplevel'], { opaqueError: 'Git could not open this repository. Check its ownership and configuration.' })
+  if (path.relative(root, await realpath(top.text.trimEnd())) !== '') return noRepo
+  if (linked) {
+    // A linked worktree must point back to the exact folder selected in TideCode.
+    const dir = (await run(['rev-parse', '--absolute-git-dir'], { readOnly: true })).text.trimEnd()
+    const backlink = path.join(dir, 'gitdir')
+    try {
+      const stat = await lstat(backlink)
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return noRepo
+      const pointer = (await readFile(backlink, 'utf8')).trimEnd()
+      if (!path.isAbsolute(pointer) || path.relative(path.join(root, '.git'), await realpath(pointer)) !== '') return noRepo
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return noRepo
+      throw error
+    }
+  }
+  return { kind: 'repository', run } as const
+}
+
+async function requireRepository(root: string) {
+  const repo = await repository(root)
+  if (repo.kind !== 'repository') fail(repo.kind === 'git-unavailable' ? 'Install Git to use Source Control.' : 'This folder is not a Git repository.')
+  return repo.run
+}
+
+function statusEntry(path: string, marker: string): GitFile {
+  return { path, status: marker === 'A' || marker === 'D' || marker === 'R' || marker === 'U' ? marker : 'M' }
+}
+
+async function readStatus(run: Run) {
+  // Status can invoke clean filters. Disable custom filter processes for this read;
+  // explicit Stage still follows the user's Git configuration.
+  const filters = await run(['config', '--null', '--name-only', '--get-regexp', '^filter\\.'], { allowFailure: true, readOnly: true })
+  const drivers = new Set(filters.text.split('\0').map(key => /^filter\.(.+)\.(?:clean|smudge|process|required)$/i.exec(key)?.[1]).filter(Boolean))
+  if (drivers.size > 64 || [...drivers].some(name => !name || name.length > 128 || /[=\r\n]/.test(name))) {
+    fail('The repository has filter settings TideCode cannot safely inspect.')
+  }
+  const overrides = [...drivers]
+    .flatMap(name => ['clean=', 'smudge=', 'process=', 'required=false'].flatMap(setting => ['-c', 'filter.' + name + '.' + setting]))
+  return (await run([...overrides, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'], { readOnly: true })).text
+}
+
+async function changes(run: Run, head: string): Promise<GitChanges> {
+  const [status, index] = await Promise.all([
+    readStatus(run),
+    run(['ls-files', '--stage', '-z'], { readOnly: true }),
+  ])
+  const staged: GitFile[] = []
+  const unstaged: GitFile[] = []
+  let limited = false
+  for (const row of status.split('\0')) {
+    if (!row) continue
+    const entry = candidatePath(row.slice(3))
+    if (!entry || staged.length + unstaged.length >= maxChanges) { limited = true; continue }
+    const code = row.slice(0, 2)
+    if (code === '??') unstaged.push({ path: entry, status: 'A', untracked: true })
+    else if (conflictCodes.has(code)) unstaged.push({ path: entry, status: 'U' })
+    else {
+      if (code[0] !== ' ') staged.push(statusEntry(entry, code[0]))
+      if (code[1] !== ' ') unstaged.push(statusEntry(entry, code[1]))
+    }
+  }
+  return { staged, unstaged, limited, version: versionOf(head, status, index.text) }
+}
+
+async function headOf(run: Run) {
+  const head = await run(['rev-parse', '--verify', 'HEAD^{commit}'], { allowFailure: true, readOnly: true })
+  return head.text.trim()
+}
+
+export async function gitBranch(root: string) {
+  const repo = await repository(root)
+  if (repo.kind !== 'repository') return null
+  const name = await repo.run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFailure: true, readOnly: true })
+  return name.text.trim() || 'Detached HEAD'
+}
+
+async function history(run: Run, head: string): Promise<GitCommit[]> {
+  if (!head) return []
+  const { text } = await run(['log', '-z', '--max-count=60', '--topo-order', '--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b', head, '--'], { readOnly: true })
+  const pieces = text.split('\0')
+  const commits: GitCommit[] = []
+  for (let i = 0; i + 5 < pieces.length; i += 6) {
+    const [id, parents, author, authoredAt, subject, body] = pieces.slice(i, i + 6)
+    if (!objectId.test(id)) break
+    commits.push({ id, parents: parents.split(' ').filter(parent => objectId.test(parent)), author, authoredAt,
+      subject: subject.slice(0, 300), body: body.slice(0, 1200) })
+  }
+  return commits
+}
+
+function safeRef(value: string) {
+  return /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,180}$/.test(value) &&
+    !value.includes('..') && !value.includes('//') &&
+    !value.split('/').some(part => part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock'))
+}
+
+function githubRepository(value: string) {
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?$/.exec(value)
+  if (!match || [match[1], match[2]].some(part => part === '.' || part === '..')) return undefined
+  return 'https://github.com/' + match[1] + '/' + match[2]
+}
+
+async function branchInfo(run: Run) {
+  const [branchResult, remotesResult] = await Promise.all([
+    run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFailure: true, readOnly: true }),
+    run(['remote'], { readOnly: true }),
+  ])
+  const branch = branchResult.text.trim()
+  const remotes = remotesResult.text.trim().split(/\r?\n/).filter(safeRef)
+  const config = async (key: string) => (await run(['config', '--get', key], { allowFailure: true, readOnly: true })).text.trim()
+  const configured = branch && safeRef(branch) ? await config('branch.' + branch + '.remote') : ''
+  const merge = branch && safeRef(branch) ? await config('branch.' + branch + '.merge') : ''
+  const remote = remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : ''
+  const upstreamBranch = remote === configured && merge.startsWith('refs/heads/') && safeRef(merge.slice(11)) ? merge.slice(11) : ''
+  const github = remote ? githubRepository((await run(['remote', 'get-url', '--push', remote], { allowFailure: true, readOnly: true })).text.trim()) : undefined
+  return { branch, remote, upstreamBranch, remotes, github }
+}
+
+export async function gitSnapshot(root: string): Promise<GitSnapshot> {
+  const repo = await repository(root)
+  if (repo.kind !== 'repository') return repo
+  const { run } = repo
+  const head = await headOf(run)
+  const [info, current, commits] = await Promise.all([branchInfo(run), changes(run, head), history(run, head)])
+  return { kind: 'repository', ...current, branch: info.branch, head, hasRemote: !!info.remotes.length,
+    upstream: info.upstreamBranch ? info.remote + '/' + info.upstreamBranch : '',
+    canPush: safeRef(info.branch) && !!info.remote, canOpenPullRequest: !!info.github, history: commits }
+}
+
+async function commitParents(run: Run, id: unknown) {
+  if (typeof id !== 'string' || !objectId.test(id)) return fail('Choose a valid commit from History.')
+  const commit = await run(['rev-list', '--parents', '-n', '1', id, '--'], { allowFailure: true, readOnly: true })
+  const [actual, parent] = commit.text.trim().split(' ')
+  if (!commit.ok || actual !== id) fail('This commit is no longer available.')
+  return { id, parent: objectId.test(parent ?? '') ? parent : '' }
+}
+
+export async function gitCommitFiles(root: string, commit: unknown) {
+  const run = await requireRepository(root)
+  const { id, parent } = await commitParents(run, commit)
+  const flags = ['--name-status', '-z', '-M', '--no-ext-diff', '--no-textconv']
+  const result = await run(parent ? ['diff', ...flags, parent, id, '--']
+    : ['diff-tree', '--root', '--no-commit-id', '-r', ...flags, id, '--'], { readOnly: true })
+  const pieces = result.text.split('\0')
+  const files: GitFile[] = []
+  for (let i = 0; i + 1 < pieces.length && files.length < maxChanges;) {
+    const status = pieces[i++]
+    const first = pieces[i++]
+    const renamed = status.startsWith('R') || status.startsWith('C')
+    const parsed = candidatePath(renamed ? pieces[i++] ?? '' : first)
+    if (parsed) files.push({ ...statusEntry(parsed, renamed ? 'R' : status[0]), previousPath: renamed ? candidatePath(first) : undefined })
+  }
+  return files
+}
+
+async function blob(run: Run, ref: string) {
+  const size = await run(['cat-file', '-s', ref], { allowFailure: true, readOnly: true })
+  if (!size.ok) return ''
+  if (Number(size.text.trim()) > maxBlob) fail('This file exceeds the 2 MiB diff limit.')
+  const contents = (await run(['cat-file', 'blob', ref], { maxBuffer: maxBlob, readOnly: true })).text
+  if (contents.includes('\0') || contents.includes('\uFFFD')) fail('Binary or non-UTF-8 files do not have a text diff.')
+  return contents
+}
+
+async function worktreeBytes(root: string, entry: string) {
+  try { return (await readProjectBytes(root, entry, maxBlob)).bytes }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const parent = path.posix.dirname(entry)
+      if (parent !== '.') {
+        // A vanished parent is fine, but an existing link or special file is not.
+        try { await inspectProjectTarget(root, filePath(parent).split('/')) }
+        catch (parentError) { if ((parentError as NodeJS.ErrnoException).code !== 'ENOENT') throw parentError }
+      }
+      return undefined
+    }
+    throw error
+  }
+}
+
+export async function gitDiff(root: string, request: unknown) {
+  const run = await requireRepository(root)
+  if (!request || typeof request !== 'object') fail('Select a file to compare.')
+  const input = request as GitDiffRequest
+  const entry = filePath(input.path)
+  if (input.kind === 'commit') {
+    const { id, parent } = await commitParents(run, input.commit)
+    const file = (await gitCommitFiles(root, id)).find(file => file.path === entry)
+    if (!file) fail('This file is not part of the selected commit.')
+    const [before, after] = await Promise.all([parent ? blob(run, parent + ':' + (file.previousPath ?? entry)) : '',
+      blob(run, id + ':' + entry)])
+    return { before, after }
+  }
+  if (input.kind !== 'staged' && input.kind !== 'unstaged') fail('Select a valid diff.')
+  const head = await headOf(run)
+  const current = await changes(run, head)
+  if (!current[input.kind].some(file => file.path === entry)) fail('This change is no longer present.')
+  if (input.kind === 'staged') {
+    const [before, after] = await Promise.all([head ? blob(run, head + ':' + entry) : '', blob(run, ':' + entry)])
+    return { before, after }
+  }
+  const [before, bytes] = await Promise.all([blob(run, ':' + entry), worktreeBytes(root, entry)])
+  return { before, after: bytes ? decodeProjectText(bytes) : '' }
+}
+
+function selectedPaths(input: unknown) {
+  if (!Array.isArray(input) || !input.length || input.length > maxBatch) fail('Choose up to 500 files.')
+  const paths = [...new Set(input.map(filePath))]
+  if (paths.reduce((length, entry) => length + entry.length + 3, 0) > 16_000) fail('Select a smaller group of files.')
+  return paths
+}
+
+async function discardReview(run: Run, root: string, paths: string[]) {
+  const current = await changes(run, await headOf(run))
+  const parts = [current.version]
+  const files: GitFile[] = []
+  for (const entry of paths) {
+    const file = current.unstaged.find(file => file.path === entry)
+    if (!file || file.status === 'U') fail('Only current, non-conflicting working changes can be discarded.')
+    const bytes = await worktreeBytes(root, entry)
+    parts.push(entry, bytes === undefined ? 'missing' : versionOf(bytes))
+    files.push(file)
+  }
+  return { version: versionOf(...parts), files }
+}
+
+export async function prepareGitDiscard(root: string, input: unknown) {
+  const paths = selectedPaths(input)
+  const review = await discardReview(await requireRepository(root), root, paths)
+  return { version: review.version, paths }
+}
+
+async function push(run: Run, publish = false) {
+  const info = await branchInfo(run)
+  if (!safeRef(info.branch) || !info.remote) fail('Select a branch and configure a Git remote before pushing.')
+  const target = publish ? info.branch : info.upstreamBranch || info.branch
+  await run(['push', '--no-force', '--no-follow-tags', '--recurse-submodules=no', ...(!info.upstreamBranch || publish ? ['--set-upstream'] : []),
+    info.remote, 'HEAD:refs/heads/' + target],
+  { timeout: 60_000, opaqueError: 'Push failed. Check authentication and remote history. No force push was attempted.' })
+  return { ...info, target }
+}
+
+export async function performGitAction(root: string, request: unknown, trash: (target: string) => Promise<void>): Promise<GitActionResult> {
+  if (!request || typeof request !== 'object' || typeof (request as { kind?: unknown }).kind !== 'string') fail('Invalid Source Control action.')
+  const run = await requireRepository(root)
+  const action = request as import('../../src/shared/projectGit').GitAction
+  if (action.kind === 'fetch') {
+    await run(['fetch', '--all', '--no-recurse-submodules'], { timeout: 60_000, opaqueError: 'Fetch failed. Check remote access and authentication.' })
+    return { message: 'Fetched configured remotes.' }
+  }
+  if (action.kind === 'push') {
+    const target = await push(run)
+    return { message: 'Pushed to ' + target.remote + '/' + target.target + '.' }
+  }
+  const head = await headOf(run)
+  if (action.kind === 'pull') {
+    const [info, current] = await Promise.all([branchInfo(run), changes(run, head)])
+    if (!info.upstreamBranch) fail('Configure an upstream branch before pulling.')
+    if (current.staged.length || current.unstaged.length || current.limited) fail('Commit or stash working changes before pulling.')
+    await run(['-c', 'merge.autostash=false', 'pull', '--ff-only', '--no-rebase', '--no-recurse-submodules',
+      info.remote, 'refs/heads/' + info.upstreamBranch], {
+      timeout: 60_000, opaqueError: 'Pull failed. Check remote access or resolve diverged history outside TideCode.',
+    })
+    return { message: 'Pulled with fast-forward only.' }
+  }
+  if (action.kind === 'discard') {
+    const paths = selectedPaths(action.paths)
+    const review = await discardReview(run, root, paths)
+    if (review.version !== action.version) fail('The files changed after review. Review the current changes before discarding.')
+    const tracked = review.files.filter(file => !file.untracked).map(file => file.path)
+    const untracked = await Promise.all(review.files.filter(file => file.untracked).map(file => captureProjectFile(root, file.path)))
+    if (tracked.length) await run(['restore', '--worktree', '--', ...tracked])
+    for (const item of untracked) await recycleProjectFile(root, item, trash)
+    return { message: 'Discarded reviewed working changes. Staged changes were kept.' }
+  }
+  if (action.kind !== 'stage' && action.kind !== 'unstage' && action.kind !== 'commit') fail('Invalid Source Control action.')
+  const current = await changes(run, head)
+  if (current.version !== action.version) fail('The repository changed. Refresh Source Control and try again.')
+  if (action.kind === 'stage' || action.kind === 'unstage') {
+    const entries = selectedPaths(action.paths)
+    const candidates = action.kind === 'stage' ? current.unstaged : current.staged
+    if (entries.some(entry => !candidates.some(file => file.path === entry))) fail('A selected change is no longer available.')
+    if (action.kind === 'stage') {
+      for (const entry of entries) {
+        try {
+          const target = await inspectProjectTarget(root, entry.split('/'))
+          if (!target.info.isFile()) fail('Only regular files can be staged here.')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !current.unstaged.some(file => file.path === entry && file.status === 'D')) throw error
+        }
+      }
+      await run(['add', '-A', '--', ...entries])
+    }
+    else if (head) await run(['restore', '--staged', '--', ...entries])
+    else await run(['rm', '--cached', '-f', '--ignore-unmatch', '--', ...entries])
+    return { message: action.kind === 'stage' ? 'Staged selected files.' : 'Unstaged selected files.' }
+  }
+  if (action.kind !== 'commit') return fail('Invalid Source Control action.')
+  const { step, branch, message } = action
+  if (typeof message !== 'string' || !message.trim() || message.length > 15000 || message.includes('\0')) fail('Enter a commit message of at most 15,000 characters.')
+  if (typeof branch !== 'string' || (branch && !safeRef(branch)) || !['commit', 'push', 'pull-request'].includes(step)) fail('Choose a valid branch name and next step.')
+  if (current.limited || !current.staged.length || current.unstaged.some(file => file.status === 'U')) fail('Review all staged files and resolve conflicts before committing.')
+  const info = await branchInfo(run)
+  if (step !== 'commit' && (!info.remote || (!branch && !safeRef(info.branch)))) fail('Choose a branch with a Git remote first.')
+  if (step === 'pull-request' && !info.github) fail('Opening pull requests in TideCode is available for GitHub remotes.')
+  if (branch && branch !== info.branch) {
+    if (!head) fail('Create the first commit on the current branch before using a branch override.')
+    await run(['check-ref-format', '--branch', branch])
+    await run(['switch', '-c', branch])
+  }
+  await run(['commit', '-m', message.trim()])
+  if (step === 'commit') return { message: 'Committed staged changes locally.', committed: true }
+  try {
+    const updated = await push(run, Boolean(branch && branch !== info.branch))
+    const pullRequest = step === 'pull-request' && updated.github
+      ? updated.github + '/compare/' + encodeURIComponent(updated.target) + '?expand=1' : undefined
+    return { message: 'Committed and pushed to ' + updated.remote + '/' + updated.target + '.', committed: true, pullRequest }
+  } catch (error) {
+    return { message: 'Commit saved locally. ' + (error instanceof WorkspaceAccessError ? error.message : 'Push failed.'), committed: true }
+  }
+}

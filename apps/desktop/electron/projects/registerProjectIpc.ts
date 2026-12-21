@@ -12,6 +12,7 @@ import { readProjectImage } from './projectImage'
 import { searchProject, type ProjectSearchSnapshot } from './projectSearch'
 import { replaceProjectMatches } from './projectReplace'
 import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
+import { gitBranch, gitCommitFiles, gitDiff, gitSnapshot, performGitAction, prepareGitDiscard } from './projectGit'
 
 interface WatchSlot {
   projectId: string
@@ -45,11 +46,12 @@ export function registerProjectIpc(rendererUrl: string) {
   const documentSaves = new Map<string, Promise<unknown>>()
   const fileMutations = new Set<string>()
   const folderMutations = new Set<string>()
+  const gitMutations = new Set<string>()
 
   function within(key: string, branch: string) { return key === branch || key.startsWith(branch + '/') }
 
   function folderBusy(key: string) {
-    return [...folderMutations].some(branch => within(key, branch))
+    return gitMutations.has(key.slice(0, key.indexOf(':'))) || [...folderMutations].some(branch => within(key, branch))
   }
 
   function documentKey(id: unknown, relative: unknown) {
@@ -211,6 +213,37 @@ export function registerProjectIpc(rendererUrl: string) {
 
   handle('image', 'Could not open this image.', async (_event, id, relative) =>
     readProjectImage(await store.rootFor(id), relative))
+
+  handle('git-snapshot', 'Could not load Source Control.', async (_event, id) =>
+    gitSnapshot(await store.rootFor(id)))
+  handle('git-branch', 'Could not read the Git branch.', async (_event, id) =>
+    gitBranch(await store.rootFor(id)))
+  handle('git-commit-files', 'Could not load the files in this commit.', async (_event, id, commit) =>
+    gitCommitFiles(await store.rootFor(id), commit))
+  handle('git-diff', 'Could not load this diff.', async (_event, id, request) =>
+    gitDiff(await store.rootFor(id), request))
+  handle('git-prepare-discard', 'Could not review these files for discard.', async (_event, id, paths) =>
+    prepareGitDiscard(await store.rootFor(id), paths))
+  handle('git-action', 'Could not complete this Git action.', async (event, id, request) => {
+    if (typeof id !== 'string') throw new WorkspaceAccessError('Choose a saved project.')
+    const root = await store.rootFor(id)
+    if (gitMutations.has(id) || transferring.has(event.sender) ||
+      [...documentSaves.keys(), ...fileMutations, ...folderMutations].some(key => key.startsWith(id + ':'))) {
+      throw new WorkspaceAccessError('Wait for the other project operation to finish.')
+    }
+    trustedWindow(event)
+    gitMutations.add(id)
+    try {
+      const result = await performGitAction(root, request, target => shell.trashItem(target))
+      if (result.pullRequest) {
+        try { await shell.openExternal(result.pullRequest) }
+        catch { return { ...result, message: result.message + ' Could not open the GitHub compare page.' } }
+      }
+      return result
+    } finally {
+      gitMutations.delete(id)
+    }
+  })
 
   handle('copy-path', 'Could not copy this path.', async (event, id, reference, relative) => {
     if (typeof relative !== 'boolean') throw new WorkspaceAccessError('Invalid Explorer path action.')

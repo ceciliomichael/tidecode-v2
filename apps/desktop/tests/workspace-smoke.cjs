@@ -105,6 +105,10 @@ clipboard.writeText = value => { copiedText = value }
 const simulatedRecycles = []
 shell.trashItem = async filename => {
   const absolute = realpathSync(filename)
+  if (process.argv.includes('--source-control-only')) {
+    assert.equal(absolute, path.join(realpathSync(path.join(temp, 'GitProject')), '-literal.txt'))
+    return renameSync(absolute, path.join(simulatedBin, '-literal.txt'))
+  }
   const relative = path.relative(realpathSync(alpha), absolute)
   assert.ok(relative.startsWith('src' + path.sep) && !path.isAbsolute(relative) && !relative.split(path.sep).includes('..'))
   const name = path.basename(absolute)
@@ -937,227 +941,194 @@ app.whenReady().then(async () => {
       return
     }
     if (process.argv.includes('--source-control-only')) {
-      const preview = '[aria-label="Source Control preview"]'
-      const chapters = preview + ' [data-source-commit]'
-      const entries = () => js('document.querySelectorAll(' + JSON.stringify(chapters) + ').length')
+      const { execFileSync } = require('node:child_process')
+      const repo = makeProject('GitProject', 'base\n')
+      const bare = path.join(temp, 'fixture.git')
+      const peer = path.join(temp, 'peer')
+      const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+      const identity = cwd => {
+        git(cwd, 'config', 'user.name', 'TideCode fixture')
+        git(cwd, 'config', 'user.email', 'fixture@example.invalid')
+        git(cwd, 'config', 'commit.gpgsign', 'false')
+        git(cwd, 'config', 'core.hooksPath', 'NUL')
+      }
+      git(repo, 'init', '-b', 'main')
+      identity(repo)
+      const contextLines = Array.from({ length: 80 }, (_, index) => '// unchanged ' + index)
+      const contextPath = path.join(repo, 'src', 'context.ts')
+      writeFileSync(contextPath, contextLines.join('\n') + '\n')
+      git(repo, 'add', '.')
+      git(repo, 'commit', '-m', 'Base fixture')
+      git(repo, 'switch', '-c', 'topic')
+      writeFileSync(path.join(repo, 'topic.txt'), 'topic\n')
+      git(repo, 'add', 'topic.txt')
+      git(repo, 'commit', '-m', 'Topic fixture')
+      git(repo, 'switch', 'main')
+      writeFileSync(path.join(repo, 'main.txt'), 'main branch\n')
+      git(repo, 'add', 'main.txt')
+      git(repo, 'commit', '-m', 'Main fixture')
+      git(repo, 'merge', '--no-ff', 'topic', '-m', 'Merge fixture')
+      git(temp, 'init', '--bare', '-b', 'main', bare)
+      git(repo, 'remote', 'add', 'origin', bare)
+      git(repo, 'push', '--set-upstream', 'origin', 'main')
+      const file = path.join(repo, 'src', 'main.ts')
+      writeFileSync(file, 'staged change\n')
+      git(repo, 'add', 'src/main.ts')
+      writeFileSync(file, 'working change\n')
+      writeFileSync(path.join(repo, '-literal.txt'), 'untracked change\n')
+      writeFileSync(contextPath, contextLines.map((line, index) => index === 40 ? '// modified middle' : line).join('\n') + '\n')
+
       await click('Source Control')
-      await until('Boolean(document.querySelector(' + JSON.stringify(preview) + '))', 'Chat View opens Source Control')
-      assert.equal(await entries(), 7)
-      assert.equal(await js('Boolean(document.querySelector(' + JSON.stringify(preview) + ').querySelector(":scope > header"))'), false)
-      assert.equal(await js('document.querySelector(' + JSON.stringify(preview) + ').querySelector("button").textContent.trim()'), 'Changes')
+      await until("document.querySelector('[aria-label=\"Source Control panel\"]')?.textContent.includes('Choose a project')", 'Chat shows no-project state')
       await click('Close Source Control panel')
-      await until('!document.querySelector(' + JSON.stringify(preview) + ')', 'Closes the Chat View panel')
       await selectView('Editor View', 'editor')
-      const panelColors = selector => js('(' + (selector => {
-        const root = document.documentElement
-        const original = root.getAttribute('data-theme')
-        try {
-          return ['light', 'dark'].map(theme => {
-            root.setAttribute('data-theme', theme)
-            return getComputedStyle(document.querySelector(selector)).backgroundColor
-          })
-        } finally {
-          if (original === null) root.removeAttribute('data-theme')
-          else root.setAttribute('data-theme', original)
-        }
-      }).toString() + ')(' + JSON.stringify(selector) + ')')
-      await click('Search')
-      await until("Boolean(document.querySelector('[aria-label=\"Workspace search\"]'))", 'Editor Search opens')
-      const searchColors = await panelColors('[aria-label="Workspace search"]')
-      assert.notEqual(searchColors[0], searchColors[1], 'Sample both theme colors')
+      await click('Projects')
+      await pick(beta)
+      await until(hasExplorerText('src'), 'The non-repository project opens')
       await click('Source Control')
-      await until('Boolean(document.querySelector(' + JSON.stringify(preview) + '))', 'Editor rail opens the mock without needing a repo')
-      assert.deepEqual(await panelColors(preview), searchColors, 'Source Control matches the Search sidebar in both themes')
-      assert.equal(await entries(), 7)
-      const headerHeights = await js(`[...document.querySelectorAll('${preview} button[aria-expanded]')]
-        .filter(button => ['Changes', 'History'].includes(button.textContent.trim()) || button.textContent.trim().startsWith('Staged Changes'))
-        .map(button => button.parentElement.getBoundingClientRect().height)`)
-      assert.deepEqual(headerHeights, [32, 32, 32])
-      assert.equal(await js(`getComputedStyle(document.querySelector('${preview} button[aria-label="Go to HEAD commit"]')).borderRadius`), '8px')
-      const assertContinuousLanes = async () => {
-        const gaps = await js('(' + (() => {
-          const graphs = [...document.querySelectorAll('[data-source-control-swimlanes]')]
-          return graphs.slice(0, -1).map((graph, index) => {
-            const next = graphs[index + 1].getBoundingClientRect()
-            const end = graph.closest('[data-ss-tooltip-trigger]').nextElementSibling?.querySelector('svg')
-            const current = graph.getBoundingClientRect()
-            if (!end) return [next.top - current.bottom, next.left - current.left]
-            const bridge = end.getBoundingClientRect()
-            return [bridge.top - current.bottom, next.top - bridge.bottom,
-              bridge.left - current.left, next.left - bridge.left]
-          })
-        }).toString() + ')()')
-        assert.equal(gaps.length, 6)
-        assert.ok(gaps.flat().every(gap => Math.abs(gap) < 0.1), 'Adjacent swimlanes must touch: ' + JSON.stringify(gaps))
-      }
-      await assertContinuousLanes()
-      const checkChangesStyle = (expanded, changesExpanded = true) => js('(' + (async (expanded, changesExpanded) => {
-        const staged = document.querySelector('button[aria-controls$="-staged"]')
-        const unstaged = document.querySelector('button[aria-controls$="-unstaged"]')
-        if ((staged.getAttribute('aria-expanded') === 'true') !== expanded) staged.click()
-        if ((unstaged.getAttribute('aria-expanded') === 'true') !== changesExpanded) unstaged.click()
-        await new Promise(requestAnimationFrame)
-        const styles = [staged, unstaged].map(button => getComputedStyle(button.parentElement))
-        const panel = staged.closest('[aria-label="Source Control preview"]')
-        const actions = [...panel.querySelectorAll('button')].filter(button =>
-          ['Commit', 'Advanced'].includes(button.textContent.trim()) || button.getAttribute('aria-label') === 'Commit actions')
-        return { bottom: styles.map(style => parseFloat(style.borderBottomWidth) > 0), top: styles[1].borderTopColor !== "rgba(0, 0, 0, 0)",
-          shadows: actions.map(button => getComputedStyle(button).boxShadow) }
-      }).toString() + ')(' + expanded + ',' + changesExpanded + ')')
-      assert.deepEqual(await checkChangesStyle(false, false), { bottom: [true, true], top: false, shadows: ['none', 'none', 'none'] })
-      assert.deepEqual(await checkChangesStyle(true), { bottom: [true, true], top: true, shadows: ['none', 'none', 'none'] })
-      for (const suffix of ['staged', 'unstaged']) {
-        const height = await js('(() => { const button = document.querySelector("button[aria-controls$=-' + suffix +
-          ']"); const panel = document.getElementById(button.getAttribute("aria-controls")); ' +
-          'return [button.parentElement.getBoundingClientRect().height, panel.firstElementChild.getBoundingClientRect().height]; })()')
-        assert.deepEqual(height, [32, 32], 'Both nested headers match the file row height')
-      }
-      const readBadges = () => js('(' + (async () => {
-        await document.fonts.ready
-        const ctx = document.createElement('canvas').getContext('2d')
-        return [...document.querySelectorAll('[data-multiple-digits]')].map(badge => {
-          const digit = badge.firstElementChild
-          const style = getComputedStyle(digit)
-          const text = digit.textContent
-          const bounds = badge.getBoundingClientRect()
-          const row = badge.closest('button').parentElement.getBoundingClientRect()
-          const labelBounds = digit.getBoundingClientRect()
-          ctx.font = [style.fontWeight, style.fontSize, style.fontFamily].join(' ')
-          const metrics = ctx.measureText(text)
-          const marker = document.createElement('span')
-          marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'
-          digit.append(marker)
-          const baseline = marker.getBoundingClientRect().top
-          marker.remove()
-          return {
-            text, width: bounds.width, height: bounds.height,
-            x: labelBounds.left + labelBounds.width / 2 - bounds.left - bounds.width / 2,
-            rowY: bounds.top + bounds.height / 2 - row.top - row.height / 2,
-            inkY: baseline + (metrics.actualBoundingBoxDescent - metrics.actualBoundingBoxAscent) / 2 - bounds.top - bounds.height / 2,
-          }
-        })
-      }).toString() + ')()')
-      const badges = await readBadges()
-      assert.deepEqual(badges.map(badge => badge.text), ['100', '2'])
-      assert.ok(badges[0].width > badges[1].width)
-      assert.ok(badges.every(({ height, x, rowY, inkY }) =>
-        height === 16 && Math.abs(x) < .1 && Math.abs(rowY) < .1 && Math.abs(inkY) <= .5), JSON.stringify(badges))
-      await click('Unstage docs/workspace.md')
-      const fewerBadges = await readBadges()
-      assert.deepEqual(fewerBadges.map(badge => badge.text), ['99', '3'])
-      assert.ok(fewerBadges[0].width < badges[0].width && fewerBadges[0].height === badges[0].height,
-        'The badge grows only in width from two to three digits')
-      await click('Stage docs/workspace.md')
-      const historyHeader = "document.querySelector('button[aria-controls$=\"-history\"]')"
-      const historyBorder = 'parseFloat(getComputedStyle(' + historyHeader + '.parentElement).borderBottomWidth) > 0'
-      assert.equal(await js(historyBorder), true)
-      await clickText(preview + ' button', 'History')
-      assert.equal(await js(historyBorder), false)
-      const mainChanges = "document.querySelector('button[aria-controls$=\"-changes\"]')"
-      await js(mainChanges + '.click()')
-      await until(mainChanges + '.getAttribute("aria-expanded") === "false"', 'Main Changes collapses')
-      assert.equal(await js(historyBorder), true)
-      assert.ok(await js('Math.abs(' + historyHeader + '.parentElement.getBoundingClientRect().top - ' +
-        mainChanges + '.closest("section").getBoundingClientRect().bottom) < .5'), 'Collapsed History sits directly below collapsed Changes')
-      await js(mainChanges + '.click()')
-      await until(mainChanges + '.getAttribute("aria-expanded") === "true"', 'Main Changes reopens')
-      await clickText(preview + ' button', 'History')
-      assert.equal(await js(historyBorder), true)
-      assert.ok(await js("Boolean(document.querySelector('[data-source-commit][data-head] svg circle'))"))
-      assert.ok(await js("Boolean(document.querySelector('[data-source-control-swimlanes][data-lanes=\"2\"] path'))"),
-        'Merge history draws separate colored lanes')
-      const commitHead = 'document.querySelector("[data-source-commit][data-head]")'
-      const headPoint = await js('(() => { const r = ' + commitHead + '.getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height / 2 } })()')
-      const headTip = 'document.getElementById(' + commitHead + '.getAttribute("aria-describedby"))'
-      await mouse('mouseMoved', headPoint.x, headPoint.y)
-      await until(headTip + '.matches(":popover-open")', 'History hover opens the commit card')
-      assert.ok(await js('(() => { const tip = ' + headTip + '; const panel = ' + commitHead + '.closest(' + JSON.stringify(preview) +
-        '); return tip.getBoundingClientRect().left >= panel.getBoundingClientRect().right - .5 && tip.querySelectorAll("li").length === 4 && ["Alex Rivera", "feat(desktop): add project search and guarded replacement", "Protect unsaved drafts", "insertions(+)", "deletions(-)", "eacfa27"].every(text => tip.textContent.includes(text)) })()'),
-        'The History card shows V1-style commit details outside the panel')
-      const cardBox = await js('(() => { const r = ' + headTip + '.getBoundingClientRect(); return { width: r.width, height: r.height } })()')
-      assert.ok(cardBox.width <= 420 && cardBox.height < 230, JSON.stringify(cardBox))
-      const outline = await js('(() => { const style = getComputedStyle(' + headTip + '); return { border: parseFloat(style.borderTopWidth), radius: style.borderRadius, shadow: style.boxShadow } })()')
-      assert.ok(outline.border > 0 && outline.border <= 1 && outline.radius === '12px' && !outline.shadow.includes('0px 0px 0px 1px'), 'The History card has one thin outline, not a shadow ring')
-      assert.ok(await js("[...document.querySelectorAll('[data-source-control-swimlanes]')].every(graph => graph.getBoundingClientRect().height === 32 && graph.parentElement.getBoundingClientRect().height === 32)"), 'History rows and their graph match the Changes row height')
-      await js("document.querySelector('[data-source-commit=\"ac93b17\"]').click()")
-      await until("document.querySelector('[data-source-commit=\"ac93b17\"]').getAttribute('aria-expanded') === 'true'", 'Sample commit expands')
-      assert.ok(await js("Boolean(document.querySelector('[data-source-commit=\"ac93b17\"]').closest('[data-ss-tooltip-trigger]').nextElementSibling.querySelector('svg line'))"),
-        'Swimlanes continue through expanded details')
-      const commitFile = "document.querySelector('[data-source-commit=\"ac93b17\"]').closest('[data-ss-tooltip-trigger]').nextElementSibling.querySelector('button')"
-      const stagedFile = "document.querySelector('[aria-label=\"Working changes\"] button[aria-label=\"Preview src/editor/SearchPanel.tsx\"]')"
-      for (const file of [commitFile, stagedFile]) {
-        const fileTip = 'document.getElementById(' + file + '.getAttribute("aria-describedby"))'
-        const point = await js('(() => { const r = ' + file + '.getBoundingClientRect(); return { x: r.x + 15, y: r.y + r.height / 2 } })()')
-        await mouse('mouseMoved', point.x, point.y)
-        await until(fileTip + '?.matches(":popover-open")', 'File tooltip opens on hover')
-        assert.ok(await js('(() => { const panel = ' + file + '.closest(' + JSON.stringify(preview) + '); return ' +
-          fileTip + '.getBoundingClientRect().left >= panel.getBoundingClientRect().right - .5 })()'), 'File tooltip opens outside the right panel edge')
-      }
-      await js("document.querySelector('[data-source-commit=\"ac93b17\"]').click()")
-      await js("document.querySelector('button[aria-label=\"Stage src/editor/SourceControl.tsx\"]').click()")
-      await until("Boolean(document.querySelector('button[aria-label=\"Unstage src/editor/SourceControl.tsx\"]'))", 'Stages the sample file in memory')
-      await click('Preview src/editor/SourceControl.tsx')
-      await until("document.querySelector('dialog[open]')?.textContent.includes('SourceControl.tsx')", 'Sample file opens its diff')
-      await closeDialog()
-      await type('Commit message', 'Check the preview')
-      await clickText(preview + ' button', 'Commit')
-      await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Check the preview')", 'Simulated commit adds a new HEAD')
-      await click('Push current branch')
-      await until("document.querySelector('[aria-label=\"Source Control preview\"] [role=\"status\"]')?.textContent.includes('Nothing was sent')", 'Remote controls are explicitly simulated')
+      await until("document.querySelector('section[aria-label=\"Source Control\"]')?.textContent.includes('not a Git repository')", 'Non-repository folders show an explicit state')
+      assert.ok(!await js("document.querySelector('[aria-label=\"Editor status\"] [aria-label^=\"Git branch:\"]')"))
+      await click('Projects')
+      await pick(repo)
+      await until(`window.tidecodeProjects.listProjects().then(result => result.value.some(project => project.name === 'GitProject'))`, 'The Git project is saved')
+      await wait(220)
+      if (!await js("Boolean(document.querySelector('section[aria-label=\"Source Control\"]'))")) await click('Source Control')
+      const panel = 'section[aria-label="Source Control"]'
+      await until("Boolean(document.querySelector('[data-source-commit][data-head]'))", 'Live Git history appears')
+      await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: main\"]'))", 'Branch appears in the bottom status bar')
+      assert.equal(await js("document.querySelector('[data-source-commit][data-head]').textContent.trim()"), 'Merge fixture')
+      assert.ok(await js("Number(document.querySelector('[data-source-commit][data-head] [data-source-control-swimlanes]').dataset.lanes) > 1"))
+      await js("document.querySelector('[data-source-commit][data-head]').click()")
+      assert.ok(await js("!document.querySelector('[aria-label=\"History\"]').textContent.includes('Loading commit')"))
+      await until("Boolean(document.querySelector('button[aria-label=\"Preview topic.txt\"]'))", 'Merge expands to actual files')
+      await click('Preview topic.txt')
+      await until("Boolean(document.querySelector('main [aria-label=\"Git file diff\"] [data-diff-viewer]'))", 'History opens a real diff in an editor tab')
+      assert.ok(!await js("Boolean(document.querySelector('dialog[open]'))"))
+      await click('Close topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD') + ' diff)')
+
+      const id = await js("window.tidecodeProjects.listProjects().then(result => result.value.find(project => project.name === 'GitProject').id)")
+      const bridge = (method, ...args) => js("window.tidecodeProjects[" + JSON.stringify(method) + "](..." + JSON.stringify([id, ...args]) + ")")
+      const initial = (await bridge('gitSnapshot')).value
+      assert.equal(initial.kind, 'repository')
+      assert.ok(initial.staged.some(item => item.path === 'src/main.ts'))
+      assert.ok(initial.unstaged.some(item => item.path === 'src/main.ts'))
       assert.ok(await js(`(() => {
-        const panel = document.querySelector('[aria-label="Source Control preview"]')
-        const layout = panel.closest('[data-navigation-open][data-chat-open]')
-        const old = layout.style.getPropertyValue('--editor-sidebar-width')
+        const badge = document.querySelector('${panel} [data-multiple-digits]')
+        const digits = badge.firstElementChild
+        const saved = digits.textContent
         try {
-          layout.style.setProperty('--editor-sidebar-width', '180px')
-          const right = panel.getBoundingClientRect().right
-          const button = panel.querySelector('[aria-label="Go to HEAD commit"]').getBoundingClientRect()
-          return button.right <= right && panel.getBoundingClientRect().width <= 180
-        } finally {
-          layout.style.setProperty('--editor-sidebar-width', old)
+          return ['2','10','100'].every(value => {
+            digits.textContent = value
+            const frame = badge.getBoundingClientRect()
+            const text = digits.getBoundingClientRect()
+            return getComputedStyle(digits).textBoxTrim === 'trim-both' &&
+              Math.abs((frame.top + frame.bottom) - (text.top + text.bottom)) < 1
+          })
+        } finally { digits.textContent = saved }
+      })()`), 'Count glyphs stay vertically centered for one, two, and three digits')
+      assert.deepEqual((await bridge('gitDiff', { kind: 'staged', path: 'src/main.ts' })).value,
+        { before: 'base\n', after: 'staged change\n' })
+      assert.deepEqual((await bridge('gitDiff', { kind: 'unstaged', path: 'src/main.ts' })).value,
+        { before: 'staged change\n', after: 'working change\n' })
+      await click('Preview -literal.txt')
+      await until("Boolean(document.querySelector('[aria-label=\"-literal.txt (unstaged diff)\"][aria-pressed=\"true\"]'))",
+        'Working changes open a named editor diff tab')
+      assert.equal(await js("[...document.querySelectorAll('[aria-label=\"Current file path\"] button')].at(-1)?.textContent"), '-literal.txt')
+      await click('Close -literal.txt (unstaged diff)')
+      await click('Preview src/context.ts')
+      await until(`Boolean(document.querySelector('main [aria-label="Git file diff"] [data-viewer-status="ready"]'))`,
+        'Editor diff loads the full file')
+      assert.ok(!await js(`Boolean(document.querySelector('main [aria-label="Git file diff"] [title="Show Unchanged Region"]'))`),
+        'Unchanged lines are visible by default')
+      assert.equal(await js(`getComputedStyle(document.querySelector('main [aria-label="Git file diff"] [data-diff-viewer]')).borderBottomWidth`),
+        '0px', 'Editor diffs have no bottom border')
+      const foldButton = await js(`[...document.querySelectorAll('[data-editor-breadcrumb] button')]
+        .find(button => button.textContent.trim() === 'Hide unchanged lines').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', foldButton.left + foldButton.width / 2, foldButton.top + foldButton.height / 2)
+      await until(`[...document.querySelectorAll('[data-editor-breadcrumb] button')]
+        .some(button => button.textContent.trim() === 'Hide unchanged lines' && button.matches(':hover') &&
+          getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)')`, 'Fold hover affects only text')
+      await clickText('[data-editor-breadcrumb] button', 'Hide unchanged lines')
+      await until(`Boolean(document.querySelector('main [aria-label="Git file diff"] [title="Show Unchanged Region"]'))`,
+        'Editor diff exposes hidden, unchanged lines')
+      assert.ok(await js(`(() => {
+        const section = document.querySelector('main [aria-label="Git file diff"]')
+        const surface = getComputedStyle(section.querySelector('.monaco-editor-background'))
+        return surface.backgroundColor === getComputedStyle(section).backgroundColor
+      })()`), 'Diff and workspace editor use the same surface')
+      const foldedCount = await js(`document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]').length`)
+      await js(`[...document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]')].find(el => el.getClientRects().length).click()`)
+      await until(`document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]').length < ${foldedCount}`,
+        'Hidden context can be expanded one region at a time')
+      await click('Close context.ts (unstaged diff)')
+      git(repo, 'restore', '--worktree', '--', 'src/context.ts')
+      await click('Refresh source control')
+      assert.equal((await bridge('gitAction', { kind: 'stage', paths: ['../outside'], version: initial.version })).ok, false)
+      await click('Stage -literal.txt')
+      await until("Boolean(document.querySelector('button[aria-label=\"Unstage -literal.txt\"]'))", 'Stage updates the real index')
+      assert.equal(git(repo, 'show', ':-literal.txt'), 'untracked change')
+      await click('Unstage -literal.txt')
+      await until("Boolean(document.querySelector('button[aria-label=\"Stage -literal.txt\"]'))", 'Unstage keeps the working file')
+      assert.equal(readFileSync(path.join(repo, '-literal.txt'), 'utf8'), 'untracked change\n')
+      const discard = (await bridge('prepareGitDiscard', ['src/main.ts'])).value
+      writeFileSync(file, 'outside edit after review\n')
+      assert.equal((await bridge('gitAction', { kind: 'discard', ...discard })).ok, false)
+      assert.equal(readFileSync(file, 'utf8'), 'outside edit after review\n')
+
+      const commitButton = panel + ' button'
+      assert.ok(await js("Array.from(document.querySelectorAll(" + JSON.stringify(commitButton) + ")).find(b => b.textContent.trim() === 'Commit').disabled"))
+      await type('Commit message', 'Save staged fixture')
+      await clickText(commitButton, 'Commit')
+      await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Save staged fixture')", 'Commit appears in real history')
+      assert.equal(git(repo, 'show', 'HEAD:src/main.ts'), 'staged change')
+      assert.equal(readFileSync(file, 'utf8'), 'outside edit after review\n')
+      await click('Discard src/main.ts')
+      await until("Boolean(document.querySelector('dialog[open]'))", 'Discard opens confirmation')
+      await clickText('dialog[open] button', 'Discard')
+      await until("!document.querySelector('button[aria-label=\"Discard src/main.ts\"]')", 'Confirmed discard restores the index version')
+      assert.equal(readFileSync(file, 'utf8'), 'staged change\n')
+      await click('Discard -literal.txt')
+      await until("Boolean(document.querySelector('dialog[open]'))", 'Untracked discard opens confirmation')
+      await clickText('dialog[open] button', 'Discard')
+      await until("!document.querySelector('button[aria-label=\"Discard -literal.txt\"]')", 'Untracked file is moved to the test Recycle Bin')
+      assert.equal(existsSync(path.join(repo, '-literal.txt')), false)
+      assert.equal(readFileSync(path.join(simulatedBin, '-literal.txt'), 'utf8'), 'untracked change\n')
+
+      assert.equal((await bridge('gitAction', { kind: 'push' })).ok, true)
+      git(temp, 'clone', bare, peer)
+      identity(peer)
+      writeFileSync(path.join(peer, 'remote.txt'), 'from the local test remote\n')
+      git(peer, 'add', 'remote.txt')
+      git(peer, 'commit', '-m', 'Remote fixture')
+      git(peer, 'push', 'origin', 'main')
+      assert.equal((await bridge('gitAction', { kind: 'fetch' })).ok, true)
+      assert.equal((await bridge('gitAction', { kind: 'pull' })).ok, true)
+      assert.equal(git(repo, 'log', '-1', '--format=%s'), 'Remote fixture')
+      assert.equal(readFileSync(path.join(repo, 'remote.txt'), 'utf8'), 'from the local test remote\n')
+      writeFileSync(path.join(repo, 'advanced.txt'), 'branch fixture\n')
+      git(repo, 'add', 'advanced.txt')
+      await click('Refresh source control')
+      await until("Boolean(document.querySelector('button[aria-label=\"Unstage advanced.txt\"]'))", 'Refresh finds an outside stage')
+      await clickText(commitButton, 'Advanced')
+      await until("Boolean(document.querySelector('dialog[open] input'))", 'Advanced commit is available')
+      await js(`(() => {
+        const dialog = document.querySelector('dialog[open]')
+        for (const [selector, value] of [['input[id$="-branch"]', 'feature/fixture'], ['textarea', 'Advanced fixture']]) {
+          const input = dialog.querySelector(selector)
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
+          input.dispatchEvent(new Event('input', { bubbles: true }))
         }
-      })()`), 'History actions remain inside the narrow Editor sidebar')
-      await click('Stage src/legacy/toolbar.ts')
-      await clickText(preview + ' button', 'Advanced')
-      await until("document.querySelector('dialog[open] h2')?.textContent === 'Commit your changes'", 'Advanced opens the V1-style commit dialog')
-      assert.deepEqual(await js("(() => { const dialog = document.querySelector('dialog[open]'); return [dialog.querySelector('input[type=text], input:not([type])'), dialog.querySelector('textarea'), dialog.querySelector('fieldset > div')].map(control => getComputedStyle(control).borderTopLeftRadius) })()"), ['12px', '12px', '12px'])
-      assert.ok(await js("document.querySelector('dialog[open]').textContent.includes('1 file')"))
-      assert.ok(await js("(() => { const label = document.querySelector('dialog[open] label[for]'); const input = label.control.getBoundingClientRect(); const heading = label.getBoundingClientRect(); return input.top > heading.bottom && Math.abs(input.left - heading.left) < .5 && Math.abs(input.width - heading.width) < .5 })()"), 'Branch override is full-width below its label')
-      assert.ok(await js("(() => { const inline = getComputedStyle(document.querySelector('textarea[aria-label=\"Commit message\"]')); const modal = getComputedStyle(document.querySelector('dialog[open] textarea')); return inline.backgroundColor === modal.backgroundColor && inline.borderTopLeftRadius === modal.borderTopLeftRadius })()"), 'Both commit message fields use the same fill and corners')
-      assert.equal(await js("document.querySelectorAll('dialog[open] input[type=radio]').length"), 3)
-      assert.ok(await js("(() => { const dialog = document.querySelector('dialog[open]'); const field = dialog.querySelector('textarea'); field.blur(); const message = getComputedStyle(field); const options = getComputedStyle(dialog.querySelector('fieldset > div')); return ['borderTopColor', 'borderTopWidth', 'borderTopLeftRadius', 'backgroundColor'].every(key => message[key] === options[key]) })()"), 'Next steps matches the Commit message outline and surface')
-      for (const selector of ['dialog[open] input:not([type])', 'dialog[open] textarea']) {
-        const field = 'document.querySelector(' + JSON.stringify(selector) + ')'
-        const { x, y, background, searchFill } = await js('(() => { const el = ' + field + '; el.blur(); ' +
-          'const rect = el.getBoundingClientRect(); const probe = document.createElement("span"); ' +
-          'probe.style.background = "var(--workspace-sidebar-raised)"; el.after(probe); ' +
-          'const searchFill = getComputedStyle(probe).backgroundColor; probe.remove(); ' +
-          'return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, background: getComputedStyle(el).backgroundColor, searchFill }; })()')
-        assert.notEqual(searchFill, 'rgba(0, 0, 0, 0)')
-        assert.equal(background, searchFill)
-        await mouse('mouseMoved', x, y)
-        await until(field + '.matches(":hover")', 'Pointer is over the commit dialog field')
-        await wait(200)
-        assert.equal(await js('getComputedStyle(' + field + ').backgroundColor'), background)
-      }
-      await js("(() => { const field = document.querySelector('dialog[open] label[for]').control; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'feature/demo'); field.dispatchEvent(new Event('input', { bubbles: true })) })()")
-      await js("document.querySelector('dialog[open] fieldset').querySelectorAll('input[type=radio]')[2].click()")
-      await clickText('dialog[open] button[type=submit]', 'Commit and create a pull request')
-      await until("document.querySelector('[aria-label=\"Source Control preview\"] [role=\"status\"]')?.textContent.includes('Nothing was sent. Branch preview: feature/demo')", 'Advanced action simulates branch and pull request')
-      assert.equal(await entries(), 9)
-      const resize = '[aria-label="Resize History section"]'
-      const resizeElement = 'document.querySelector(' + JSON.stringify(resize) + ')'
-      const grip = await js('(() => { const r = ' + resizeElement + '.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()')
-      await mouse('mouseMoved', grip.x, grip.y)
-      await until(resizeElement + '.matches(":hover")', 'Pointer is over the History divider')
-      assert.equal(await js('getComputedStyle(' + resizeElement + ').backgroundColor'), 'rgba(0, 0, 0, 0)')
-      await js("document.querySelector('" + resize + "').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))")
-      assert.equal(await js("document.querySelector('" + resize + "').getAttribute('aria-valuenow')"), '55')
-      assert.deepEqual(await js('window.tidecodeProjects.listProjects().then(response => response.value)'), [],
-        'Preview never grants project access or touches a repository')
+      })()`)
+      await clickText('dialog[open] button', 'Commit')
+      await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Advanced fixture')", 'Advanced creates a branch and commits')
+      assert.equal(git(repo, 'branch', '--show-current'), 'feature/fixture')
+      await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: feature/fixture\"]'))", 'Branch name updates after Advanced Commit')
+      assert.equal(git(repo, 'status', '--porcelain'), '')
+      await selectView('Chat View', 'chat')
+      await click('Source Control')
+      await until("document.querySelector('[aria-label=\"Source Control panel\"] [data-source-commit][data-head]')?.textContent.includes('Advanced fixture')", 'Chat shows the same repository')
       assert.deepEqual(errors, [])
-      console.log('PASS: Source Control mock in both views, branch and merge lanes, details, staging, diff, commit, and resizing')
-      app.exit(0)
+      console.log('PASS: Real repository detection, diffs, merge history, staging, guarded discard, commits, and local-remote Git in both views')
       return
     }
     if (process.argv.includes('--search-only')) {

@@ -46,6 +46,8 @@ export interface DiffViewerProps extends Omit<ElementProps<"div">, "children"> {
   defaultExpanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   hideUnchangedRegions?: boolean;
+  /** Replace the loading placeholder; null keeps the canvas blank. */
+  loadingFallback?: ReactNode;
 }
 
 export function DiffViewer({
@@ -68,6 +70,7 @@ export function DiffViewer({
   defaultExpanded = true,
   onExpandedChange,
   hideUnchangedRegions = true,
+  loadingFallback,
   className,
   ...props
 }: DiffViewerProps) {
@@ -123,6 +126,7 @@ export function DiffViewer({
               maxHeight,
               mode,
               hideUnchangedRegions,
+              loadingFallback,
             }}
           />
         )}
@@ -143,7 +147,7 @@ type DiffBodyProps = Required<
     | "hideUnchangedRegions"
   >
 > &
-  Pick<DiffViewerProps, "filename" | "language">;
+  Pick<DiffViewerProps, "filename" | "language" | "loadingFallback">;
 
 function DiffBody({
   oldContent,
@@ -155,6 +159,7 @@ function DiffBody({
   maxHeight,
   mode,
   hideUnchangedRegions,
+  loadingFallback,
 }: DiffBodyProps) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<{
@@ -247,19 +252,22 @@ function DiffBody({
   }, [status, oldContent, newContent, resolved, options]);
   return (
     <div className={codeStyles.viewer} data-viewer-status={status}>
-      {status !== "ready" && (
-        <div className={s.loading} style={{ maxHeight: limit }}>
-          <div role="status">
-            {status === "error"
-              ? "Diff viewer unavailable. Original and modified source:"
-              : "Loading diff…"}
+      {status !== "ready" &&
+        (status !== "error" && loadingFallback !== undefined ? (
+          loadingFallback
+        ) : (
+          <div className={s.loading} style={{ maxHeight: limit }}>
+            <div role="status">
+              {status === "error"
+                ? "Diff viewer unavailable. Original and modified source:"
+                : "Loading diff…"}
+            </div>
+            {status === "error" && (
+              <pre aria-label="Original source">{oldContent}</pre>
+            )}
+            <pre aria-label="Modified source">{newContent}</pre>
           </div>
-          {status === "error" && (
-            <pre aria-label="Original source">{oldContent}</pre>
-          )}
-          <pre aria-label="Modified source">{newContent}</pre>
-        </div>
-      )}
+        ))}
       <div
         ref={host}
         data-viewer-label={label}

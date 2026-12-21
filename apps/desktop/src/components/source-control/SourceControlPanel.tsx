@@ -1,0 +1,303 @@
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
+  LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
+} from 'lucide-react'
+import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
+import { Button, IconButton } from '../ui/components/button/Button'
+import { Textarea } from '../ui/components/input/Input'
+import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
+import { Tooltip } from '../ui/components/tooltip/Tooltip'
+import { Dialog } from '../ui/components/dialog/Dialog'
+import { GitFileDiff } from './GitFileDiff'
+import { graphRows, laneWidth } from './sourceControlGraph'
+import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
+import type { WorkspaceResult } from '../../shared/projectWorkspace'
+import { useProjectGit } from './useProjectGit'
+import { SourceControlLaneContinuation, SourceControlSwimlanes } from './SourceControlSwimlanes'
+import { CommitDialog } from './CommitDialog'
+import styles from './SourceControlPanel.module.css'
+import commitStyles from './CommitDialog.module.css'
+
+const statusNames = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', U: 'Conflicted' }
+
+function Action({ label, onClick, children, disabled }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean }) {
+  return <Tooltip content={label} side="left">
+    <IconButton label={label} size="sm" variant="ghost" className={styles.iconButton} disabled={disabled} onClick={onClick}>
+      {children}
+    </IconButton>
+  </Tooltip>
+}
+
+function FileRow({ file, open, actions }: { file: GitFile; open: () => void; actions?: ReactNode }) {
+  const lastSlash = file.path.lastIndexOf('/')
+  const name = file.path.slice(lastSlash + 1)
+  return <div className={styles.fileRow}>
+    <Tooltip content={file.path + ' · ' + statusNames[file.status]} className={styles.fileHint} side="right">
+      <button type="button" className={styles.fileSelect} aria-label={'Preview ' + file.path} onClick={open}>
+        <WorkspaceFileIcon filename={name} />
+        <span className={styles.fileName}>{name}</span>
+        {lastSlash >= 0 && <span className={styles.folder}>{file.path.slice(0, lastSlash)}</span>}
+      </button>
+    </Tooltip>
+    {actions && <div className={styles.fileActions}>{actions}</div>}
+    <span className={styles.fileStatus} data-status={file.status} aria-label={statusNames[file.status]}>{file.status}</span>
+  </div>
+}
+
+const relativeTime = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+
+function CommitHistoryTooltip({ commit, fileCount }: { commit: GitCommit; fileCount?: number }) {
+  const days = Math.floor((Date.now() - Date.parse(commit.authoredAt)) / 86_400_000)
+  const notes = commit.body?.split(/\r?\n/).map(line => line.trim().replace(/^[-*]\s+/, '')).filter(Boolean).slice(0, 5)
+  return <div className={styles.commitTooltip}>
+    <div className={styles.commitTipAuthor}>
+      <strong>{commit.author}</strong>
+      <span>{days > 0 ? relativeTime.format(-days, 'day') : 'Today'}</span>
+    </div>
+    <div className={styles.commitTipBody}>
+      <strong className={styles.commitTipSubject}>{commit.subject}</strong>
+      {!!notes?.length && <ul>{notes.map((line, index) => <li key={index}>{line}</li>)}</ul>}
+      {fileCount !== undefined && <p className={styles.commitTipStats}>{fileCount} {fileCount === 1 ? 'file changed' : 'files changed'}</p>}
+    </div>
+    <div className={styles.commitTipHash}>{commit.id.slice(0, 12)}</div>
+  </div>
+}
+
+interface Props {
+  projectId?: string
+  hasDraft?: (paths?: readonly string[]) => boolean
+  onFilesChanged?: (paths?: string[]) => void
+  onRepositoryChanged?: () => void
+  onOpenDiff?: (request: GitDiffRequest) => void
+  onClose?: () => void
+}
+
+export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepositoryChanged, onOpenDiff, onClose }: Props) {
+  const baseId = useId()
+  const [changesOpen, setChangesOpen] = useState(true)
+  const [historyOpen, setHistoryOpen] = useState(true)
+  const [stagedOpen, setStagedOpen] = useState(true)
+  const [unstagedOpen, setUnstagedOpen] = useState(true)
+  const { snapshot, error, busy, refresh, run } = useProjectGit(projectId)
+  const repo = snapshot?.kind === 'repository' ? snapshot : undefined
+  const [message, setMessage] = useState('')
+  const [notice, setNotice] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [preview, setPreview] = useState<GitDiffRequest>()
+  const [discard, setDiscard] = useState<GitDiscardReview>()
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [selected, setSelected] = useState<string>()
+  const [commitFiles, setCommitFiles] = useState<Record<string, WorkspaceResult<GitFile[]>>>({})
+  const [split, setSplit] = useState(50)
+  const body = useRef<HTMLDivElement>(null)
+  const head = useRef<HTMLButtonElement>(null)
+  const rows = useMemo(() => graphRows(repo?.history ?? []), [repo?.history])
+  const stagedFiles = repo?.staged ?? []
+  const unstagedFiles = repo?.unstaged ?? []
+
+  function openDiff(request: GitDiffRequest) {
+    if (onOpenDiff) onOpenDiff(request)
+    else setPreview(request)
+  }
+
+  async function execute(action: GitAction) {
+    if (busy) return
+    const affected = 'paths' in action ? action.paths : action.kind === 'commit' ? stagedFiles.map(file => file.path) : undefined
+    if ((action.kind === 'pull' || action.kind === 'commit' || action.kind === 'stage' || action.kind === 'discard') &&
+        hasDraft?.(action.kind === 'pull' || (action.kind === 'commit' && action.branch) ? undefined : affected)) {
+      setNotice('Save or resolve the open editor changes before continuing.')
+      return
+    }
+    setNotice('')
+    const result = await run(action)
+    setNotice(result.ok ? result.value.message : result.message)
+    onRepositoryChanged?.()
+    if (!result.ok) return
+    if (result.value.committed) { setMessage(''); setAdvancedOpen(false) }
+    if (action.kind === 'pull' || action.kind === 'discard') onFilesChanged?.(affected)
+  }
+
+  function toggleStage(targets: GitFile[], stage: boolean) {
+    if (!repo) return
+    void execute({ kind: stage ? 'stage' : 'unstage', paths: targets.map(file => file.path), version: repo.version })
+  }
+
+  async function reviewDiscard(files: GitFile[]) {
+    const paths = files.filter(file => file.status !== 'U').map(file => file.path)
+    if (!projectId || !paths.length || busy) return
+    if (hasDraft?.(paths)) { setNotice('Save or resolve the open editor changes before discarding.'); return }
+    try {
+      const result = await window.tidecodeProjects?.prepareGitDiscard(projectId, paths)
+      if (result?.ok) setDiscard(result.value)
+      else setNotice(result?.message ?? 'Could not review those changes.')
+    } catch { setNotice('Could not review those changes.') }
+  }
+
+  function openCommit(id: string, open: boolean) {
+    setSelected(id)
+    setExpanded(previous => {
+      const next = new Set(previous)
+      if (open) next.delete(id)
+      else next.add(id)
+      return next
+    })
+    if (!open && projectId && (!commitFiles[id] || !commitFiles[id].ok)) {
+      const remember = (result: WorkspaceResult<GitFile[]>) => setCommitFiles(previous => ({ ...previous, [id]: result }))
+      void window.tidecodeProjects?.gitCommitFiles(projectId, id).then(remember,
+        () => remember({ ok: false, message: 'Could not load the commit details.' }))
+    }
+  }
+
+  function fileSection(isStaged: boolean) {
+    const listed = isStaged ? stagedFiles : unstagedFiles
+    const open = isStaged ? stagedOpen : unstagedOpen
+    const toggle = isStaged ? setStagedOpen : setUnstagedOpen
+    const label = isStaged ? 'Staged Changes' : 'Changes'
+    const listId = baseId + (isStaged ? '-staged' : '-unstaged')
+    const bulkLabel = isStaged ? 'Unstage all' : 'Stage all'
+    if (!listed.length) return null
+    return <section className={styles.fileSection}>
+      <div className={styles.fileHeader}>
+        <button type="button" className={styles.fileHeading} aria-controls={listId}
+          aria-expanded={open} onClick={() => toggle(!open)}>
+          <span className={styles.sectionName}>{label}</span> <span className={styles.count} data-multiple-digits={listed.length >= 10}><span>{listed.length}</span></span>
+        </button>
+        <button type="button" className={styles.textAction} disabled={busy || repo?.limited} onClick={() => toggleStage(listed, !isStaged)}>{bulkLabel}</button>
+        {!isStaged && <Action label="Discard working changes" disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
+          onClick={() => void reviewDiscard(listed)}><Undo2 size={13} /></Action>}
+        <ChevronDown size={13} className={styles.chevron} data-open={open} aria-hidden="true" />
+      </div>
+      <div id={listId} hidden={!open}>
+        {listed.map(file => <FileRow key={file.path} file={file} open={() => openDiff({ kind: isStaged ? 'staged' : 'unstaged', path: file.path })} actions={
+          <>
+            {!isStaged && <Action label={'Discard ' + file.path} disabled={busy || file.status === 'U'} onClick={() => void reviewDiscard([file])}><Undo2 size={13} /></Action>}
+            <Action label={(isStaged ? 'Unstage ' : 'Stage ') + file.path} disabled={busy} onClick={() => toggleStage([file], !isStaged)}>
+              {isStaged ? <Minus size={14} /> : <Plus size={14} />}
+            </Action>
+          </>
+        } />)}
+      </div>
+    </section>
+  }
+
+  const canCommit = !!repo && !repo.limited && stagedFiles.length > 0 && !unstagedFiles.some(file => file.status === 'U')
+  const commit = (step: import('../../shared/projectGit').GitCommitStep = 'commit', draft = message, branch = '') => {
+    if (repo && canCommit && draft.trim()) void execute({ kind: 'commit', message: draft, branch, step, version: repo.version })
+  }
+  const unavailable = error || (!projectId ? 'Choose a project to use Source Control.' :
+    snapshot?.kind === 'git-unavailable' ? 'Git was not found. Install Git and refresh.' :
+      snapshot?.kind === 'not-repository' ? 'This folder is not a Git repository. Open a repository root.' : 'Checking for Git…')
+  return <section className={styles.panel} aria-label="Source Control">
+    <div ref={body} className={styles.body}>
+      <section className={styles.changes} data-open={changesOpen} aria-label="Working changes">
+        <div className={styles.changesHeading}>
+          <button type="button" className={styles.sectionToggle} aria-expanded={changesOpen} aria-controls={baseId + '-changes'}
+            onClick={() => setChangesOpen(!changesOpen)}>Changes
+            <ChevronDown size={13} className={styles.chevron} data-open={changesOpen} />
+          </button>
+          {onClose && <Action label="Close Source Control panel" onClick={onClose}><X size={16} /></Action>}
+        </div>
+        <div id={baseId + '-changes'} className={styles.changeContent} hidden={!changesOpen}>
+          {repo ? <><div className={styles.commit}>
+            <Textarea variant="outline" className={commitStyles.commitField} rows={3} aria-label="Commit message"
+              placeholder="Commit message" disabled={busy} value={message} onValueChange={setMessage} />
+            <div className={styles.commitActions}>
+              <div className={styles.split}>
+                <Button size="sm" variant="primary" disabled={busy || !canCommit || !message.trim()} onClick={() => commit()}>Commit</Button>
+                <DropdownMenu label="Commit actions" align="end" iconOnly disabled={busy || !canCommit || !message.trim()}
+                  triggerProps={{ size: 'sm', variant: 'primary' }}
+                  triggerContent={<ChevronDown size={13} />}
+                  items={[
+                    { id: 'commit', label: 'Commit', onSelect: () => commit() },
+                    ...(repo.canPush ? [{ id: 'push', label: 'Commit and push', onSelect: () => commit('push') }] : []),
+                  ]} />
+              </div>
+              <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
+            </div>
+          </div>
+          <div className={styles.files}>
+            {fileSection(true)}
+            {fileSection(false)}
+            {!stagedFiles.length && !unstagedFiles.length && <p className={styles.clean}>No changes to commit.</p>}
+            {repo.limited && <p className={styles.clean}>This large changes list is partial. Commit and bulk actions are disabled.</p>}
+          </div></> : <p className={styles.clean} role="status">{unavailable}</p>}
+        </div>
+      </section>
+      {changesOpen && historyOpen && <div role="separator" aria-label="Resize History section" aria-orientation="horizontal"
+        className={styles.resize} tabIndex={0} aria-valuemin={25} aria-valuemax={75} aria-valuenow={split}
+        onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
+        onPointerMove={event => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+          const rect = body.current?.getBoundingClientRect()
+          if (rect?.height) setSplit(Math.round(Math.max(25, Math.min(75, (rect.bottom - event.clientY) * 100 / rect.height))))
+        }}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          setSplit(previous => Math.max(25, Math.min(75, previous + (event.key === 'ArrowUp' ? 5 : -5))))
+        }} />}
+      <section className={styles.history} data-open={historyOpen} aria-label="History"
+        style={changesOpen && historyOpen ? { flex: '0 1 ' + split + '%' } : undefined}>
+        <div className={styles.historyHeader}>
+          <button type="button" className={styles.sectionToggle} aria-expanded={historyOpen} aria-controls={baseId + '-history'}
+            onClick={() => setHistoryOpen(!historyOpen)}><span className={styles.sectionName}>History</span>
+            <ChevronDown size={13} className={styles.chevron} data-open={historyOpen} />
+          </button>
+          <div className={styles.historyActions}>
+            <Action label="Fetch all remotes" disabled={busy || !repo?.hasRemote} onClick={() => void execute({ kind: 'fetch' })}><Upload size={13} /></Action>
+            <Action label={repo?.upstream ? 'Pull latest changes from ' + repo.upstream : 'Pull latest changes'} disabled={busy || !repo?.upstream} onClick={() => void execute({ kind: 'pull' })}><ArrowDownToLine size={13} /></Action>
+            <Action label={repo?.upstream ? 'Push current branch to ' + repo.upstream : 'Push current branch'} disabled={busy || !repo?.canPush} onClick={() => void execute({ kind: 'push' })}><ArrowUpToLine size={13} /></Action>
+            <Action label="Refresh source control" disabled={busy || !projectId} onClick={() => { setNotice(''); void refresh(true) }}><RefreshCw size={13} /></Action>
+            <Action label="Go to HEAD commit" disabled={!repo?.head} onClick={() => {
+              setHistoryOpen(true)
+              setSelected(repo?.head)
+              requestAnimationFrame(() => head.current?.scrollIntoView({ block: 'nearest' }))
+            }}><LocateFixed size={13} /></Action>
+          </div>
+        </div>
+        <div id={baseId + '-history'} className={styles.historyList} hidden={!historyOpen}>
+          {repo && !rows.length && <p className={styles.clean}>No commits yet.</p>}
+          {rows.map(row => {
+            const { commit, outgoing } = row
+            const open = expanded.has(commit.id)
+            const details = commitFiles[commit.id]
+            return <div key={commit.id}>
+              <Tooltip content={<CommitHistoryTooltip commit={commit} fileCount={details?.ok ? details.value.length : undefined} />} side="right" className={styles.historyHint}>
+                <button ref={row.head ? head : undefined} type="button" className={styles.historyRow}
+                  data-source-commit={commit.id} data-head={row.head || undefined} data-selected={selected === commit.id || undefined}
+                  aria-expanded={open} onClick={() => openCommit(commit.id, open)}>
+                  <SourceControlSwimlanes row={row} />
+                  <span className={styles.subject}>{commit.subject}</span>
+                  {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                </button>
+              </Tooltip>
+              {open && <div className={styles.details} aria-busy={!details} style={{ paddingInlineStart: Math.max(24, outgoing.length * laneWidth + 8) }}>
+                <span className={styles.continuation}><SourceControlLaneContinuation lanes={outgoing} /></span>
+                {details?.ok ? details.value.map(file => <FileRow key={file.path} file={file}
+                  open={() => openDiff({ kind: 'commit', commit: commit.id, path: file.path })} />)
+                  : details && <p className={styles.clean} role="alert">{details.message}</p>}
+              </div>}
+            </div>
+          })}
+        </div>
+      </section>
+      {notice && <p className={styles.notice} role="status">{notice}</p>}
+    </div>
+    <Dialog open={!!preview} onOpenChange={open => { if (!open) setPreview(undefined) }} title={preview?.path ?? 'File diff'} size="lg">
+      {preview && projectId && <GitFileDiff key={JSON.stringify(preview)} projectId={projectId} request={preview} />}
+    </Dialog>
+    {advancedOpen && <CommitDialog fileCount={canCommit ? stagedFiles.length : 0} message={message} busy={busy}
+      canPush={!!repo?.hasRemote} canOpenPullRequest={!!repo?.canOpenPullRequest} notice={notice}
+      onClose={() => setAdvancedOpen(false)} onCommit={commit} />}
+    <Dialog open={!!discard} onOpenChange={open => { if (!open) setDiscard(undefined) }} title="Discard working changes?" size="sm"
+      description={discard ? 'This discards working changes in ' + discard.paths.length +
+        (discard.paths.length === 1 ? ' file.' : ' files.') + ' Staged changes stay intact. Untracked files go to the Recycle Bin.' : undefined}
+      actions={<><Button variant="ghost" onClick={() => setDiscard(undefined)}>Cancel</Button>
+        <Button variant="destructive" disabled={!discard || busy} onClick={() => {
+          if (!discard) return
+          void execute({ kind: 'discard', ...discard })
+          setDiscard(undefined)
+        }}>Discard</Button></>} />
+  </section>
+}

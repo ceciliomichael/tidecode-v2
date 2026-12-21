@@ -7,6 +7,12 @@ contextBridge.exposeInMainWorld('tidecodeAppearance', {
 })
 
 const projects: ProjectWorkspaceBridge = {
+  gitSnapshot: id => ipcRenderer.invoke('tidecode:projects:git-snapshot', id),
+  gitBranch: id => ipcRenderer.invoke('tidecode:projects:git-branch', id),
+  gitCommitFiles: (id, commit) => ipcRenderer.invoke('tidecode:projects:git-commit-files', id, commit),
+  gitDiff: (id, request) => ipcRenderer.invoke('tidecode:projects:git-diff', id, request),
+  prepareGitDiscard: (id, paths) => ipcRenderer.invoke('tidecode:projects:git-prepare-discard', id, paths),
+  gitAction: (id, request) => ipcRenderer.invoke('tidecode:projects:git-action', id, request),
   replaceProjectMatches: (id, request) => ipcRenderer.invoke('tidecode:projects:replace-matches', id, request),
   searchProject: (id, request, query, options) => ipcRenderer.invoke('tidecode:projects:search', id, request, query, options),
   cancelSearch: async request => { await ipcRenderer.invoke('tidecode:projects:cancel-search', request) },

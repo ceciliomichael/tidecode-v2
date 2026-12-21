@@ -3,7 +3,7 @@ import { IconButton } from '../ui/components/button/Button'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatWorkspacePanels.module.css'
-import { SourceControlMock } from '../source-control/SourceControlMock'
+import { SourceControlPanel } from '../source-control/SourceControlPanel'
 
 const panels = {
   source: { title: 'Source Control', Icon: GitBranch },
@@ -26,9 +26,12 @@ export function ChatWorkspacePanelActions({ active, onToggle }: {
   })
 }
 
-export function ChatWorkspacePanel({ tool, onClose }: { tool: ChatWorkspaceTool; onClose: () => void }) {
+export function ChatWorkspacePanel({ tool, onClose, projectId, hasDraft, onFilesChanged }: {
+  tool: ChatWorkspaceTool; onClose: () => void; projectId?: string
+  hasDraft?: (paths?: readonly string[]) => boolean; onFilesChanged?: (paths?: string[]) => void
+}) {
   if (tool === 'source') return <aside className={styles.panel} aria-label="Source Control panel" data-chat-workspace-panel="">
-    <SourceControlMock onClose={onClose} />
+    <SourceControlPanel key={projectId ?? 'none'} projectId={projectId} hasDraft={hasDraft} onFilesChanged={onFilesChanged} onClose={onClose} />
   </aside>
   const { title, message, Icon } = panels[tool]
   return (

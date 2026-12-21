@@ -1,5 +1,6 @@
 import type { ProjectImage } from './projectPreview'
 import type { WorkspaceState } from './workspaceState'
+import type { GitAction, GitActionResult, GitCommit, GitDiff, GitDiffRequest, GitDiscardReview, GitFile, GitSnapshot } from './projectGit'
 
 export interface WorkspaceProject {
   id: string
@@ -103,6 +104,12 @@ export interface ProjectReplaceOutcome {
 }
 
 export interface ProjectWorkspaceBridge {
+  gitSnapshot: (projectId: string) => Promise<WorkspaceResult<GitSnapshot>>
+  gitBranch: (projectId: string) => Promise<WorkspaceResult<string | null>>
+  gitCommitFiles: (projectId: string, commit: GitCommit['id']) => Promise<WorkspaceResult<GitFile[]>>
+  gitDiff: (projectId: string, request: GitDiffRequest) => Promise<WorkspaceResult<GitDiff>>
+  prepareGitDiscard: (projectId: string, paths: string[]) => Promise<WorkspaceResult<GitDiscardReview>>
+  gitAction: (projectId: string, request: GitAction) => Promise<WorkspaceResult<GitActionResult>>
   replaceProjectMatches: (projectId: string, request: ProjectReplaceRequest) => Promise<WorkspaceResult<ProjectReplaceOutcome>>
   searchProject: (id: string, request: string, query: string, options: ProjectSearchOptions) => Promise<WorkspaceResult<ProjectSearchResults>>
   cancelSearch: (request: string) => Promise<void>

@@ -3,12 +3,15 @@
 .chatFrame { display: contents; }
 .editorFrame[hidden], .chatFrame[hidden] { display: none; }
 .workspaceStatus {
+  display: flex;
+  align-items: center;
   flex: none;
   height: 24px;
   border-block-start: 1px solid var(--ss-line);
   background: var(--ss-bg);
 }
 .workspaceStatus > div {
+  margin-inline-start: auto;
   height: 100%;
   justify-content: flex-end;
   flex-wrap: nowrap;
@@ -16,6 +19,9 @@
   border: 0;
 }
 .workspaceStatus > div > span:first-child { margin-inline-end: 0; }
+.gitBranch { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding-inline: 9px; font-size: var(--ss-font-size-small); color: var(--ss-muted); }
+.gitBranch svg { flex: none; }
+.gitBranch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chatLayout, .editorLayout { --terminal-height: 260px; }
 .chatLayout {
   display: grid;
@@ -169,6 +175,17 @@
   color: var(--ss-muted);
 }
 .filePath { background: var(--ss-panel); }
+.filePath .gitFoldToggle.gitFoldToggle {
+  flex: none;
+  min-height: 0;
+  height: calc(100% + 4px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--ss-font-size-small);
+}
+.filePath .gitFoldToggle.gitFoldToggle:is(:hover, [aria-pressed="true"]) { color: var(--ss-text); }
 .breadcrumbs { display: flex; align-items: center; flex: 1; gap: 4px; min-width: 0; overflow: hidden; }
 .breadcrumbPart { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .breadcrumbPart svg { flex: none; }
