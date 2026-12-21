@@ -2,7 +2,17 @@
   overflow: hidden;
   background: var(--ss-panel);
 }
+@media (forced-colors: none) {
+  .preview .viewport:focus-visible:where(:not([data-ss-input="pointer"] *)) {
+    outline: 1px solid var(--ss-focus);
+    outline-offset: -1px;
+  }
+  .preview .viewport:focus-visible::after {
+    content: none;
+  }
+}
 .controls {
+  --ss-icon-button-radius: max(0px, calc(var(--ss-card-radius) - 4px));
   position: absolute;
   z-index: 2;
   inset-inline-start: 50%;
@@ -31,16 +41,7 @@
 @media (forced-colors: active) {
   .controls { border: 1px solid CanvasText; }
 }
-.label {
-  position: absolute;
-  inset-block-start: 16px;
-  inset-inline-start: 16px;
-  z-index: 1;
-  color: var(--ss-muted);
-  font-size: var(--ss-font-size-small);
-  pointer-events: none;
-}
-.svg {
+.asset {
   display: block;
   max-width: none;
   max-height: none;

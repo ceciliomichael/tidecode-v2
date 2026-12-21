@@ -116,6 +116,7 @@ shell.trashItem = async filename => {
   renameSync(absolute, restoreTarget)
 }
 let documentReads = 0
+let holdImage
 let delayPreview = false
 let releasePreview
 let delaySave = false
@@ -148,6 +149,7 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
     }
   }
   const result = await listener(event, ...args)
+  if (channel === 'tidecode:projects:image' && holdImage) await holdImage
   if (channel === 'tidecode:projects:document' && delayPreview) {
     delayPreview = false
     await new Promise(resolve => { releasePreview = resolve })
@@ -671,9 +673,496 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--image-pager-only')) {
+      const photos = path.join(alpha, 'photos')
+      mkdirSync(path.join(photos, 'nested'), { recursive: true })
+      writeFileSync(path.join(photos, 'a.png'), imageFixture)
+      writeFileSync(path.join(photos, 'b.apng'), imageFixture)
+      writeFileSync(path.join(photos, 'ignore.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      writeFileSync(path.join(photos, 'notes.txt'), 'not an image')
+      writeFileSync(path.join(photos, 'nested', 'ignore.png'), imageFixture)
+      writeFileSync(path.join(alpha, 'outside.png'), imageFixture)
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('photos'), 'Project lists the photo folder')
+      await clickText('[aria-label="Project files"] button', 'photos')
+      await until(hasExplorerText('a.png'), 'Photos are visible in Explorer')
+      let releaseImage
+      holdImage = new Promise(resolve => { releaseImage = resolve })
+      try {
+        await clickText('[aria-label="Project files"] button', 'a.png')
+        await until(`Boolean(document.querySelector('[aria-label="Image preview"] [aria-busy="true"]'))`, 'Image is still loading')
+        assert.ok(await js(`!document.querySelector('[aria-label="Image preview"]').textContent.includes('Loading image') &&
+          !document.querySelector('[aria-label="Image preview"] img')`), 'Pending raster preview stays quiet')
+      } finally {
+        holdImage = undefined
+        releaseImage()
+      }
+      const pager = '[aria-label="image navigation"]'
+      const checkImage = name => `document.querySelector('[aria-label="Image preview"] img[alt="${name}"]')?.naturalWidth > 0`
+      await until(checkImage('a.png'), 'Raster opens in its existing preview tab')
+      const imageWidth = () => js(`parseFloat(document.querySelector('[aria-label="Image preview"] img').style.width)`)
+      const fitWidth = await imageWidth()
+      await click('Zoom in')
+      await until(`parseFloat(document.querySelector('[aria-label="Image preview"] img').style.width) > ${fitWidth}`, 'Raster reuses zoom controls')
+      const viewport = '[aria-label="image canvas; scroll to pan"]'
+      const frame = await js(`document.querySelector(${JSON.stringify(viewport)}).getBoundingClientRect().toJSON()`)
+      const leftBefore = await js(`document.querySelector('[aria-label="Image preview"] img').getBoundingClientRect().left`)
+      await dragMouse(frame.left + frame.width / 2, frame.top + frame.height / 2, 40, 0)
+      const leftAfter = await js(`document.querySelector('[aria-label="Image preview"] img').getBoundingClientRect().left`)
+      assert.ok(leftAfter > leftBefore, 'Dragging pans the raster image')
+      await click('Zoom out')
+      await click('Fit and center')
+      assert.equal(await imageWidth(), fitWidth)
+      await until(`document.querySelector('${pager} output')?.textContent.trim() === '1 / 2'`, 'Pager excludes SVG, text, nested and outside files')
+      assert.equal(await js(`getComputedStyle(document.querySelector('${pager} button')).borderTopLeftRadius`), '10px')
+      assert.equal(await js('document.querySelector(\'[aria-label="Previous image"]\').disabled'), true)
+      const nextImageButton = await js(`document.querySelector('[aria-label="Next image"]').getBoundingClientRect().toJSON()`)
+      const nextImageX = nextImageButton.left + nextImageButton.width / 2
+      const nextImageY = nextImageButton.top + nextImageButton.height / 2
+      await js(`void (window.rasterPager = document.querySelector('${pager}'))`)
+      holdImage = new Promise(resolve => { releaseImage = resolve })
+      try {
+        await mouse('mousePressed', nextImageX, nextImageY, true)
+        await mouse('mouseReleased', nextImageX, nextImageY)
+        await until(`document.querySelector('${pager} output')?.textContent.trim() === '2 / 2'`, 'Pager updates during a delayed read')
+        assert.ok(await js(checkImage('a.png')), 'The previous image stays visible until its replacement is decoded')
+        assert.ok(await js(`window.rasterPager === document.querySelector('${pager}')`), 'Pager does not remount')
+      } finally {
+        holdImage = undefined
+        releaseImage()
+      }
+      await until(checkImage('b.apng'), 'Next loads the sibling image')
+      assert.equal(await js(`document.querySelector('[data-tab-id="photos/a.png"]').textContent.trim()`), 'b.apng')
+      assert.equal(await js(`[...document.querySelectorAll('[data-editor-breadcrumb] button')].at(-1).textContent`), 'b.apng')
+      assert.equal(await js(`document.querySelector('${pager} output').textContent.trim()`), '2 / 2')
+      assert.equal(await js('document.querySelector(\'[aria-label="Next image"]\').disabled'), true)
+      assert.deepEqual(await js(`[...document.querySelectorAll('[aria-label="Open files"] [data-tab-id]')].map(tab => tab.dataset.tabId)`), ['photos/a.png'])
+      assert.equal(await js(`document.activeElement === document.querySelector('${pager}')`), true,
+        'Focus stays in the pager when Next becomes disabled')
+      await js(`document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', {key:'ArrowLeft',bubbles:true,cancelable:true}))`)
+      await until(checkImage('a.png'), 'Left returns to the original image')
+      await clickText('[aria-label="Project files"] button', 'outside.png')
+      await until(checkImage('outside.png'), 'The separate folder opens independently')
+      assert.equal(await js(`Boolean(document.querySelector('${pager}'))`), false)
+      await openProjectFile('bad.png')
+      await until(`document.querySelector('[aria-label="Image preview"] [role="alert"]')?.textContent.includes('does not match')`,
+        'Opening an invalid image still displays an error')
+      console.log('PASS: Raster paging stays in one tab and only visits same-folder images')
+      return
+    }
+    if (process.argv.includes('--viewer-radius-only')) {
+      const radius = selector => js(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).borderTopLeftRadius`)
+      const checkPagerCenter = selector => js(`(() => {
+        const pager = document.querySelector(${JSON.stringify(selector)})
+        const count = pager.querySelector('output')
+        const a = count.getBoundingClientRect()
+        const b = pager.querySelector('button').getBoundingClientRect()
+        return getComputedStyle(count).textBoxTrim === 'trim-both' &&
+          Math.abs((a.top + a.bottom) - (b.top + b.bottom)) <= 1
+      })()`)
+      await click('New chat')
+      await clickText('[data-command-id]', 'New thread')
+      await type('Message', 'Diagram preview corners')
+      await click('Send message')
+      const expand = 'button[aria-label="Expand diagram"]'
+      await until(`Boolean(document.querySelector(${JSON.stringify(expand)}))`, 'Chat renders a diagram')
+      assert.equal(await radius('[aria-label="Assistant"] button[aria-label="Zoom in"]'), '8px')
+      await js(`document.querySelector(${JSON.stringify(expand)}).click()`)
+      await until(`Boolean(document.querySelector('dialog[open] [data-diagram-gallery-navigation]'))`, 'Expanded diagram shows pagination')
+      assert.equal(await radius('dialog[open] button[aria-label="Zoom in"]'), '10px')
+      assert.equal(await radius('dialog[open] [data-diagram-gallery-navigation] button'), '10px')
+      assert.ok(await checkPagerCenter('dialog[open] [data-diagram-gallery-navigation]'))
+      await closeDialog()
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await openProjectFile('preview.svg')
+      await until(previewHas('fixture-svg-shape'), 'SVG source opens')
+      await js(`document.querySelector('[data-tab-id="src/preview.svg"]').focus()`)
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      const params = { key: 'V', code: 'KeyV', windowsVirtualKeyCode: 86, modifiers: 10 }
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'rawKeyDown' })
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'keyUp' })
+      await until(`Boolean(document.querySelector('[aria-label="SVG navigation"] button'))`, 'SVG preview shows its folder pager')
+      assert.equal(await radius('[aria-label="SVG preview"] button[aria-label="Zoom in"]'), '10px')
+      assert.equal(await radius('[aria-label="SVG navigation"] button'), '10px')
+      assert.ok(await checkPagerCenter('[aria-label="SVG navigation"]'))
+      const focusAppearance = await js(`(() => {
+        const canvas = document.querySelector('[aria-label="SVG canvas; scroll to pan"]')
+        document.documentElement.dataset.ssInput = 'keyboard'
+        canvas.focus()
+        const outline = getComputedStyle(canvas)
+        return [getComputedStyle(canvas, '::after').content, outline.outlineStyle, parseFloat(outline.outlineWidth) > 0]
+      })()`)
+      assert.deepEqual(focusAppearance, ['none', 'solid', true], 'Keyboard focus uses an outline, not a gray dot')
+      assert.ok(await js(`[...document.querySelector('[aria-label="SVG preview"]').children].every(child => child.textContent.trim() !== 'SVG')`))
+      releasePreview = undefined
+      delayPreview = true
+      try {
+        await click('Next SVG')
+        await until(`[...document.querySelectorAll('[data-editor-breadcrumb] button')].at(-1)?.textContent === 'second.svg'`,
+          'SVG breadcrumb follows the active page')
+        assert.ok(await js(`Boolean(document.querySelector('[aria-label="SVG preview"] [aria-busy="true"]')) &&
+          !document.querySelector('[aria-label="SVG preview"]').textContent.includes('Loading SVG')`))
+        assert.equal(await js(`document.querySelector('[aria-label="SVG preview"] img')?.alt`), 'preview.svg')
+        for (let attempt = 0; !releasePreview && attempt < 30; attempt++) await wait(50)
+        assert.ok(releasePreview, 'The sibling SVG read is pending')
+      } finally {
+        delayPreview = false
+        releasePreview?.()
+      }
+      await until(`document.querySelector('[aria-label="SVG preview"] img')?.naturalWidth === 22`, 'The sibling SVG appears')
+      assert.ok(await js(`Boolean(document.querySelector('[aria-label="second.svg (Preview)"][aria-pressed="true"] .lucide-eye'))`))
+      releasePreview = undefined
+      delayPreview = true
+      try {
+        await openProjectFile('main.ts')
+        await until(`Boolean(document.querySelector('[data-source-loading]'))`, 'Cold source tab shows the editor shell')
+        assert.equal(await js(`document.querySelector('[data-source-loading]').textContent`), '', 'The shell does not paint a stray glyph')
+        for (let attempt = 0; !releasePreview && attempt < 30; attempt++) await wait(50)
+        assert.ok(releasePreview, 'The code file read is pending')
+      } finally {
+        delayPreview = false
+        releasePreview?.()
+      }
+      await until(previewHas('answer'), 'The new tab still shows its code')
+      assert.ok(await js(`[...document.querySelectorAll('main .line-numbers')].some(line => line.textContent === '1')`))
+      await openProjectFile('preview.md')
+      await until(previewHas('Preview'), 'Markdown source opens')
+      await js(`document.querySelector('[aria-label="Open files"]').style.maxWidth = '180px'`)
+      assert.ok(await js(`![...document.querySelectorAll('[data-editor-breadcrumb] button')].some(button => button.textContent.trim() === 'Preview')`))
+      await js(`document.querySelector('[data-tab-id="src/preview.md"]').focus()`)
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'rawKeyDown' })
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'keyUp' })
+      await until(`Boolean(document.querySelector('[aria-label="Markdown preview"] h1'))`, 'Markdown renders in a preview tab')
+      const mdSourceTab = '[data-tab-id="src/preview.md"]'
+      const mdPreviewTab = '[data-tab-id="markdown-preview:src/preview.md"]'
+      assert.ok(await js(`Boolean(document.querySelector('${mdSourceTab}') &&
+        document.querySelector('${mdPreviewTab}[aria-pressed="true"] .lucide-eye'))`))
+      assert.ok(await js(`(() => {
+        const preview = document.querySelector('[aria-label="Markdown preview"]')
+        const fade = getComputedStyle(preview.parentElement, '::before')
+        const tab = document.querySelector('${mdPreviewTab}').closest('[data-active]')
+        const strip = tab.closest('[aria-label="Open files"]')
+        const a = tab.getBoundingClientRect()
+        const b = strip.getBoundingClientRect()
+        return strip.scrollLeft > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 &&
+          document.activeElement === preview && fade.pointerEvents === 'none' && fade.backdropFilter.includes('blur')
+      })()`), 'Opening Markdown reveals the whole active tab without stealing preview focus, and keeps its fade transparent to input')
+      assert.ok(await js(`![...document.querySelectorAll('main button')].some(button => button.textContent.trim() === 'Source')`))
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'rawKeyDown' })
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'keyUp' })
+      await until(`Boolean(document.querySelector('${mdSourceTab}[aria-pressed="true"]'))`, 'Shortcut returns to the original tab')
+      await click('preview.md (Preview)')
+      await until(`document.querySelectorAll('[data-tab-id^="markdown-preview:"]').length === 1 &&
+        Boolean(document.querySelector('${mdPreviewTab}[aria-pressed="true"]'))`, 'Returning to preview reuses its tab')
+      await click('Close preview.md (Preview)')
+      await until(`Boolean(document.querySelector('${mdSourceTab}[aria-pressed="true"]')) &&
+        !document.querySelector('${mdPreviewTab}')`, 'Closing preview leaves the Markdown source tab open')
+      console.log('PASS: Inline diagram, expanded diagram, and SVG preview use their intended control radii')
+      return
+    }
+    if (process.argv.includes('--code-wrap-only')) {
+      await click('New chat')
+      await clickText('[data-command-id]', 'New thread')
+      await type('Message', 'Code wrap test')
+      await click('Send message')
+      const block = 'document.querySelector(\'[aria-label="Assistant"] [data-code-block]\')'
+      await until(`Boolean(${block})`, 'Chat renders a code block')
+      await js(`${block}.scrollIntoView({ block: 'center' })`)
+      await until(`Boolean(${block}?.querySelector('[data-viewer-status="ready"]'))`, 'Chat code viewer mounts')
+      assert.equal(await js(`(() => {
+        const wrap = ${block}.querySelector('button[aria-label="Word wrap"]').getBoundingClientRect()
+        const copy = ${block}.querySelector('button[aria-label="Copy code"]').getBoundingClientRect()
+        return copy.left - wrap.right
+      })()`), 2, 'Code block actions have a compact 2px gap')
+      await js(`${block}.style.width = '175px'`)
+      await wait(250)
+      const lines = () => js(`${block}.querySelectorAll('.view-line').length`)
+      assert.equal(await js(`getComputedStyle(${block}.querySelector('button[aria-label="Copy code"]')).borderRadius`), '8px')
+      assert.equal(await js(`getComputedStyle(document.querySelector('button[aria-label="Send message"]')).borderRadius`), '50%')
+      const normal = await lines()
+      await js(`${block}.querySelector('button[aria-label="Word wrap"]').click()`)
+      await until(`${block}.querySelectorAll('.view-line').length > ${normal}`, 'Long lines wrap in Monaco')
+      assert.equal(await js(`${block}.querySelector('button[aria-label="Word wrap"]').getAttribute('aria-pressed')`), 'true')
+      for (const [theme, fill] of [['light', 'rgb(222, 222, 222)'], ['dark', 'rgb(59, 59, 59)']]) {
+        await js(`document.documentElement.setAttribute('data-theme', '${theme}')`)
+        await until(`getComputedStyle(${block}.querySelector('button[aria-label="Word wrap"]')).backgroundColor === '${fill}'`,
+          'Word Wrap uses the Match Case active fill in ' + theme)
+        assert.equal(await js(`getComputedStyle(${block}.querySelector('button[aria-label="Word wrap"]')).borderRadius`), '8px')
+      }
+      await js(`${block}.querySelector('button[aria-label="Word wrap"]').click()`)
+      await until(`${block}.querySelectorAll('.view-line').length === ${normal}`, 'Turning wrap off restores original lines')
+      console.log('PASS: Code block word wrap toggles in the Windows chat viewer')
+      return
+    }
+    if (process.argv.includes('--rename-title-only')) {
+      await click('New chat')
+      await clickText('[data-command-id]', 'New thread')
+      await type('Message', 'Rename baseline test')
+      await click('Send message')
+      await until("document.querySelector('button[aria-label=\"Rename thread\"]')?.textContent.includes('Rename baseline test')", 'Conversation title appears')
+      const getTitleBoxes = () => js('(' + (() => {
+        const control = document.querySelector('[aria-label="Rename thread"], input[aria-label="Thread title"]')
+        const label = control.firstElementChild ?? control
+        const read = element => {
+          const { left, top, width, height } = element.getBoundingClientRect()
+          return { left, top, width, height }
+        }
+        return { label: read(label), control: read(control), header: read(control.closest('header')) }
+      }).toString() + ')()')
+      for (const zoom of [1, 1.15]) {
+        win.webContents.setZoomFactor(zoom)
+        await wait(120)
+        const before = await getTitleBoxes()
+        const beforeInk = await inkBaseline(before.label, before.header)
+        await click('Rename thread')
+        await until("document.querySelector('input[aria-label=\"Thread title\"]') === document.activeElement", 'Title input receives focus')
+        const during = await getTitleBoxes()
+        const duringInk = await inkBaseline(during.label, before.header)
+        await js("document.querySelector('input[aria-label=\"Thread title\"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        await until("Boolean(document.querySelector('[aria-label=\"Rename thread\"]'))", 'Rename cancels')
+        const after = await getTitleBoxes()
+        const afterInk = await inkBaseline(after.label, before.header)
+        console.log(JSON.stringify({ zoom, before, during, beforeInk, duringInk, afterInk }))
+        assert.deepEqual(during.header, before.header)
+        assert.deepEqual(duringInk, beforeInk, 'Painted title text does not shift when entering rename')
+        assert.deepEqual(afterInk, beforeInk)
+      }
+      assert.deepEqual(errors, [])
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--source-control-only')) {
+      const preview = '[aria-label="Source Control preview"]'
+      const chapters = preview + ' [data-source-commit]'
+      const entries = () => js('document.querySelectorAll(' + JSON.stringify(chapters) + ').length')
+      await click('Source Control')
+      await until('Boolean(document.querySelector(' + JSON.stringify(preview) + '))', 'Chat View opens Source Control')
+      assert.equal(await entries(), 7)
+      assert.equal(await js('Boolean(document.querySelector(' + JSON.stringify(preview) + ').querySelector(":scope > header"))'), false)
+      assert.equal(await js('document.querySelector(' + JSON.stringify(preview) + ').querySelector("button").textContent.trim()'), 'Changes')
+      await click('Close Source Control panel')
+      await until('!document.querySelector(' + JSON.stringify(preview) + ')', 'Closes the Chat View panel')
+      await selectView('Editor View', 'editor')
+      const panelColors = selector => js('(' + (selector => {
+        const root = document.documentElement
+        const original = root.getAttribute('data-theme')
+        try {
+          return ['light', 'dark'].map(theme => {
+            root.setAttribute('data-theme', theme)
+            return getComputedStyle(document.querySelector(selector)).backgroundColor
+          })
+        } finally {
+          if (original === null) root.removeAttribute('data-theme')
+          else root.setAttribute('data-theme', original)
+        }
+      }).toString() + ')(' + JSON.stringify(selector) + ')')
+      await click('Search')
+      await until("Boolean(document.querySelector('[aria-label=\"Workspace search\"]'))", 'Editor Search opens')
+      const searchColors = await panelColors('[aria-label="Workspace search"]')
+      assert.notEqual(searchColors[0], searchColors[1], 'Sample both theme colors')
+      await click('Source Control')
+      await until('Boolean(document.querySelector(' + JSON.stringify(preview) + '))', 'Editor rail opens the mock without needing a repo')
+      assert.deepEqual(await panelColors(preview), searchColors, 'Source Control matches the Search sidebar in both themes')
+      assert.equal(await entries(), 7)
+      const headerHeights = await js(`[...document.querySelectorAll('${preview} button[aria-expanded]')]
+        .filter(button => ['Changes', 'History'].includes(button.textContent.trim()) || button.textContent.trim().startsWith('Staged Changes'))
+        .map(button => button.parentElement.getBoundingClientRect().height)`)
+      assert.deepEqual(headerHeights, [32, 32, 32])
+      assert.equal(await js(`getComputedStyle(document.querySelector('${preview} button[aria-label="Go to HEAD commit"]')).borderRadius`), '8px')
+      const assertContinuousLanes = async () => {
+        const gaps = await js('(' + (() => {
+          const graphs = [...document.querySelectorAll('[data-source-control-swimlanes]')]
+          return graphs.slice(0, -1).map((graph, index) => {
+            const next = graphs[index + 1].getBoundingClientRect()
+            const end = graph.closest('[data-ss-tooltip-trigger]').nextElementSibling?.querySelector('svg')
+            const current = graph.getBoundingClientRect()
+            if (!end) return [next.top - current.bottom, next.left - current.left]
+            const bridge = end.getBoundingClientRect()
+            return [bridge.top - current.bottom, next.top - bridge.bottom,
+              bridge.left - current.left, next.left - bridge.left]
+          })
+        }).toString() + ')()')
+        assert.equal(gaps.length, 6)
+        assert.ok(gaps.flat().every(gap => Math.abs(gap) < 0.1), 'Adjacent swimlanes must touch: ' + JSON.stringify(gaps))
+      }
+      await assertContinuousLanes()
+      const checkChangesStyle = (expanded, changesExpanded = true) => js('(' + (async (expanded, changesExpanded) => {
+        const staged = document.querySelector('button[aria-controls$="-staged"]')
+        const unstaged = document.querySelector('button[aria-controls$="-unstaged"]')
+        if ((staged.getAttribute('aria-expanded') === 'true') !== expanded) staged.click()
+        if ((unstaged.getAttribute('aria-expanded') === 'true') !== changesExpanded) unstaged.click()
+        await new Promise(requestAnimationFrame)
+        const styles = [staged, unstaged].map(button => getComputedStyle(button.parentElement))
+        const panel = staged.closest('[aria-label="Source Control preview"]')
+        const actions = [...panel.querySelectorAll('button')].filter(button =>
+          ['Commit', 'Advanced'].includes(button.textContent.trim()) || button.getAttribute('aria-label') === 'Commit actions')
+        return { bottom: styles.map(style => parseFloat(style.borderBottomWidth) > 0), top: styles[1].borderTopColor !== "rgba(0, 0, 0, 0)",
+          shadows: actions.map(button => getComputedStyle(button).boxShadow) }
+      }).toString() + ')(' + expanded + ',' + changesExpanded + ')')
+      assert.deepEqual(await checkChangesStyle(false, false), { bottom: [true, true], top: false, shadows: ['none', 'none', 'none'] })
+      assert.deepEqual(await checkChangesStyle(true), { bottom: [true, true], top: true, shadows: ['none', 'none', 'none'] })
+      for (const suffix of ['staged', 'unstaged']) {
+        const height = await js('(() => { const button = document.querySelector("button[aria-controls$=-' + suffix +
+          ']"); const panel = document.getElementById(button.getAttribute("aria-controls")); ' +
+          'return [button.parentElement.getBoundingClientRect().height, panel.firstElementChild.getBoundingClientRect().height]; })()')
+        assert.deepEqual(height, [32, 32], 'Both nested headers match the file row height')
+      }
+      const readBadges = () => js('(' + (async () => {
+        await document.fonts.ready
+        const ctx = document.createElement('canvas').getContext('2d')
+        return [...document.querySelectorAll('[data-multiple-digits]')].map(badge => {
+          const digit = badge.firstElementChild
+          const style = getComputedStyle(digit)
+          const text = digit.textContent
+          const bounds = badge.getBoundingClientRect()
+          const row = badge.closest('button').parentElement.getBoundingClientRect()
+          const labelBounds = digit.getBoundingClientRect()
+          ctx.font = [style.fontWeight, style.fontSize, style.fontFamily].join(' ')
+          const metrics = ctx.measureText(text)
+          const marker = document.createElement('span')
+          marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'
+          digit.append(marker)
+          const baseline = marker.getBoundingClientRect().top
+          marker.remove()
+          return {
+            text, width: bounds.width, height: bounds.height,
+            x: labelBounds.left + labelBounds.width / 2 - bounds.left - bounds.width / 2,
+            rowY: bounds.top + bounds.height / 2 - row.top - row.height / 2,
+            inkY: baseline + (metrics.actualBoundingBoxDescent - metrics.actualBoundingBoxAscent) / 2 - bounds.top - bounds.height / 2,
+          }
+        })
+      }).toString() + ')()')
+      const badges = await readBadges()
+      assert.deepEqual(badges.map(badge => badge.text), ['100', '2'])
+      assert.ok(badges[0].width > badges[1].width)
+      assert.ok(badges.every(({ height, x, rowY, inkY }) =>
+        height === 16 && Math.abs(x) < .1 && Math.abs(rowY) < .1 && Math.abs(inkY) <= .5), JSON.stringify(badges))
+      await click('Unstage docs/workspace.md')
+      const fewerBadges = await readBadges()
+      assert.deepEqual(fewerBadges.map(badge => badge.text), ['99', '3'])
+      assert.ok(fewerBadges[0].width < badges[0].width && fewerBadges[0].height === badges[0].height,
+        'The badge grows only in width from two to three digits')
+      await click('Stage docs/workspace.md')
+      const historyHeader = "document.querySelector('button[aria-controls$=\"-history\"]')"
+      const historyBorder = 'parseFloat(getComputedStyle(' + historyHeader + '.parentElement).borderBottomWidth) > 0'
+      assert.equal(await js(historyBorder), true)
+      await clickText(preview + ' button', 'History')
+      assert.equal(await js(historyBorder), false)
+      const mainChanges = "document.querySelector('button[aria-controls$=\"-changes\"]')"
+      await js(mainChanges + '.click()')
+      await until(mainChanges + '.getAttribute("aria-expanded") === "false"', 'Main Changes collapses')
+      assert.equal(await js(historyBorder), true)
+      assert.ok(await js('Math.abs(' + historyHeader + '.parentElement.getBoundingClientRect().top - ' +
+        mainChanges + '.closest("section").getBoundingClientRect().bottom) < .5'), 'Collapsed History sits directly below collapsed Changes')
+      await js(mainChanges + '.click()')
+      await until(mainChanges + '.getAttribute("aria-expanded") === "true"', 'Main Changes reopens')
+      await clickText(preview + ' button', 'History')
+      assert.equal(await js(historyBorder), true)
+      assert.ok(await js("Boolean(document.querySelector('[data-source-commit][data-head] svg circle'))"))
+      assert.ok(await js("Boolean(document.querySelector('[data-source-control-swimlanes][data-lanes=\"2\"] path'))"),
+        'Merge history draws separate colored lanes')
+      const commitHead = 'document.querySelector("[data-source-commit][data-head]")'
+      const headPoint = await js('(() => { const r = ' + commitHead + '.getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height / 2 } })()')
+      const headTip = 'document.getElementById(' + commitHead + '.getAttribute("aria-describedby"))'
+      await mouse('mouseMoved', headPoint.x, headPoint.y)
+      await until(headTip + '.matches(":popover-open")', 'History hover opens the commit card')
+      assert.ok(await js('(() => { const tip = ' + headTip + '; const panel = ' + commitHead + '.closest(' + JSON.stringify(preview) +
+        '); return tip.getBoundingClientRect().left >= panel.getBoundingClientRect().right - .5 && tip.querySelectorAll("li").length === 4 && ["Alex Rivera", "feat(desktop): add project search and guarded replacement", "Protect unsaved drafts", "insertions(+)", "deletions(-)", "eacfa27"].every(text => tip.textContent.includes(text)) })()'),
+        'The History card shows V1-style commit details outside the panel')
+      const cardBox = await js('(() => { const r = ' + headTip + '.getBoundingClientRect(); return { width: r.width, height: r.height } })()')
+      assert.ok(cardBox.width <= 420 && cardBox.height < 230, JSON.stringify(cardBox))
+      const outline = await js('(() => { const style = getComputedStyle(' + headTip + '); return { border: parseFloat(style.borderTopWidth), radius: style.borderRadius, shadow: style.boxShadow } })()')
+      assert.ok(outline.border > 0 && outline.border <= 1 && outline.radius === '12px' && !outline.shadow.includes('0px 0px 0px 1px'), 'The History card has one thin outline, not a shadow ring')
+      assert.ok(await js("[...document.querySelectorAll('[data-source-control-swimlanes]')].every(graph => graph.getBoundingClientRect().height === 32 && graph.parentElement.getBoundingClientRect().height === 32)"), 'History rows and their graph match the Changes row height')
+      await js("document.querySelector('[data-source-commit=\"ac93b17\"]').click()")
+      await until("document.querySelector('[data-source-commit=\"ac93b17\"]').getAttribute('aria-expanded') === 'true'", 'Sample commit expands')
+      assert.ok(await js("Boolean(document.querySelector('[data-source-commit=\"ac93b17\"]').closest('[data-ss-tooltip-trigger]').nextElementSibling.querySelector('svg line'))"),
+        'Swimlanes continue through expanded details')
+      const commitFile = "document.querySelector('[data-source-commit=\"ac93b17\"]').closest('[data-ss-tooltip-trigger]').nextElementSibling.querySelector('button')"
+      const stagedFile = "document.querySelector('[aria-label=\"Working changes\"] button[aria-label=\"Preview src/editor/SearchPanel.tsx\"]')"
+      for (const file of [commitFile, stagedFile]) {
+        const fileTip = 'document.getElementById(' + file + '.getAttribute("aria-describedby"))'
+        const point = await js('(() => { const r = ' + file + '.getBoundingClientRect(); return { x: r.x + 15, y: r.y + r.height / 2 } })()')
+        await mouse('mouseMoved', point.x, point.y)
+        await until(fileTip + '?.matches(":popover-open")', 'File tooltip opens on hover')
+        assert.ok(await js('(() => { const panel = ' + file + '.closest(' + JSON.stringify(preview) + '); return ' +
+          fileTip + '.getBoundingClientRect().left >= panel.getBoundingClientRect().right - .5 })()'), 'File tooltip opens outside the right panel edge')
+      }
+      await js("document.querySelector('[data-source-commit=\"ac93b17\"]').click()")
+      await js("document.querySelector('button[aria-label=\"Stage src/editor/SourceControl.tsx\"]').click()")
+      await until("Boolean(document.querySelector('button[aria-label=\"Unstage src/editor/SourceControl.tsx\"]'))", 'Stages the sample file in memory')
+      await click('Preview src/editor/SourceControl.tsx')
+      await until("document.querySelector('dialog[open]')?.textContent.includes('SourceControl.tsx')", 'Sample file opens its diff')
+      await closeDialog()
+      await type('Commit message', 'Check the preview')
+      await clickText(preview + ' button', 'Commit')
+      await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Check the preview')", 'Simulated commit adds a new HEAD')
+      await click('Push current branch')
+      await until("document.querySelector('[aria-label=\"Source Control preview\"] [role=\"status\"]')?.textContent.includes('Nothing was sent')", 'Remote controls are explicitly simulated')
+      assert.ok(await js(`(() => {
+        const panel = document.querySelector('[aria-label="Source Control preview"]')
+        const layout = panel.closest('[data-navigation-open][data-chat-open]')
+        const old = layout.style.getPropertyValue('--editor-sidebar-width')
+        try {
+          layout.style.setProperty('--editor-sidebar-width', '180px')
+          const right = panel.getBoundingClientRect().right
+          const button = panel.querySelector('[aria-label="Go to HEAD commit"]').getBoundingClientRect()
+          return button.right <= right && panel.getBoundingClientRect().width <= 180
+        } finally {
+          layout.style.setProperty('--editor-sidebar-width', old)
+        }
+      })()`), 'History actions remain inside the narrow Editor sidebar')
+      await click('Stage src/legacy/toolbar.ts')
+      await clickText(preview + ' button', 'Advanced')
+      await until("document.querySelector('dialog[open] h2')?.textContent === 'Commit your changes'", 'Advanced opens the V1-style commit dialog')
+      assert.deepEqual(await js("(() => { const dialog = document.querySelector('dialog[open]'); return [dialog.querySelector('input[type=text], input:not([type])'), dialog.querySelector('textarea'), dialog.querySelector('fieldset > div')].map(control => getComputedStyle(control).borderTopLeftRadius) })()"), ['12px', '12px', '12px'])
+      assert.ok(await js("document.querySelector('dialog[open]').textContent.includes('1 file')"))
+      assert.ok(await js("(() => { const label = document.querySelector('dialog[open] label[for]'); const input = label.control.getBoundingClientRect(); const heading = label.getBoundingClientRect(); return input.top > heading.bottom && Math.abs(input.left - heading.left) < .5 && Math.abs(input.width - heading.width) < .5 })()"), 'Branch override is full-width below its label')
+      assert.ok(await js("(() => { const inline = getComputedStyle(document.querySelector('textarea[aria-label=\"Commit message\"]')); const modal = getComputedStyle(document.querySelector('dialog[open] textarea')); return inline.backgroundColor === modal.backgroundColor && inline.borderTopLeftRadius === modal.borderTopLeftRadius })()"), 'Both commit message fields use the same fill and corners')
+      assert.equal(await js("document.querySelectorAll('dialog[open] input[type=radio]').length"), 3)
+      assert.ok(await js("(() => { const dialog = document.querySelector('dialog[open]'); const field = dialog.querySelector('textarea'); field.blur(); const message = getComputedStyle(field); const options = getComputedStyle(dialog.querySelector('fieldset > div')); return ['borderTopColor', 'borderTopWidth', 'borderTopLeftRadius', 'backgroundColor'].every(key => message[key] === options[key]) })()"), 'Next steps matches the Commit message outline and surface')
+      for (const selector of ['dialog[open] input:not([type])', 'dialog[open] textarea']) {
+        const field = 'document.querySelector(' + JSON.stringify(selector) + ')'
+        const { x, y, background, searchFill } = await js('(() => { const el = ' + field + '; el.blur(); ' +
+          'const rect = el.getBoundingClientRect(); const probe = document.createElement("span"); ' +
+          'probe.style.background = "var(--workspace-sidebar-raised)"; el.after(probe); ' +
+          'const searchFill = getComputedStyle(probe).backgroundColor; probe.remove(); ' +
+          'return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, background: getComputedStyle(el).backgroundColor, searchFill }; })()')
+        assert.notEqual(searchFill, 'rgba(0, 0, 0, 0)')
+        assert.equal(background, searchFill)
+        await mouse('mouseMoved', x, y)
+        await until(field + '.matches(":hover")', 'Pointer is over the commit dialog field')
+        await wait(200)
+        assert.equal(await js('getComputedStyle(' + field + ').backgroundColor'), background)
+      }
+      await js("(() => { const field = document.querySelector('dialog[open] label[for]').control; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'feature/demo'); field.dispatchEvent(new Event('input', { bubbles: true })) })()")
+      await js("document.querySelector('dialog[open] fieldset').querySelectorAll('input[type=radio]')[2].click()")
+      await clickText('dialog[open] button[type=submit]', 'Commit and create a pull request')
+      await until("document.querySelector('[aria-label=\"Source Control preview\"] [role=\"status\"]')?.textContent.includes('Nothing was sent. Branch preview: feature/demo')", 'Advanced action simulates branch and pull request')
+      assert.equal(await entries(), 9)
+      const resize = '[aria-label="Resize History section"]'
+      const resizeElement = 'document.querySelector(' + JSON.stringify(resize) + ')'
+      const grip = await js('(() => { const r = ' + resizeElement + '.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()')
+      await mouse('mouseMoved', grip.x, grip.y)
+      await until(resizeElement + '.matches(":hover")', 'Pointer is over the History divider')
+      assert.equal(await js('getComputedStyle(' + resizeElement + ').backgroundColor'), 'rgba(0, 0, 0, 0)')
+      await js("document.querySelector('" + resize + "').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))")
+      assert.equal(await js("document.querySelector('" + resize + "').getAttribute('aria-valuenow')"), '55')
+      assert.deepEqual(await js('window.tidecodeProjects.listProjects().then(response => response.value)'), [],
+        'Preview never grants project access or touches a repository')
+      assert.deepEqual(errors, [])
+      console.log('PASS: Source Control mock in both views, branch and merge lanes, details, staging, diff, commit, and resizing')
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--search-only')) {
       writeFileSync(path.join(alpha, 'src/search-target.ts'), 'const ignored = 0;\r\nconst term = "Find[Me]";\r\nconst variation = "find[me]";')
-      writeFileSync(path.join(alpha, 'src/fixture-lock.json'), '\n'.repeat(42) + '"NestedLockFixture": "Example"')
+      writeFileSync(path.join(alpha, 'src/fixture-lock.json'), '\n'.repeat(42) + '    "NestedLockFixture": "Example"' + 'x'.repeat(100))
       writeFileSync(path.join(alpha, 'src/bounded.txt'), 'CAP_MATCH\n'.repeat(501))
       writeFileSync(path.join(alpha, 'src/binary.dat'), Buffer.from('Find[Me]\0binary'))
       mkdirSync(path.join(alpha, 'node_modules'))
@@ -762,8 +1251,15 @@ app.whenReady().then(async () => {
         const button = document.querySelector(${JSON.stringify(line43)})
         const tooltip = document.getElementById(button.getAttribute('aria-describedby'))
         return button.title === '' && tooltip.getAttribute('role') === 'tooltip' &&
-          tooltip.textContent.includes('Line 43') && tooltip.textContent.includes('"NestedLockFixture": "Example"')
-      })()`), 'Line results use the shared tooltip with the line number and text')
+          !tooltip.textContent.includes('Line 43') && tooltip.textContent.startsWith('"NestedLockFixture": "Example"')
+      })()`), 'Line results use the shared tooltip with just the line text')
+      const lineTooltip = 'document.getElementById(document.querySelector(' + JSON.stringify(line43) + ').getAttribute("aria-describedby"))'
+      const lineCenter = await js('(() => { const rect = document.querySelector(' + JSON.stringify(line43) +
+        ').getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()')
+      await mouse('mouseMoved', lineCenter.x, lineCenter.y)
+      await until(lineTooltip + '?.matches(":popover-open")', 'Line tooltip opens on hover')
+      const tipBounds = await js('(() => { const rect = ' + lineTooltip + '.getBoundingClientRect(); return { width: rect.width, right: rect.right, left: rect.left, viewport: innerWidth, style: getComputedStyle(' + lineTooltip + ').maxWidth } })()')
+      assert.ok(tipBounds.width > 300 && tipBounds.right <= tipBounds.viewport && tipBounds.left >= 0, JSON.stringify(tipBounds))
       await type(field, 'CAP_MATCH')
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('Search limit reached')`, 'Result cap is visible')
       assert.equal(await js(`document.querySelectorAll('${panel} mark').length`), 500)
@@ -1718,7 +2214,7 @@ app.whenReady().then(async () => {
 
     await openProjectFile('preview.md')
     await until(previewHas('Preview'), 'Markdown opens in source mode first')
-    await js("document.querySelector('main button[aria-keyshortcuts]')?.focus()")
+    await js(`document.querySelector('[data-tab-id="src/preview.md"]').focus()`)
     await togglePreviewShortcut()
     try {
       await until("document.querySelector('[aria-label=\"Markdown preview\"] h1 > span')?.textContent === 'Preview fixture'", 'Ctrl+Shift+V renders Markdown')
@@ -1727,6 +2223,7 @@ app.whenReady().then(async () => {
       throw error
     }
     assert.ok(!await js("document.querySelector('#fixture-raw-html, [aria-label=\"Markdown preview\"] img')"), 'Markdown preview skips raw HTML and automatic remote images')
+    assert.ok(await js(`Boolean(document.querySelector('[data-tab-id="markdown-preview:src/preview.md"][aria-pressed="true"] .lucide-eye'))`))
     await togglePreviewShortcut()
     await until("!document.querySelector('[aria-label=\"Markdown preview\"]') && !!document.querySelector('main [data-code-editor]')?.clientHeight", 'Markdown returns to its source editor')
     await click('Close preview.md')

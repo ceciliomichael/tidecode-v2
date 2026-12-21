@@ -236,7 +236,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         />}>
       <div className={styles.chatScreen} hidden={settingsOpen}>
         <main className={styles.chat}>
-          <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []} />
+          <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []}
+            emptyStateFolderName={editorView ? editorProject?.name ?? 'Chats' : undefined} />
           <footer className={styles.footer}>
             {chat.active?.archived ? (
               <div className={styles.archived}>

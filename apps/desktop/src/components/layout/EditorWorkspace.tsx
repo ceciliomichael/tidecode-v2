@@ -4,7 +4,7 @@ import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
 import { useProjectDocument } from '../../hooks/useProjectDocument'
 import { useWorkspaceEditorModels } from '../../hooks/useWorkspaceEditorModels'
-import { svgPreviewTabId, useSvgPreviewTabs } from '../../hooks/useSvgPreviewTabs'
+import { filePreviewTabId, useFilePreviewTabs } from '../../hooks/useFilePreviewTabs'
 import { useTerminalDecks } from '../../hooks/useTerminalDecks'
 import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
 import { projectAbsolutePath, type DirectoryListing, type WorkspaceProject, type WorkspaceResult } from '../../shared/projectWorkspace'
@@ -22,10 +22,11 @@ import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import { ExplorerFileActions } from './ExplorerFileActions'
 import { WorkspaceFilePreview } from './WorkspaceFilePreview'
-import { WorkspaceSvgPreview } from './WorkspaceSvgPreview'
+import { WorkspaceAssetPreview } from './WorkspaceAssetPreview'
 import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
+import { SourceControlMock } from '../source-control/SourceControlMock'
 import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
 import type { editor as Monaco } from 'monaco-editor'
 import { TerminalPanel } from './TerminalPanel'
@@ -88,8 +89,6 @@ export function EditorWorkspace({
   const [chatDragWidth, setChatDragWidth] = useState<number>()
   const sidebarWidth = sidebarDragWidth ?? layout.editorSidebarWidth
   const chatWidth = chatDragWidth ?? layout.editorChatWidth
-  const [activePreview, setActivePreview] = useState<string>()
-  const previewToggle = useRef<HTMLButtonElement>(null)
   const [confirmReload, setConfirmReload] = useState<{ projectId: string; relative: string }>()
   const workspaceLayout = useRef<HTMLDivElement>(null)
   const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
@@ -166,7 +165,20 @@ export function EditorWorkspace({
     entryCreated, fileRecycled, documentSaved, reloadDocument, invalidateDocuments } = useEditorProjectFiles(
     openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
   )
-  const svg = useSvgPreviewTabs(openProjectId, tabs, active)
+  const previews = useFilePreviewTabs(openProjectId, tabs, active)
+  const [rasterPages, setRasterPages] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const rasterPageKey = (source: string) => JSON.stringify([openProjectId, source])
+  const rasterPath = (source: string) => rasterPages.get(rasterPageKey(source)) ?? source
+  function setRasterPage(source: string, path: string) {
+    setRasterPages(previous => {
+      const key = rasterPageKey(source)
+      if (previous.get(key) === path || (path === source && !previous.has(key))) return previous
+      const updated = new Map(previous)
+      if (path === source) updated.delete(key)
+      else updated.set(key, path)
+      return updated
+    })
+  }
   const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
   const [activeDiagram, setActiveDiagram] = useState<string>()
   const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
@@ -207,7 +219,7 @@ export function EditorWorkspace({
   function selectFile(id: string) {
     setSearchJump(undefined)
     setActiveDiagram(undefined)
-    svg.deselect()
+    previews.deselect()
     selection.select(id)
     openFile(id)
   }
@@ -216,7 +228,7 @@ export function EditorWorkspace({
     toggleFolder(id)
   }
   const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
-    onSaved: documentSaved, onClose: id => { svg.close(id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+    onSaved: documentSaved, onClose: id => { previews.close(id); setRasterPage(id, id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
   async function applyProjectReplace(request: ProjectReplaceRequest, paths: string[]) {
     const projectId = openProjectId
     const bridge = window.tidecodeProjects
@@ -260,48 +272,46 @@ export function EditorWorkspace({
   }, [active, openProjectId, searchEditor, searchJump])
   function openSearchMatch(match: ProjectSearchMatch) {
     if (!openProjectId) return
-    setActivePreview(undefined)
     selectFile(match.path)
     setSearchJump({ projectId: openProjectId, match })
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
+  const breadcrumbPath = previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
   const previewKind = active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
-  const previewOpen = Boolean(previewKind === 'markdown' && previewId && previewId === activePreview)
 
-  function toggleFilePreview(event?: KeyboardEvent<HTMLElement>) {
-    if (activeDiagram || !previewKind || !previewId) return
-    if (event) {
-      if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
-          event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
-      event.preventDefault()
-      event.stopPropagation()
+  function toggleFilePreview(event: KeyboardEvent<HTMLElement>) {
+    if (activeDiagram || !previewKind || !active) return
+    if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
+        event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (previews.active?.kind === 'markdown') {
+      const pane = event.currentTarget
+      previews.deselect()
+      requestAnimationFrame(() => pane.querySelector<HTMLButtonElement>(
+        '[aria-label="Open files"] [data-tab-id][aria-pressed="true"]',
+      )?.focus({ preventScroll: true }))
+    } else if (!previews.active) {
+      previews.show(active, true)
     }
-    if (previewKind === 'svg') {
-      if (active && !svg.active) svg.show(active, true)
-      return
-    }
-    if (event) previewToggle.current?.focus({ preventScroll: true })
-    setActivePreview(previewOpen ? undefined : previewId)
   }
-  const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file">
-    <span aria-hidden="true" className={styles.loadingLineNumber}>1</span>
-  </div>
+  const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file" />
   const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0
   function selectEditorTab(id: string) {
     if (id.startsWith('diagram-preview:')) { setActiveDiagram(id.slice('diagram-preview:'.length)); return }
     setActiveDiagram(undefined)
-    const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
+    const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
     if (!preview) { selectFile(id); return }
     selection.select(preview.source)
     if (preview.source !== active) openFile(preview.source)
-    svg.show(preview.source)
+    previews.show(preview.source)
   }
   function closeEditorTab(id: string) {
     if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); return }
-    const preview = svg.tabs.find(tab => svgPreviewTabId(tab.source) === id)
-    if (preview) svg.close(preview.source)
+    const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
+    if (preview) previews.close(preview.source)
     else file.close(id)
   }
   const terminalLabel = terminalVisible ? 'Hide terminal' : 'Open terminal'
@@ -350,9 +360,9 @@ export function EditorWorkspace({
               onTreeKeyDown={selection.onKeyDown}
               getRowClass={(id, isDropTarget) => id === selection.selected && !isDropTarget
                 ? styles.explorerRow + ' ' + styles.explorerSelected : styles.explorerRow}
-              onMoved={(source, destination, folder) => { svg.close(source, folder); selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
+              onMoved={(source, destination, folder) => { previews.close(source, folder); selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
               onCreated={(id, folder) => { selection.select(id); entryCreated(id, folder) }}
-              onRemoved={id => { svg.close(id); selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
+              onRemoved={id => { previews.close(id); selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
               lockRename={lockRename} renamePending={Boolean(renameLock)} onBackgroundRenameError={message => {
                 if (openProjectId) setBackgroundRenameErrors(previous => new Map(previous).set(openProjectId, message))
               }}>
@@ -388,7 +398,7 @@ export function EditorWorkspace({
           </>}
           {section === 'search' && <WorkspaceSearchPanel key={openProjectId ?? 'none'}
             projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />}
-          {section === 'source-control' && <><header className={styles.navigationHeading}>Source Control</header><div className={styles.emptyNavigation}><EmptyState size="compact" icon={<GitBranch size={24} />} title="Source control" description="Git integration is not connected yet." /></div></>}
+          {section === 'source-control' && <SourceControlMock key={openProjectId ?? 'demo'} />}
         </div>
         <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
           onResizePreview={setSidebarDragWidth} onResize={width => {
@@ -398,27 +408,27 @@ export function EditorWorkspace({
         <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized} onKeyDownCapture={toggleFilePreview}>
           {hasOpenFiles ? <header className={styles.editorHeader}>
             <EditorTabs tabs={[...tabs.flatMap(id => {
-              const label = id.split('/').at(-1)!
-              const sourceTab = { id, label, tooltip: projectAbsolutePath(project, id), icon: <WorkspaceFileIcon filename={label} /> }
-              const preview = svg.tabs.find(tab => tab.source === id)
+              const shown = rasterMediaType(id) ? rasterPath(id) : id
+              const label = shown.split('/').at(-1)!
+              const sourceTab = { id, label, tooltip: projectAbsolutePath(project, shown), icon: <WorkspaceFileIcon filename={label} /> }
+              const preview = previews.tabs.find(tab => tab.source === id)
               if (!preview) return [sourceTab]
               const previewLabel = preview.path.split('/').at(-1) ?? preview.path
               return [sourceTab, {
-                id: svgPreviewTabId(id), label: previewLabel, accessibleLabel: previewLabel + ' (Preview)',
+                id: filePreviewTabId(preview), label: previewLabel, accessibleLabel: previewLabel + ' (Preview)',
                 tooltip: projectAbsolutePath(project, preview.path), icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
               }]
             }), ...diagramTabs.map(({ id, label }) => ({
               id: 'diagram-preview:' + id, label, accessibleLabel: label + ' (Diagram preview)',
               icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
             }))]}
-              value={activeDiagram ? 'diagram-preview:' + activeDiagram : svg.active ? svgPreviewTabId(svg.active.source) : active}
+              value={activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active}
               onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
-          {active ? <div className={styles.fileBody} hidden={Boolean(svg.active || activeDiagram)}>
-            <div className={styles.filePath} data-editor-breadcrumb>
+          {breadcrumbPath && !activeDiagram && <div className={styles.filePath} data-editor-breadcrumb>
               <div className={styles.breadcrumbs} aria-label="Current file path">
-                {active.split('/').map((part, index, parts) => {
+                {breadcrumbPath.split('/').map((part, index, parts) => {
                   const relative = parts.slice(0, index + 1).join('/')
                   return <span key={relative} className={styles.breadcrumbPart}>
                     {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
@@ -429,39 +439,39 @@ export function EditorWorkspace({
                   </span>
                 })}
               </div>
-              {previewKind === 'markdown' && <Button ref={previewToggle} size="sm" variant="ghost" aria-pressed={previewOpen}
-                aria-keyshortcuts="Control+Shift+V" title="Toggle preview (Ctrl+Shift+V)" onClick={() => toggleFilePreview()}>
-                {previewOpen ? 'Source' : 'Preview'}
-              </Button>}
-            </div>
+            </div>}
+          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram)}>
             {file.error && <div className={styles.documentIssue} role="alert">
               <span>{file.error}</span>
               {!file.conflict && <Button size="sm" variant="ghost" onClick={file.retrySave}>Retry save</Button>}
               <Button size="sm" variant="ghost" onClick={() => { if (openProjectId) setConfirmReload({ projectId: openProjectId, relative: active }) }}>Reload from disk</Button>
             </div>}
             {!file.error && file.readOnlyReason && <p className={styles.documentIssue} role="status">{file.readOnlyReason}</p>}
-            {isRaster ? image?.ok
-                ? <WorkspaceFilePreview kind="image" name={active.split('/').at(-1) ?? active} data={image.value.bytes} mime={image.value.mime} />
-                : <div className={styles.editorEmpty} role={image ? 'alert' : 'status'}>{root && !root.ok ? root.message : image?.message ?? 'Loading image.'}</div>
+            {isRaster && openProjectId
+              ? <WorkspaceAssetPreview key={openProjectId + ':' + active} kind="raster" projectId={openProjectId}
+                source={active} path={rasterPath(active)} onSelect={path => setRasterPage(active, path)}
+                image={root && !root.ok ? root : image} />
               : file.text !== undefined ? <>
-                <div className={styles.sourcePane} hidden={previewOpen}>
+                <div className={styles.sourcePane}>
                   <WorkspaceCodeEditor key={project?.id + ':' + active} value={file.text} filename={active}
                     onEditorMount={editor => setSearchEditor({ projectId: openProjectId, path: active, editor })}
                     modelRetention={previewId ? editorModels.forDocument(previewId) : undefined} loadingFallback={pendingSource}
                     readOnly={Boolean(file.readOnlyReason) || renamingActive} onValueChange={value => {
                       if (!renameLockRef.current || !fileLocked(active, renameLockRef.current)) file.edit(value)
                     }} wordWrap={wordWrap} showToolbar={false}
-                    showStatusBar={!previewOpen && !svg.active && !activeDiagram && !maximized} statusBarTarget={statusBarTarget}
+                    showStatusBar={!previews.active && !activeDiagram && !maximized} statusBarTarget={statusBarTarget}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
-                {previewOpen && <WorkspaceFilePreview kind="markdown" text={file.text} />}
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
                 !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
           </div> : !activeDiagram && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
-          {svg.active && !activeDiagram && !maximized && <WorkspaceSvgPreview key={svg.active.projectId + ':' + svg.active.source}
-            projectId={svg.active.projectId} source={svg.active.source} path={svg.active.path}
-            sourceText={file.text} onSelect={svg.page} />}
+          {previews.active?.kind === 'svg' && !activeDiagram && !maximized && <WorkspaceAssetPreview
+            key={previews.active.projectId + ':' + previews.active.source} kind="svg"
+            projectId={previews.active.projectId} source={previews.active.source} path={previews.active.path}
+            sourceText={file.text} onSelect={previews.page} />}
+          {previews.active?.kind === 'markdown' && !activeDiagram && !maximized && file.text !== undefined &&
+            <WorkspaceFilePreview key={filePreviewTabId(previews.active)} text={file.text} />}
           {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
         </main>
         <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"

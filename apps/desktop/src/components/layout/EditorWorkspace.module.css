@@ -168,7 +168,7 @@
   font-size: var(--ss-font-size-small);
   color: var(--ss-muted);
 }
-.filePath > button { flex: none; min-height: 0; height: calc(100% + 6px); padding-block: 0; }
+.filePath { background: var(--ss-panel); }
 .breadcrumbs { display: flex; align-items: center; flex: 1; gap: 4px; min-width: 0; overflow: hidden; }
 .breadcrumbPart { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .breadcrumbPart svg { flex: none; }
@@ -195,17 +195,12 @@
 .breadcrumbLabel:focus-visible { color: var(--ss-text); }
 .breadcrumbLabel:focus-visible { outline-offset: -1px; }
 .sourcePane { display: flex; flex: 1; min-height: 0; min-width: 0; }
-.sourcePane[hidden], .fileBody[hidden] { display: none; }
+.fileBody[hidden] { display: none; }
 .sourceLoading {
-  display: grid;
-  grid-template-columns: calc(5ch + 24px) minmax(0, 1fr);
   flex: 1;
   height: 100%;
   min-height: 0;
-  color: var(--ss-muted);
-  font: 13px / 20px var(--ss-font-code), monospace;
 }
-.loadingLineNumber { text-align: end; padding: 6px 24px 0 0; }
 .codeEditor.codeEditor { display: flex; flex: 1; min-height: 0; border: 0; border-radius: 0; }
 @media (forced-colors: none) {
   .codeEditor.codeEditor :global(.monaco-editor .lines-content .core-guide-indent) {

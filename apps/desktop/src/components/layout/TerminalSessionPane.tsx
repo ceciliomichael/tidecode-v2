@@ -190,9 +190,8 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
   }, [projectId])
 
   return (
-    <div className={styles.sessionPane} role="tabpanel" id={id} aria-labelledby={tabId} hidden={!visible}>
+    <div className={styles.sessionPane} role="tabpanel" id={id} aria-labelledby={tabId} aria-busy={status.phase === 'starting' || undefined} hidden={!visible}>
       <div ref={host} className={styles.emulator} aria-label="PowerShell terminal" />
-      {status.phase === 'starting' && <p className={styles.status} role="status">Starting PowerShell…</p>}
       {(status.phase === 'ended' || status.phase === 'error') && <div className={styles.status}>
         <span role={status.phase === 'error' ? 'alert' : 'status'}>{status.message}</span>
       </div>}

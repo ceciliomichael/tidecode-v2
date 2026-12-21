@@ -306,13 +306,45 @@ export function CodeBlock({
   className,
   ...props
 }: CodeBlockProps) {
+  const [wrapChoice, setWrapChoice] = useState<{
+    initial: boolean;
+    enabled: boolean;
+  }>();
+  const wrapped = wrapChoice?.initial === wrap ? wrapChoice.enabled : wrap;
+  const actions = copy && (
+    <div className={s.actions}>
+      <Tooltip content="Word wrap">
+        <IconButton
+          label="Word wrap"
+          size="sm"
+          variant="ghost"
+          aria-pressed={wrapped}
+          className={s.wrapButton}
+          onClick={() => setWrapChoice({ initial: wrap, enabled: !wrapped })}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="var(--ss-stroke-width, 1.5px)"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 6h18M3 12h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 18h5" />
+          </svg>
+        </IconButton>
+      </Tooltip>
+      <CodeCopy code={code} />
+    </div>
+  );
   const resolvedLanguage = resolveCodeLanguage(language, filename);
   const limit = Number.isFinite(maxHeight) ? Math.max(40, maxHeight) : 480;
   return (
     <div
       {...props}
       className={cx(s.block, className)}
-      data-wrap={wrap || undefined}
+      data-wrap={wrapped || undefined}
       data-copy-only={(!showHeader && copy) || undefined}
       data-code-block=""
     >
@@ -321,14 +353,12 @@ export function CodeBlock({
           code={code}
           filename={filename}
           language={resolvedLanguage}
-          copy={copy}
-        />
+          copy={false}
+        >
+          {actions}
+        </CodeHeader>
       ) : (
-        copy && (
-          <div className={s.copyOnly}>
-            <CodeCopy code={code} />
-          </div>
-        )
+        copy && <div className={s.copyOnly}>{actions}</div>
       )}
       <MonacoCodeView
         code={code}
@@ -337,7 +367,7 @@ export function CodeBlock({
         lineNumbers={lineNumbers}
         highlightLines={highlightLines}
         diff={diff || resolvedLanguage === "diff"}
-        wrap={wrap}
+        wrap={wrapped}
         highlight={highlight}
         maxHeight={limit}
       >

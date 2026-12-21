@@ -3,9 +3,10 @@ import { IconButton } from '../ui/components/button/Button'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatWorkspacePanels.module.css'
+import { SourceControlMock } from '../source-control/SourceControlMock'
 
 const panels = {
-  source: { title: 'Source Control', message: 'Git integration is not connected yet.', Icon: GitBranch },
+  source: { title: 'Source Control', Icon: GitBranch },
   diff: { title: 'Diff', message: 'Workspace changes are not connected yet.', Icon: GitCompareArrows },
 }
 
@@ -26,6 +27,9 @@ export function ChatWorkspacePanelActions({ active, onToggle }: {
 }
 
 export function ChatWorkspacePanel({ tool, onClose }: { tool: ChatWorkspaceTool; onClose: () => void }) {
+  if (tool === 'source') return <aside className={styles.panel} aria-label="Source Control panel" data-chat-workspace-panel="">
+    <SourceControlMock onClose={onClose} />
+  </aside>
   const { title, message, Icon } = panels[tool]
   return (
     <aside className={styles.panel} aria-label={title + ' panel'} data-chat-workspace-panel="">

@@ -25,7 +25,6 @@
   width: 24px;
   height: 24px;
   min-height: 24px;
-  border-radius: 8px;
 }
 .optionsBlock.optionsBlock.optionsBlock { padding: 0; margin-block-start: 6px; }
 .toolbarRow {
@@ -97,8 +96,10 @@ details:not([open]) .chevron { rotate: -90deg; }
 .line, .snippet { display: block; line-height: inherit; }
 .line { font-variant-numeric: tabular-nums; }
 .matchTooltip.matchTooltip { display: block; }
-.tooltipLine { display: grid; gap: 2px; max-width: min(440px, calc(100vw - 32px)); }
-.tooltipLine code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.matchTooltip.matchTooltip > [role="tooltip"][data-ss-floating][popover] {
+  max-width: min(680px, var(--ss-floating-width, calc(100vw - 32px)));
+}
+.tooltipLine { white-space: pre-wrap; overflow-wrap: anywhere; }
 .snippet mark {
   font: inherit;
   vertical-align: baseline;

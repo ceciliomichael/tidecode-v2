@@ -60,6 +60,10 @@
   position: relative;
 }
 
+[data-editor-chat="true"] .footer {
+  padding-bottom: 15px;
+}
+
 .hint {
   margin: 8px 0 0;
   color: var(--workspace-subtle);

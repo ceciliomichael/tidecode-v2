@@ -291,7 +291,7 @@ async function run() {
   assert.equal(await editor(), false)
   assert.ok(await js(() => Boolean(document.querySelector('header button[aria-label="Terminal"]'))))
   await label('Source Control')
-  assert.ok(await js(() => document.querySelector('[aria-label="Source Control panel"]').innerText.includes('Git integration is not connected yet.')))
+  assert.ok(await js(() => Boolean(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control preview"]'))))
   await label('Diff')
   assert.ok(await js(() => document.querySelector('[aria-label="Diff panel"]').innerText.includes('Workspace changes are not connected yet.')))
   assert.ok(!await js(() => document.querySelector('[aria-label="Source Control panel"]')))
@@ -309,8 +309,17 @@ async function run() {
   assert.deepEqual(opens, [])
   await label('Terminal')
   await waitFor(() => opens.length === 1, 'The Chat Terminal UI did not start Windows PowerShell')
+  assert.equal(await js(pane => /Starting PowerShell/i.test(document.querySelector(pane)?.textContent ?? ''), selector), false)
   assert.deepEqual(await tabOrder(), ['Terminal 1'])
   assert.equal(await activeTab(), 'Terminal 1')
+  assert.equal(await js(pane => Boolean(document.querySelector(pane + ' [role="tab"] svg')), selector), false)
+  assert.equal(await js(pane => getComputedStyle(document.querySelector(pane + ' button[aria-label="New terminal tab"]')).borderRadius, selector), '8px')
+  const chatDensity = await js(() => {
+    const prompt = document.querySelector('textarea[aria-label="Message"]')
+    const heading = document.querySelector('[aria-label="Conversation"] h1')
+    return { composer: prompt.form.getBoundingClientRect().height, heading: heading.textContent }
+  })
+  assert.equal(chatDensity.heading, 'What are we building?')
   assert.equal(await js(pane => Math.round(document.querySelector(pane + ' [role="tablist"]').parentElement.getBoundingClientRect().height), selector), 40)
   await output('PS ')
   await command("Write-Output ('TIDECODE_' + 'FIRST')")
@@ -400,6 +409,29 @@ async function run() {
   assert.ok(await js(() => Boolean(document.querySelector('[aria-label="Open files"]'))))
   assert.ok(await term())
   await label('Open AI chat')
+  const editorDensity = await js(pane => {
+    const tab = document.querySelector(pane + ' [data-terminal-tab][data-selected="true"]')
+    const fileTab = document.querySelector('[aria-label="Open files"] [data-active="true"]')
+    const chat = document.querySelector('[data-editor-chat="true"]')
+    const prompt = chat.querySelector('textarea[aria-label="Message"]')
+    const heading = chat.querySelector('[aria-label="Conversation"] h2')
+    const wordmark = chat.querySelector('[role="img"][aria-label="TideCode"]')
+    return {
+      terminalBorder: getComputedStyle(tab, '::before').borderTopWidth,
+      fileBorder: getComputedStyle(fileTab).borderTopWidth,
+      composer: prompt.form.getBoundingClientRect().height,
+      prompt: [getComputedStyle(prompt).fontSize, getComputedStyle(prompt).lineHeight, prompt.getBoundingClientRect().height],
+      heading: heading.textContent,
+      subtitle: heading.nextElementSibling.textContent,
+      wordmark: getComputedStyle(wordmark).maskImage,
+    }
+  }, selector)
+  assert.equal(editorDensity.terminalBorder, editorDensity.fileBorder, 'Active terminal and file tabs should have matching top borders')
+  assert.ok(editorDensity.composer < chatDensity.composer, 'Editor AI chat should still use a more compact composer')
+  assert.deepEqual(editorDensity.prompt, ['15px', '24px', 30], 'Match V1 typography without changing the single-line field height')
+  assert.equal(editorDensity.heading, 'Start a conversation in TermOne')
+  assert.equal(editorDensity.subtitle, 'Send a message to begin chatting')
+  assert.match(editorDensity.wordmark, /tidecode-word\.svg/)
 
   await command("$TideCodeTestTab = 'ONE'; Write-Output ('TAB=' + $TideCodeTestTab)")
   await output('TAB=ONE')

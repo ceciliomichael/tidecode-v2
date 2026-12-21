@@ -417,7 +417,7 @@ dialog.expandedDialog[data-size="full"] {
   user-select: none;
 }
 .toolbar .viewerAction {
-  border-radius: max(0px, calc(var(--ss-card-radius) - 4px));
+  border-radius: var(--ss-icon-button-radius, 8px);
 }
 .expanded > .toolbar button {
   border-radius: max(

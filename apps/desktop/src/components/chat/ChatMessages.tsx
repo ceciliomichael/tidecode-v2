@@ -12,9 +12,10 @@ export interface ChatMessage {
 
 interface ChatMessagesProps {
   messages: ChatMessage[]
+  emptyStateFolderName?: string
 }
 
-export function ChatMessages({ messages }: ChatMessagesProps) {
+export function ChatMessages({ messages, emptyStateFolderName }: ChatMessagesProps) {
   const scrollArea = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -46,7 +47,16 @@ export function ChatMessages({ messages }: ChatMessagesProps) {
   return (
     <section ref={scrollArea} className={styles.scrollArea} aria-label="Conversation" onClick={navigateFragment}>
       {messages.length === 0 ? (
-        <div className={styles.empty}>
+        emptyStateFolderName !== undefined ? (
+          <div className={styles.editorEmpty}>
+            <span className={styles.wordmark} role="img" aria-label="TideCode"
+              style={{ maskImage: `url("${import.meta.env.BASE_URL}assets/tidecode-word.svg")` }} />
+            <div className={styles.editorEmptyCopy}>
+              <h2>Start a conversation in {emptyStateFolderName}</h2>
+              <p>Send a message to begin chatting</p>
+            </div>
+          </div>
+        ) : <div className={styles.empty}>
           <div className={styles.mark} aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16" /></svg>
           </div>

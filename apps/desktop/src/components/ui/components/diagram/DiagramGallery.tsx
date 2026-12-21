@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { IconButton } from "../button/Button";
@@ -103,17 +104,60 @@ export function DiagramGalleryNavigation({
   activeId,
   onSelect,
 }: DiagramGalleryNavigationProps) {
+  const navigation = useRef<HTMLElement>(null);
   const index = entries.findIndex((entry) => entry.id === activeId);
   if (entries.length < 2 || index < 0) return null;
 
   const previous = entries[index - 1];
   const next = entries[index + 1];
 
+  function select(direction: -1 | 1) {
+    const target = index + direction;
+    const entry = entries[target];
+    if (!entry) return;
+    // A focused arrow becomes disabled at the edge. Keep focus in the pager.
+    const focused = navigation.current?.ownerDocument.activeElement;
+    const disabledAtTarget =
+      target === 0
+        ? "ArrowLeft"
+        : target === entries.length - 1
+          ? "ArrowRight"
+          : undefined;
+    if (
+      disabledAtTarget &&
+      focused?.getAttribute("aria-keyshortcuts") === disabledAtTarget &&
+      navigation.current?.contains(focused)
+    ) {
+      navigation.current.focus({ preventScroll: true });
+    }
+    onSelect(entry.id);
+  }
+
   return (
     <nav
+      ref={navigation}
       className={styles.navigation}
-      aria-label={itemLabel === "diagram" ? "Diagram navigation" : `${itemLabel} navigation`}
+      aria-label={
+        itemLabel === "diagram"
+          ? "Diagram navigation"
+          : `${itemLabel} navigation`
+      }
       data-diagram-gallery-navigation=""
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        select(event.key === "ArrowLeft" ? -1 : 1);
+      }}
     >
       <Tooltip content={`Previous ${itemLabel} (←)`} side="top">
         <IconButton
@@ -123,7 +167,7 @@ export function DiagramGalleryNavigation({
           label={`Previous ${itemLabel}`}
           aria-keyshortcuts="ArrowLeft"
           disabled={!previous}
-          onClick={() => previous && onSelect(previous.id)}
+          onClick={() => select(-1)}
         >
           <svg
             viewBox="0 0 16 16"
@@ -154,7 +198,7 @@ export function DiagramGalleryNavigation({
           label={`Next ${itemLabel}`}
           aria-keyshortcuts="ArrowRight"
           disabled={!next}
-          onClick={() => next && onSelect(next.id)}
+          onClick={() => select(1)}
         >
           <svg
             viewBox="0 0 16 16"

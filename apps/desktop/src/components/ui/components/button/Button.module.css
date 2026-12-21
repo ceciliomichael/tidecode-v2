@@ -85,6 +85,7 @@
   cursor: not-allowed;
 }
 .icon {
+  border-radius: var(--ss-icon-button-radius, 8px);
   aspect-ratio: 1;
   padding: 0;
   flex: none;

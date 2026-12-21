@@ -228,10 +228,9 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
             <span className={styles.count}>{matches.length}</span>
           </summary>
           {matches.map(match => <Tooltip key={match.line + ':' + match.column} className={styles.matchTooltip}
-            side="right" align="start" content={<span className={styles.tooltipLine}>
-              <strong>Line {match.line}</strong>
-              <code>{match.before}{match.match}{match.after}</code>
-            </span>}>
+            side="right" align="start" content={<code className={styles.tooltipLine}>
+              {(match.before + match.match + match.after).trimStart()}
+            </code>}>
             <button type="button" className={styles.match} aria-current={current === match || undefined} disabled={busy} onClick={() => openMatch(match)}
               aria-label={path + ', line ' + match.line + ', column ' + match.column + ': ' + match.match}>
               <span className={styles.line}>{match.line}</span>

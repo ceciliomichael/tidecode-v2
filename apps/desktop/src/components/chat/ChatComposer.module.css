@@ -54,6 +54,22 @@
   stroke-linejoin: round;
 }
 
+[data-editor-chat="true"] .composer {
+  gap: 7px;
+  padding: 10px 12px;
+}
+
+[data-editor-chat="true"] .composer .prompt {
+  min-height: 30px;
+  padding-block: 3px;
+  font-size: var(--ss-font-size-control);
+  line-height: 24px;
+}
+
+[data-editor-chat="true"] .toolbar button {
+  --ss-control-height-md: 36px;
+}
+
 @media (max-width: 400px) {
   .composer {
     padding: 8px;

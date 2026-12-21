@@ -1,13 +1,19 @@
 .host {
   position: relative;
+  --diagram-floating-button-size: var(--ss-control-height-sm);
+  --diagram-floating-padding: 4px;
+  --diagram-floating-bottom: max(16px, calc(env(safe-area-inset-bottom) + 8px));
 }
 .navigation {
-  --gallery-button-size: 30px;
-  --gallery-padding: 4px;
+  --gallery-button-size: var(
+    --diagram-floating-button-size,
+    var(--ss-control-height-sm)
+  );
+  --gallery-padding: var(--diagram-floating-padding, 4px);
   position: absolute;
   z-index: 2;
   inset-inline-start: 50%;
-  inset-block-end: max(16px, calc(env(safe-area-inset-bottom) + 8px));
+  inset-block-end: var(--diagram-floating-bottom, 16px);
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -27,6 +33,8 @@
   font-size: var(--ss-font-size-small);
   font-weight: var(--ss-weight-medium);
   font-variant-numeric: tabular-nums;
+  line-height: var(--ss-line-small);
+  text-box: trim-both cap alphabetic;
 }
 .navigation button {
   display: grid;
@@ -52,8 +60,8 @@
   transform: translateX(1px);
 }
 @media (max-width: 768px), (pointer: coarse) {
-  .navigation {
-    --gallery-button-size: 44px;
+  .host {
+    --diagram-floating-button-size: 44px;
   }
 }
 @media (forced-colors: active) {

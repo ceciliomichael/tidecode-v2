@@ -108,7 +108,7 @@
   padding-inline: 8px;
 }
 .actions button {
-  border-radius: 8px;
+  border-radius: var(--ss-icon-button-radius, 8px);
 }
 .root .actions button[aria-pressed="true"],
 .root .actions button[aria-pressed="true"]:hover:not(:disabled) {

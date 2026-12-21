@@ -1,9 +1,10 @@
 "use client";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { ElementProps } from "../../utilities/types";
 import { cx } from "../../utilities/classes";
 import { IconButton } from "../button/Button";
 import { Tooltip } from "../tooltip/Tooltip";
+import { useMergedRef } from "../../utilities/useMergedRef";
 import s from "./EditorTabs.module.css";
 
 export interface EditorTab {
@@ -29,12 +30,47 @@ export function EditorTabs({
   onValueChange,
   onClose,
   className,
+  ref,
   ...props
 }: EditorTabsProps) {
+  const strip = useRef<HTMLDivElement>(null);
+  const mergedRef = useMergedRef(strip, ref);
+  const tabCount = tabs.length;
+  useLayoutEffect(() => {
+    const row = strip.current;
+    const tab = row?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!row || !tab) return;
+
+    function reveal() {
+      if (!row || !tab || row.clientWidth === 0) return;
+      const position = tab.getBoundingClientRect();
+      const start = row.getBoundingClientRect().left + row.clientLeft;
+      const end = start + row.clientWidth;
+      if (position.width > row.clientWidth) {
+        row.scrollLeft +=
+          getComputedStyle(row).direction === "rtl"
+            ? position.right - end
+            : position.left - start;
+      } else if (position.left < start) {
+        row.scrollLeft += position.left - start;
+      } else if (position.right > end) {
+        row.scrollLeft += position.right - end;
+      }
+    }
+
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [value, tabCount]);
+
   return (
     <div
       className={cx(s.root, className)}
       {...props}
+      ref={mergedRef}
       role="group"
       aria-label="Open files"
       onWheel={(event) => {
@@ -63,7 +99,7 @@ export function EditorTabs({
               const buttons = event.currentTarget
                 .closest('[role="group"]')
                 ?.querySelectorAll<HTMLButtonElement>("." + s.select);
-              buttons?.[next]?.focus();
+              buttons?.[next]?.focus({ preventScroll: true });
             }}
           >
             <span className={s.icon} aria-hidden="true">

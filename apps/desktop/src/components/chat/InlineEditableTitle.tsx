@@ -52,31 +52,31 @@ export function InlineEditableTitle({ value, onSave }: InlineEditableTitleProps)
     }
   }
 
-  if (editing) {
-    return (
+  return (
+    <div className={styles.titleControl} data-editing={editing}>
       <Input
         ref={inputRef}
         variant="ghost"
         className={styles.titleInput}
-        aria-label="Thread title"
-        value={draft}
+        aria-label={editing ? 'Thread title' : undefined}
+        aria-hidden={editing ? undefined : true}
+        readOnly={!editing}
+        tabIndex={editing ? 0 : -1}
+        value={editing ? draft : value}
         onValueChange={setDraft}
-        onBlur={(event) => finish(true, false, event.currentTarget.value)}
+        onBlur={(event) => { if (editing) finish(true, false, event.currentTarget.value) }}
         onKeyDown={handleKeyDown}
       />
-    )
-  }
-
-  return (
-    <Button
-      ref={buttonRef}
-      variant="ghost"
-      align="start"
-      className={styles.titleButton}
-      aria-label="Rename thread"
-      onClick={startEditing}
-    >
-      <span className={styles.titleLabel}>{value}</span>
-    </Button>
+      {!editing && <Button
+        ref={buttonRef}
+        variant="ghost"
+        align="start"
+        className={styles.titleButton}
+        aria-label="Rename thread"
+        onClick={startEditing}
+      >
+        <span className={styles.titleLabel}>{value}</span>
+      </Button>}
+    </div>
   )
 }

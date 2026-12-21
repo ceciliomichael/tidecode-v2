@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
-import { LoaderCircle, Maximize, Minimize, Plus, X } from 'lucide-react'
+import { Maximize, Minimize, Plus, X } from 'lucide-react'
 import { Button, IconButton } from '../ui/components/button/Button'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import type { TerminalPhase } from '../../shared/terminalWorkspace'
@@ -131,7 +131,6 @@ export function TerminalTabStrip({
               aria-label={label} aria-busy={tab.phase === 'starting' || undefined}
               onClick={() => onSelect(tab.id, true)} onKeyDown={event => keydown(event, index)}>
               <span className={styles.tabTitle}>{label}</span>
-              {tab.phase === 'starting' && <LoaderCircle aria-hidden="true" size={12} className={styles.spinner} />}
             </Button>
             <div className={styles.closeCell} data-terminal-close-cell="">
               <Tooltip content={'Close ' + label} side="bottom">

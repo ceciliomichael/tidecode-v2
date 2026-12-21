@@ -1,0 +1,35 @@
+.form { display: grid; gap: 12px; font-size: 14px; }
+.branchRow { display: grid; gap: 8px; }
+.branchRow p { margin: 5px 0 0; color: var(--ss-muted); font-size: 12px; }
+.branchRow label, .summary strong, .messageRow label, .steps legend { font-weight: 500; }
+.summary { display: flex; justify-content: space-between; gap: 8px; padding-block: 4px; }
+.summary > span { display: flex; gap: 8px; }
+.added { color: var(--ss-green); }
+.removed { color: var(--ss-red); }
+.messageRow { display: grid; gap: 8px; padding-block: 12px; border-block: 1px solid var(--ss-line); }
+.messageRow textarea { resize: none; }
+.commitField {
+  --ss-hover: var(--workspace-sidebar-raised);
+}
+.commitField, .options { border-radius: 0.75rem; }
+.commitField.commitField.commitField:not(:focus), .options {
+  background: var(--workspace-sidebar-raised);
+}
+.steps { min-width: 0; margin: 0; padding: 0; border: 0; }
+.steps legend { margin-block-end: 8px; padding: 0; }
+.options { overflow: hidden; border: 1px solid var(--ss-line); }
+.option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-inline: 12px;
+  cursor: pointer;
+}
+.option + .option { border-block-start: 1px solid var(--ss-line); }
+.option > input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.option:hover { background: var(--ss-hover); }
+.option:has(:checked) { background: var(--ss-selected); }
+.option:has(:focus-visible) { outline: 1px solid var(--ss-focus); outline-offset: -2px; }
+.submit.submit { width: 100%; min-height: 44px; box-shadow: none; }

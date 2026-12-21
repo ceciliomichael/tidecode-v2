@@ -76,7 +76,7 @@
   width: 24px;
   height: 24px;
   margin-inline-end: 5px;
-  border-radius: 5px;
+  border-radius: var(--ss-icon-button-radius, 8px);
 }
 .dirty {
   width: 8px;

@@ -15,7 +15,7 @@
   width: 38px;
   height: 38px;
   color: var(--ss-muted);
-  border-radius: 8px;
+  border-radius: var(--ss-icon-button-radius, 8px);
 }
 .item[aria-pressed="true"] {
   color: var(--ss-accent);

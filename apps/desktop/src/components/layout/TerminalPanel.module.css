@@ -40,7 +40,7 @@
 .tabStrip { display: flex; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
 .tab { position: relative; display: flex; flex: none; min-width: 128px; max-width: 320px; border-inline-end: 1px solid var(--ss-line); background: var(--ss-panel); user-select: none; }
 .tab[data-selected="false"]:hover { background: var(--ss-hover); }
-.tab[data-selected="true"]::before { content: ''; position: absolute; z-index: 1; inset-block-start: 0; inset-inline: 0; height: 2px; background: color-mix(in srgb, var(--ss-text) 60%, transparent); pointer-events: none; }
+.tab[data-selected="true"]::before { content: ''; position: absolute; z-index: 1; inset-block-start: 0; inset-inline: 0; border-block-start: 2px solid color-mix(in srgb, var(--ss-text) 60%, transparent); pointer-events: none; }
 .tab[data-moving="true"] { opacity: .4; }
 .tab[data-drop]::after { content: ''; position: absolute; z-index: 1; inset-block: 0; width: 2px; background: var(--ss-accent); pointer-events: none; }
 .tab[data-drop="before"]::after { inset-inline-start: 0; }
@@ -51,14 +51,11 @@
 .tabLabel.tabLabel:active { cursor: grabbing; }
 .tabLabel.tabLabel:hover, .tabLabel.tabLabel[aria-selected="true"] { background: transparent; color: var(--ss-text); }
 .closeCell { display: grid; place-items: center; flex: 0 0 36px; }
-.closeCell .tabClose.tabClose { width: 24px; min-width: 0; height: 24px; min-height: 0; padding: 0; border-radius: 5px; color: var(--ss-muted); }
+.closeCell .tabClose.tabClose { width: 24px; min-width: 0; height: 24px; min-height: 0; padding: 0; color: var(--ss-muted); }
 .tabClose.tabClose:hover:not(:disabled) { background: transparent; color: var(--ss-text); }
 .closeCell .tabClose.tabClose > svg { width: 14px; height: 14px; }
 .tabActions { display: flex; flex: none; align-items: center; padding-inline: 4px; gap: 2px; border-inline-start: 1px solid var(--ss-line); background: var(--ss-panel); }
-.tabActions .tabAction.tabAction { width: 32px; min-width: 0; height: 32px; min-height: 0; padding: 0; border-radius: 8px; color: var(--ss-muted); }
-.spinner { animation: tabSpinner 900ms linear infinite; }
-@keyframes tabSpinner { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.tabActions .tabAction.tabAction { width: 32px; min-width: 0; height: 32px; min-height: 0; padding: 0; color: var(--ss-muted); }
 .sessionPane { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .sessionPane[hidden] { display: none; }
 .emulator { flex: 1; min-height: 0; overflow: hidden; margin: 6px 8px 4px; }
