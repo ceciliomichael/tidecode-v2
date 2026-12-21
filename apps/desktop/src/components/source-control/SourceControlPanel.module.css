@@ -75,6 +75,8 @@
   border-inline-start: 1px solid var(--commit-divider);
 }
 .files, .historyList { flex: 1; min-height: 0; overflow: auto; }
+.files[data-clean="true"] { display: grid; align-items: safe center; }
+.cleanState p { font-size: var(--ss-font-size-small); }
 .fileHeader, .historyHeader { display: flex; align-items: center; flex: none; gap: 4px; }
 .historyHeader { box-sizing: border-box; height: var(--source-file-row-height); }
 .fileHeader {

@@ -1872,11 +1872,23 @@ app.whenReady().then(async () => {
       assert.equal(git(repo, 'branch', '--show-current'), 'feature/fixture')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: feature/fixture\"]'))", 'Branch name updates after Advanced Commit')
       assert.equal(git(repo, 'status', '--porcelain'), '')
+      const cleanState = `${panel} [data-clean=true] [role=status]`
+      await until(`(() => {
+        const empty = document.querySelector('${cleanState}')
+        if (!empty) return false
+        const list = empty.parentElement.getBoundingClientRect()
+        const label = empty.querySelector('h3').getBoundingClientRect()
+        return empty.querySelector('h3').textContent === 'No changes to commit' &&
+          !!empty.querySelector('svg') && Math.abs(label.left + label.width / 2 - list.left - list.width / 2) < 2 &&
+          !!document.querySelector('${panel} [aria-label="Commit message"]') &&
+          !!document.querySelector('${panel} [data-source-commit][data-head]')
+      })()`, 'A clean repository shows a centered status without hiding commit controls or History')
       const longPath = 'src/changed-file-with-a-long-name-' + 'preview-'.repeat(8) + 'example.ts'
       writeFileSync(path.join(repo, longPath), 'changed file tooltip fixture\n')
       await click('Refresh source control')
       const longRow = `button[aria-label="Preview ${longPath}"]`
       await until(`Boolean(document.querySelector('${longRow}'))`, 'A long filename appears under Changes')
+      assert.ok(await js(`!document.querySelector('${cleanState}')`), 'The empty state disappears when a new file is detected')
       const longBox = await js(`document.querySelector('${longRow}').getBoundingClientRect().toJSON()`)
       await mouse('mouseMoved', longBox.left + 5, longBox.top + longBox.height / 2)
       await until(`(() => {

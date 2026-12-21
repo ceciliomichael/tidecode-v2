@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
-  LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
+  GitCommitHorizontal, LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
 } from 'lucide-react'
 import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
 import { Button, IconButton } from '../ui/components/button/Button'
@@ -9,6 +9,7 @@ import { Textarea } from '../ui/components/input/Input'
 import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { Dialog } from '../ui/components/dialog/Dialog'
+import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { GitFileDiff } from './GitFileDiff'
 import { graphRows, laneWidth } from './sourceControlGraph'
 import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
@@ -101,6 +102,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
   const rows = useMemo(() => graphRows(repo?.history ?? []), [repo?.history])
   const stagedFiles = repo?.staged ?? []
   const unstagedFiles = repo?.unstaged ?? []
+  const clean = !!repo && !repo.limited && !error && !stagedFiles.length && !unstagedFiles.length
 
   function openDiff(request: GitDiffRequest) {
     if (onOpenDiff) onOpenDiff(request)
@@ -224,10 +226,12 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
               <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
             </div>
           </div>
-          {repo && <div className={styles.files} data-workspace-edge-fade>
+          {repo && <div className={styles.files} data-workspace-edge-fade data-clean={clean}>
             {fileSection(true)}
             {fileSection(false)}
-            {!stagedFiles.length && !unstagedFiles.length && <p className={styles.clean}>No changes to commit.</p>}
+            {clean && <EmptyState size="compact" className={styles.cleanState} role="status"
+              title="No changes to commit" description="New and modified files will appear here."
+              icon={<GitCommitHorizontal size={20} />} />}
             {repo.limited && <p className={styles.clean}>This large changes list is partial. Commit and bulk actions are disabled.</p>}
           </div>}</> : unavailable && <p className={styles.clean} role="status">{unavailable}</p>}
         </div>
