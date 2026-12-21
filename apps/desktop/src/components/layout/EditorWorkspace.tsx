@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { Activity, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, Code, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
@@ -42,6 +42,26 @@ const sections = [
   { id: 'source-control', label: 'Source Control', icon: <GitBranch size={20} /> },
 ]
 
+const noGitSnapshot = () => undefined
+const noGitSubscription = () => () => {}
+
+function explorerGitLabels(snapshot: ReturnType<ProjectGitReader['getSnapshot']>) {
+  const labels = new Map<string, 'modified' | 'untracked'>()
+  if (snapshot?.kind !== 'repository') return labels
+  for (const entries of [snapshot.staged, snapshot.unstaged]) {
+    for (const file of entries) {
+      const status = file.untracked ? 'untracked' : 'modified'
+      let relative = file.path
+      for (;;) {
+        if (labels.get(relative) !== 'modified') labels.set(relative, status)
+        if (!relative) break
+        relative = relative.slice(0, Math.max(0, relative.lastIndexOf('/')))
+      }
+    }
+  }
+  return labels
+}
+
 // Keep visited panel DOM (including scroll/selection) for this project. Activity
 // disconnects effects while hidden: no Git polling, search work or tree observers.
 function SidebarTab({ active, children }: { active: boolean; children: ReactNode }) {
@@ -66,19 +86,48 @@ function NextFolderPage({ folder, load }: { folder: string; load: (id: string) =
   }, [load, folder])
   return <span ref={marker} />
 }
-function folderNode(id: string, label: string, directories: Record<string, WorkspaceResult<DirectoryListing>>, loadMore: (id: string) => void): FileExplorerNode {
+function folderNode(id: string, label: string, directories: Record<string, WorkspaceResult<DirectoryListing>>, loadMore: (id: string) => void,
+  leadingFiles: ReadonlyMap<string, string>, revealPath?: string,
+): FileExplorerNode {
   const listing = Object.hasOwn(directories, id) ? directories[id] : undefined
   const children: FileExplorerNode[] = []
   if (listing?.ok) {
     for (const entry of listing.value.entries) {
       const childId = id ? `${id}/${entry.name}` : entry.name
       children.push(entry.kind === 'directory'
-        ? folderNode(childId, entry.name, directories, loadMore)
+        ? folderNode(childId, entry.name, directories, loadMore, leadingFiles, revealPath)
         : { id: childId, label: entry.name, get icon() { return <WorkspaceFileIcon filename={entry.name} /> } })
+    }
+    const leading = leadingFiles.get(id)
+    if (leading) {
+      const index = children.findIndex(child => child.id === leading)
+      const firstFile = children.findIndex(child => child.children === undefined)
+      if (firstFile >= 0 && index > firstFile) children.splice(firstFile, 0, children.splice(index, 1)[0])
+      else if (index < 0 && listing.value.limited && leading === revealPath) {
+        // Show this confirmed file while its sorted page is fetched, without
+        // changing the cursor or duplicating it when that page arrives.
+        const label = leading.split('/').at(-1)!
+        children.splice(firstFile < 0 ? children.length : firstFile, 0,
+          { id: leading, label, get icon() { return <WorkspaceFileIcon filename={label} /> } })
+      }
     }
     if (listing.value.limited) children.push({ id: morePrefix + id, label: 'Load more files', icon: <NextFolderPage key={listing.value.entries.length} folder={id} load={loadMore} /> })
   }
   return { id, label, children }
+}
+
+function insertCreationRow(nodes: FileExplorerNode[], draft?: { parent: string; row: FileExplorerNode }): FileExplorerNode[] {
+  if (!draft) return nodes
+  return nodes.map(node => {
+    if (!node.children) return node
+    if (node.id === draft.parent) {
+      const firstFile = node.children.findIndex(child => child.children === undefined)
+      const at = firstFile < 0 ? node.children.length : firstFile
+      return { ...node, children: [...node.children.slice(0, at), draft.row, ...node.children.slice(at)] }
+    }
+    return !node.id || draft.parent.startsWith(node.id + '/')
+      ? { ...node, children: insertCreationRow(node.children, draft) } : node
+  })
 }
 
 interface EditorWorkspaceProps {
@@ -150,7 +199,6 @@ export function EditorWorkspace({
   const workspaceLayout = useRef<HTMLDivElement>(null)
   const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
   const renameLockRef = useRef(renameLock)
-  const [backgroundRenameErrors, setBackgroundRenameErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const editorModels = useWorkspaceEditorModels(projectTabs)
   const terminals = useTerminalDecks(project)
   const terminalVisible = terminals.visible
@@ -188,6 +236,10 @@ export function EditorWorkspace({
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
   const openProjectId = enabled && !hidden ? project?.id ?? null : null
   const gitReader = useMemo(() => openProjectId ? new ProjectGitReader(openProjectId) : undefined, [openProjectId])
+  const explorerGitSnapshot = useSyncExternalStore(
+    gitReader?.subscribe ?? noGitSubscription, gitReader?.getSnapshot ?? noGitSnapshot,
+  )
+  const gitLabels = useMemo(() => explorerGitLabels(explorerGitSnapshot), [explorerGitSnapshot])
   const [branchInfo, setBranchInfo] = useState<{ id: string; name: string | null }>()
   const acceptBranch = useCallback((id: string, name: string | null) => {
     setBranchInfo(previous => previous?.id === id && previous.name === name ? previous : { id, name })
@@ -207,47 +259,56 @@ export function EditorWorkspace({
         if (current) acceptBranch(openProjectId, null)
       }).finally(() => { pending = false })
     }
-    update()
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') update() }, 8_000)
     window.addEventListener('focus', update)
     return () => { current = false; clearInterval(timer); window.removeEventListener('focus', update) }
   }, [openProjectId, branchFromPanel, acceptBranch])
   const branchName = branchInfo?.id === openProjectId ? branchInfo.name : null
-
-  // Only the selected, confirmed repository gets one bounded idle snapshot.
-  // No hidden panel is mounted or polled; opening early joins the same read.
-  useEffect(() => {
-    if (!gitReader || !branchName || branchFromPanel || gitReader.started) return
-    const idle = window.requestIdleCallback(() => {
-      if (!gitReader.started) void gitReader.read().catch(() => undefined)
-    }, { timeout: 1_000 })
-    return () => window.cancelIdleCallback(idle)
-  }, [gitReader, branchName, branchFromPanel])
-
-  function dismissRenameError() {
-    if (!openProjectId) return
-    setBackgroundRenameErrors(previous => {
-      if (!previous.has(openProjectId)) return previous
-      const remaining = new Map(previous)
-      remaining.delete(openProjectId)
-      return remaining
-    })
+  const [settledGitReader, setSettledGitReader] = useState<ProjectGitReader>()
+  const gitPaintReady = !gitReader || !window.tidecodeProjects || Boolean(explorerGitSnapshot) ||
+    settledGitReader === gitReader
+  const gitLabelClass = (file: string) => {
+    if (!gitPaintReady) return styles.gitPendingLabel
+    const status = gitLabels.get(file)
+    return status === 'modified' ? styles.gitModifiedLabel : status === 'untracked' ? styles.gitUntrackedLabel : undefined
   }
+  const decorationTimeout = useRef<number | undefined>(undefined)
+  const refreshExplorerGit = useCallback((confirmedCreation = false) => {
+    if (section !== 'explorer' || !gitReader || !branchName) return
+    window.clearTimeout(decorationTimeout.current)
+    // Explicit creates have already reached disk. Don't wait for the watcher
+    // batch before asking Git, and don't guess that an ignored file is new.
+    decorationTimeout.current = window.setTimeout(() => { void gitReader.read().catch(() => undefined) }, confirmedCreation ? 0 : 350)
+  }, [section, gitReader, branchName])
+  useEffect(() => () => window.clearTimeout(decorationTimeout.current), [refreshExplorerGit])
+
+  // Start one shared Git read in parallel with the folder and editor reads.
+  useEffect(() => {
+    if (!gitReader || !window.tidecodeProjects) return
+    let active = true
+    void gitReader.read(false, true).then(result => {
+      if (active && result.ok) acceptBranch(gitReader.projectId,
+        result.value.kind === 'repository' ? result.value.branch || 'Detached HEAD' : null)
+    }).catch(() => undefined).finally(() => {
+      if (active) setSettledGitReader(gitReader)
+    })
+    return () => { active = false }
+  }, [gitReader, acceptBranch])
+
   function lockRename(source: string, destination: string, descendants = false) {
     if (!openProjectId || renameLockRef.current) return undefined
     const next = { projectId: openProjectId, paths: new Set([source, destination]), descendants }
     renameLockRef.current = next
     setRenameLock(next)
-    dismissRenameError()
     return () => {
       if (renameLockRef.current !== next) return
       renameLockRef.current = undefined
       setRenameLock(undefined)
     }
   }
-  const { directories, expanded, loadMore, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, treeReady, retry, fileMoved, notice, watchError,
-    entryCreated, fileRecycled, documentSaved, reloadDocument, invalidateDocuments } = useEditorProjectFiles(
-    openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs,
+  const { directories, expanded, loadMore, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, treeReady, revealPath, retry, fileMoved,
+    entryCreated, fileRecycled, fileRestored, documentSaved, reloadDocument, invalidateDocuments, invalidateDirectories } = useEditorProjectFiles(
+    openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs, refreshExplorerGit,
   )
   useExplorerGrammarWarmup(directories)
   const previews = useFilePreviewTabs(openProjectId, tabs, active)
@@ -296,9 +357,47 @@ export function EditorWorkspace({
     target: diagramTarget, open: openDiagram, close: closeDiagram,
   }), [activeDiagram, closeDiagram, diagramTarget, maximized, openDiagram])
   const explorerNavigation = useRef<FileExplorerHandle>(null)
+  const [editorFocusRequest, setEditorFocusRequest] = useState<{ projectId: string; path: string }>()
   const revealEntry = (id: string, focus?: boolean) => explorerNavigation.current?.reveal(id, focus)
-  const tree = useMemo(() => treeReady && project && root?.ok ? [folderNode('', project.name, directories, loadMore)] : [], [treeReady, project, root, directories, loadMore])
+  const [tabHighlight, setTabHighlight] = useState<{ projectId: string; path: string }>()
+  const pendingTabReveal = useRef<typeof tabHighlight>(undefined)
+  const [recentFiles, setRecentFiles] = useState<{ projectId: string; parent: string; relative: string }[]>([])
+  const leadingFiles = useMemo(() => new Map(recentFiles.filter(file => file.projectId === openProjectId)
+    .map(file => [file.parent, file.relative])), [recentFiles, openProjectId])
+  const tree = useMemo(() => treeReady && project && root?.ok ? [folderNode('', project.name, directories, loadMore, leadingFiles, revealPath)] : [],
+    [treeReady, project, root, directories, loadMore, leadingFiles, revealPath])
+  const explorerStarting = Boolean(project && (!root || (root.ok && (!treeReady || !gitPaintReady))))
   const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, revealEntry })
+  useEffect(() => {
+    if (!tabHighlight) return
+    function clearAway(event: Event) {
+      if (!(event.target instanceof Element) ||
+          !event.target.closest('[data-workspace-editor]') || !workspaceLayout.current?.contains(event.target)) {
+        pendingTabReveal.current = undefined
+        setTabHighlight(undefined)
+      }
+    }
+    document.addEventListener('pointerdown', clearAway, true)
+    document.addEventListener('focusin', clearAway, true)
+    return () => {
+      document.removeEventListener('pointerdown', clearAway, true)
+      document.removeEventListener('focusin', clearAway, true)
+    }
+  }, [tabHighlight])
+  useLayoutEffect(() => {
+    const target = pendingTabReveal.current
+    if (!target || target.projectId !== openProjectId || section !== 'explorer' || explorerStarting) return
+    if (explorerNavigation.current?.reveal(target.path)) pendingTabReveal.current = undefined
+  }, [tree, expanded, explorerStarting, openProjectId, section, tabHighlight])
+
+  function highlightTabFile(path: string) {
+    if (!openProjectId || section !== 'explorer') return
+    selection.select(path)
+    if (!expandToEntry(path, false)) return
+    const next = { projectId: openProjectId, path }
+    pendingTabReveal.current = next
+    setTabHighlight(next)
+  }
   function revealBreadcrumb(path: string, folder: boolean) {
     if (!openProjectId || !breadcrumbFile) return
     if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
@@ -382,6 +481,18 @@ export function EditorWorkspace({
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
+  const sourceVisible = !previews.active && !activeDiagram && !gitDiff && !maximized && !hidden
+  useLayoutEffect(() => {
+    if (!editorFocusRequest) return
+    if (editorFocusRequest.projectId !== openProjectId || editorFocusRequest.path !== active || !sourceVisible || isRaster) {
+      setEditorFocusRequest(undefined)
+    } else if (searchEditor?.projectId === openProjectId && searchEditor?.path === active) {
+      searchEditor.editor.focus()
+      setEditorFocusRequest(undefined)
+    } else if (content && !content.ok) {
+      setEditorFocusRequest(undefined)
+    }
+  }, [active, content, editorFocusRequest, isRaster, openProjectId, searchEditor, sourceVisible])
   const breadcrumbPath = gitDiff?.request.path ?? previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
   const largePreview = Boolean(content?.ok && content.value.largePreview && file.readOnlyReason)
   const previewKind = !largePreview && active && file.text !== undefined ? sourcePreviewType(active) : undefined
@@ -409,14 +520,22 @@ export function EditorWorkspace({
   const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file" />
   const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0 || gitTabs.length > 0
   function selectEditorTab(id: string) {
+    setEditorFocusRequest(undefined)
     if (id.startsWith('git-diff:')) {
       setActiveDiagram(undefined); previews.deselect(); setActiveGitDiff(id); return
     }
     setActiveGitDiff(undefined)
-    if (id.startsWith('diagram-preview:')) { setActiveDiagram(id.slice('diagram-preview:'.length)); return }
+    if (id.startsWith('diagram-preview:')) {
+      setTabHighlight(undefined); pendingTabReveal.current = undefined
+      setActiveDiagram(id.slice('diagram-preview:'.length)); return
+    }
     setActiveDiagram(undefined)
     const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
-    if (!preview) { selectFile(id); return }
+    if (!preview) {
+      selectFile(id)
+      if (openProjectId && !rasterMediaType(id)) setEditorFocusRequest({ projectId: openProjectId, path: id })
+      return
+    }
     selection.select(preview.source)
     if (preview.source !== active) openFile(preview.source)
     previews.show(preview.source)
@@ -442,11 +561,6 @@ export function EditorWorkspace({
     <IconButton label="Open AI chat" title="Open AI chat" size="sm" variant="ghost"
       onClick={() => onLayoutChange({ editorChatOpen: true })}><PanelRight size={17} /></IconButton>
   </div>
-  const listingMessages = Object.entries(directories).filter(([id]) => id !== '')
-  const nestedError = listingMessages.find(([, result]) => !result.ok)?.[1]
-  const renameNotice = openProjectId ? backgroundRenameErrors.get(openProjectId) : undefined
-  const explorerStatus = renameNotice || watchError || notice || (nestedError && !nestedError.ok ? nestedError.message : undefined) ||
-    (root?.ok && root.value.entries.length === 0 ? 'This folder is empty.' : undefined)
 
   const editorActions = <>
     <IconButton label="New chat" title="New chat" size="sm" variant="ghost" onClick={onNewChat}><SquarePen size={17} /></IconButton>
@@ -472,20 +586,41 @@ export function EditorWorkspace({
         <div key={openProjectId} ref={sidebar} id={sidebarId} className={styles.navigation} hidden={!section}>
           <SidebarTab active={!hidden && section === 'explorer'}>
             <ExplorerFileActions key={project?.id} projectId={root?.ok ? project?.id : undefined} projectName={project?.name}
+              gitStatus={gitLabels}
               expandFolder={expandFolder} onOpen={selectFile} onSelect={selection.select}
               onTreeKeyDown={selection.onKeyDown}
               getRowClass={(id, isDropTarget) => id === selection.selected && !isDropTarget
-                ? styles.explorerRow + ' ' + styles.explorerSelected : styles.explorerRow}
+                ? [styles.explorerRow, styles.explorerSelected,
+                  tabHighlight?.projectId === openProjectId && tabHighlight?.path === id ? styles.explorerTabHighlight : ''].join(' ')
+                : styles.explorerRow}
               onMoved={(source, destination, folder) => { previews.close(source, folder); selection.replace(source, destination, folder); fileMoved(source, destination, folder) }}
-              onCreated={(id, folder) => { selection.select(id); entryCreated(id, folder) }}
-              onRemoved={id => { previews.close(id); selection.replace(id); fileRecycled(id) }} hasDraft={file.isDirty}
-              lockRename={lockRename} renamePending={Boolean(renameLock)} onBackgroundRenameError={message => {
-                if (openProjectId) setBackgroundRenameErrors(previous => new Map(previous).set(openProjectId, message))
-              }}>
-            {getRowProps => <FileExplorer className={styles.explorerTree} navigationRef={explorerNavigation} virtualRowHeight={32} aria-label="Project files" aria-busy={Boolean(project && !root) || undefined} heading={null} nodes={tree} expanded={expanded} selected={selection.selected}
+              onCreated={(id, folder) => {
+                selection.select(id)
+                if (!folder && openProjectId && !rasterMediaType(id)) setEditorFocusRequest({ projectId: openProjectId, path: id })
+                entryCreated(id, folder)
+                if (!folder && openProjectId) {
+                  const parent = id.slice(0, Math.max(0, id.lastIndexOf('/')))
+                  setRecentFiles(previous => [{ projectId: openProjectId, parent, relative: id },
+                    ...previous.filter(file => file.projectId !== openProjectId || file.parent !== parent)].slice(0, 32))
+                  refreshExplorerGit(true)
+                }
+              }}
+              onImported={invalidateDirectories}
+              onRemoved={id => {
+                setRecentFiles(previous => previous.filter(file => file.projectId !== openProjectId || file.relative !== id))
+                previews.close(id); selection.replace(id); fileRecycled(id)
+              }} hasDraft={file.isDirty}
+              onRestored={id => { fileRestored(id); refreshExplorerGit(true) }}
+              lockRename={lockRename} renamePending={Boolean(renameLock)}>
+            {(getRowProps, draft) => <FileExplorer className={styles.explorerTree} data-workspace-fade-tree navigationRef={explorerNavigation} virtualRowHeight={32} aria-label="Project files" aria-busy={explorerStarting || undefined} heading={null} nodes={explorerStarting ? [] : insertCreationRow(tree, draft)} expanded={expanded} selected={selection.selected}
               onToggleFolder={selectFolder} onSelectFile={id => id.startsWith(morePrefix) ? loadMore(id.slice(morePrefix.length)) : selectFile(id)}
               getRowProps={node => node.id.startsWith(morePrefix) ? { className: styles.explorerRow, onKeyDown: event => selection.onKeyDown(event, node.id) } : getRowProps(node)}
-              empty={
+              empty={explorerStarting ? (
+                <div className={styles.explorerSkeleton} data-explorer-skeleton aria-hidden="true">
+                  <ChevronRight size={14} data-open={expanded.includes('')} />
+                  <span />
+                </div>
+              ) : (
                 <div className={styles.emptyNavigation}>
                   {project ? (
                     root && !root.ok ? (
@@ -504,14 +639,9 @@ export function EditorWorkspace({
                         : <Button size="sm" onClick={onAddProject}>Add project</Button>} />
                   )}
                 </div>
-              }
+              )}
             />}
             </ExplorerFileActions>
-            {root?.ok && explorerStatus && <footer className={styles.folderActions}>
-              <p className={styles.explorerStatus} role="status">{explorerStatus}</p>
-              {renameNotice && <Button size="sm" variant="ghost" onClick={dismissRenameError}>Dismiss</Button>}
-              {(watchError || nestedError) && <Button size="sm" variant="ghost" onClick={retry}>Retry live updates</Button>}
-            </footer>}
           </SidebarTab>
           <SidebarTab active={!hidden && section === 'search'}>
             <WorkspaceSearchPanel projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />
@@ -527,17 +657,29 @@ export function EditorWorkspace({
             setSidebarDragWidth(undefined)
             onLayoutChange({ editorSidebarWidth: Math.round(width) })
           }} />
-        <main className={styles.editor} data-empty={!hasOpenFiles} hidden={maximized} onKeyDownCapture={toggleFilePreview}>
+        <main className={styles.editor} data-workspace-editor data-empty={!hasOpenFiles} hidden={maximized}
+          onKeyDownCapture={toggleFilePreview} onFocusCapture={event => {
+            if (active && sourceVisible && event.target instanceof Element && event.target.closest('[data-code-editor] .monaco-editor')) {
+              highlightTabFile(active)
+            }
+          }} onBlurCapture={event => {
+            if (event.target instanceof Element && event.target.closest('[data-code-editor] .monaco-editor') &&
+                (!(event.relatedTarget instanceof Element) || !event.relatedTarget.closest('[data-code-editor] .monaco-editor'))) {
+              pendingTabReveal.current = undefined
+              setTabHighlight(undefined)
+            }
+          }}>
           {hasOpenFiles ? <header className={styles.editorHeader}>
             <EditorTabs tabs={[...tabs.flatMap(id => {
               const shown = rasterMediaType(id) ? rasterPath(id) : id
               const label = shown.split('/').at(-1)!
-              const sourceTab = { id, label, tooltip: projectAbsolutePath(project, shown), icon: <WorkspaceFileIcon filename={label} /> }
+              const sourceTab = { id, label, labelClassName: gitLabelClass(shown), tooltip: projectAbsolutePath(project, shown), icon: <WorkspaceFileIcon filename={label} /> }
               const preview = previews.tabs.find(tab => tab.source === id)
               if (!preview) return [sourceTab]
               const previewLabel = preview.path.split('/').at(-1) ?? preview.path
               return [sourceTab, {
                 id: filePreviewTabId(preview), label: previewLabel, accessibleLabel: previewLabel + ' (Preview)',
+                labelClassName: gitLabelClass(preview.path),
                 tooltip: projectAbsolutePath(project, preview.path), icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
               }]
             }), ...diagramTabs.map(({ id, label }) => ({
@@ -547,6 +689,7 @@ export function EditorWorkspace({
               const label = request.path.split('/').at(-1) ?? request.path
               const labelKind = request.kind === 'commit' ? request.commit.slice(0, 7) : request.kind
               return { id, label, accessibleLabel: label + ' (' + labelKind + ' diff)',
+                labelClassName: request.kind === 'commit' ? undefined : gitLabelClass(request.path),
                 tooltip: projectAbsolutePath(project, request.path) + ' (' + labelKind + ' diff)', icon: <WorkspaceFileIcon filename={label} /> }
             })]}
               value={gitDiff?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)}

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ProjectWatchUpdate, ProjectWorkspaceBridge } from '../src/shared/projectWorkspace'
 import type { TerminalProjectUpdate, TerminalWorkspaceBridge } from '../src/shared/terminalWorkspace'
 
@@ -33,11 +33,17 @@ const projects: ProjectWorkspaceBridge = {
   },
   captureFile: (id, relative, slot) => ipcRenderer.invoke('tidecode:projects:capture', id, relative, slot),
   transferFile: (id, token, folder, move) => ipcRenderer.invoke('tidecode:projects:transfer', id, token, folder, move),
+  importDroppedEntries: (id, folder, files) => {
+    const paths = files.slice(0, 129).map(file => webUtils.getPathForFile(file)).filter(Boolean)
+    return ipcRenderer.invoke('tidecode:projects:import-drop', id, folder, paths)
+  },
   copyPath: (id, reference, relative) => ipcRenderer.invoke('tidecode:projects:copy-path', id, reference, relative),
-  captureFolder: (id, relative) => ipcRenderer.invoke('tidecode:projects:capture', id, relative, 'mutation', true),
+  captureFolder: (id, relative, slot = 'mutation') => ipcRenderer.invoke('tidecode:projects:capture', id, relative, slot, true),
   renameFolder: (id, token, name) => ipcRenderer.invoke('tidecode:projects:rename-folder', id, token, name),
+  moveFolder: (id, token, directory) => ipcRenderer.invoke('tidecode:projects:rename-folder', id, token, undefined, directory),
   renameFile: (id, token, name) => ipcRenderer.invoke('tidecode:projects:rename-file', id, token, name),
   recycleFile: (id, token, confirmedName) => ipcRenderer.invoke('tidecode:projects:recycle-file', id, token, confirmedName),
+  undoRecycleFile: id => ipcRenderer.invoke('tidecode:projects:undo-recycle', id),
   createEntry: (id, folder, name, directory) => ipcRenderer.invoke('tidecode:projects:create-entry', id, folder, name, directory),
   readImage: (id, relative) => ipcRenderer.invoke('tidecode:projects:image', id, relative),
   readDocument: (id, relative, purpose) => ipcRenderer.invoke('tidecode:projects:document', id, relative, purpose),

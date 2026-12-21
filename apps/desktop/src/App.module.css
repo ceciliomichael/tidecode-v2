@@ -19,23 +19,6 @@
   anchor-name: --chat-workspace;
 }
 
-/* Soften messages as they pass under the editor-side conversation header. */
-[data-editor-chat="true"] .chat { position: relative; }
-[data-editor-chat="true"] .chat::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 24px;
-  z-index: 1;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--ss-bg) 88%, transparent);
-  backdrop-filter: blur(5px);
-  mask-image: linear-gradient(to bottom, black 0%, transparent 100%);
-}
-@media (forced-colors: active) {
-  [data-editor-chat="true"] .chat::before { display: none; }
-}
-
 /* Keep expanded diagrams within the conversation area, below the header. */
 .chat :global(dialog[data-size="full"]) {
   position-anchor: --chat-workspace;

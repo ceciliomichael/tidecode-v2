@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Folder } from 'lucide-react'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
@@ -17,12 +17,13 @@ interface FileSource {
   relative: string
   label: string
   move: boolean
+  folder: boolean
   ticket: Promise<WorkspaceResult<ProjectTransferSource>>
 }
 
 interface FileTarget { relative: string; label: string }
 
-type FileMutation = ({ kind: 'rename'; anchor: HTMLElement; parent: HTMLElement; inset: number } | { kind: 'delete' }) & {
+type FileMutation = ({ kind: 'rename'; anchor: HTMLElement; parent: HTMLElement; inset: number; blockInset: number; lineBox: number } | { kind: 'delete' }) & {
   node: FileExplorerNode
   ticket: Promise<WorkspaceResult<ProjectTransferSource>>
 }
@@ -42,21 +43,23 @@ interface ExplorerFileActionsProps {
   onSelect: (id: string) => void
   onTreeKeyDown: (event: KeyboardEvent<HTMLElement>, id?: string) => void
   getRowClass: (id: string, isDropTarget: boolean) => string
+  gitStatus: ReadonlyMap<string, 'modified' | 'untracked'>
   onMoved: (source: string, destination: string, folder?: boolean) => void
   onRemoved: (relative: string) => void
+  onRestored: (relative: string) => void
   onCreated: (relative: string, folder: boolean) => void
+  onImported: (directory: string) => void
   hasDraft: (relative: string, descendants?: boolean) => boolean
   lockRename: (source: string, destination: string, descendants?: boolean) => (() => void) | undefined
   renamePending: boolean
-  onBackgroundRenameError: (message: string) => void
-  children: (props: (node: FileExplorerNode) => FileExplorerRowProps) => ReactNode
+  children: (props: (node: FileExplorerNode) => FileExplorerRowProps, draft?: { parent: string; row: FileExplorerNode }) => ReactNode
 }
 
 function existingFolder(relative: string) { return relative.slice(0, Math.max(0, relative.lastIndexOf('/'))) }
 
 export function ExplorerFileActions({
-  projectId, projectName, expandFolder, onOpen, onSelect, onTreeKeyDown, getRowClass, onMoved, onRemoved, onCreated,
-  hasDraft, lockRename, renamePending, onBackgroundRenameError, children,
+  projectId, projectName, expandFolder, onOpen, onSelect, onTreeKeyDown, getRowClass, onMoved, onRemoved, onRestored, onCreated,
+  hasDraft, lockRename, renamePending, onImported, gitStatus, children,
 }: ExplorerFileActionsProps) {
   const bridge = window.tidecodeProjects
   const [clipboard, setClipboard] = useState<FileSource>()
@@ -65,12 +68,11 @@ export function ExplorerFileActions({
   const [pending, setPending] = useState<{ source: FileSource; target: FileTarget }>()
   const [error, setError] = useState<string>()
   const [errorTitle, setErrorTitle] = useState('File transfer unavailable')
-  const [status, setStatus] = useState<string>()
   const [creation, setCreation] = useState<{ parent: string; folder: boolean; anchor: HTMLElement }>()
   const creationInput = useRef<HTMLInputElement>(null)
   const cancelingCreation = useRef(false)
   const creationErrorId = useId()
-  const [mutation, setMutation] = useState<FileMutation>()
+  const [mutation, setMutation] = useState<Extract<FileMutation, { kind: 'rename' }>>()
   const [mutating, setMutating] = useState(false)
   const [mutationError, setMutationError] = useState<string>()
   const [name, setName] = useState('')
@@ -84,8 +86,14 @@ export function ExplorerFileActions({
   const [createError, setCreateError] = useState<string>()
   const [creating, setCreating] = useState(false)
   const drag = useRef<FileSource>(undefined)
+  const dragScroll = useRef({ frame: 0, speed: 0 })
   const busy = useRef(false)
   const capture = useRef(0)
+
+  useEffect(() => {
+    const scrolling = dragScroll.current
+    return () => { cancelAnimationFrame(scrolling.frame); scrolling.frame = 0; scrolling.speed = 0 }
+  }, [])
 
   useLayoutEffect(() => { latestHasDraft.current = hasDraft }, [hasDraft])
 
@@ -99,10 +107,9 @@ export function ExplorerFileActions({
     const frame = requestAnimationFrame(() => {
       if (mutation.anchor.isConnected || busy.current) return
       setMutation(current => current === mutation ? undefined : current)
-      setStatus(mutationError ?? 'The file is no longer visible. Rename was canceled.')
     })
     return () => cancelAnimationFrame(frame)
-  }, [children, mutation, mutationError, mutating])
+  }, [children, mutation, mutating])
 
   useLayoutEffect(() => {
     if (!focusAfterRename) return
@@ -118,12 +125,14 @@ export function ExplorerFileActions({
   }, [children, focusAfterRename])
 
   function sourceFor(node: FileExplorerNode, move: boolean, slot: 'clipboard' | 'drag'): FileSource | undefined {
-    if (!bridge || !projectId || node.children !== undefined) return undefined
+    const folder = node.children !== undefined
+    if (!bridge || !projectId || (folder && (!node.id || !move || slot !== 'clipboard'))) return undefined
     return {
       relative: node.id,
       label: node.label,
       move,
-      ticket: bridge.captureFile(projectId, node.id, slot)
+      folder,
+      ticket: (folder ? bridge.captureFolder(projectId, node.id, 'clipboard') : bridge.captureFile(projectId, node.id, slot))
         .catch(() => ({ ok: false, message: 'This file could not be selected.' })),
     }
   }
@@ -133,11 +142,9 @@ export function ExplorerFileActions({
     if (!source) return
     setClipboard(source)
     const request = ++capture.current
-    setStatus(undefined)
     void source.ticket.then(result => {
       if (capture.current !== request) return
-      if (result.ok) setStatus(`${move ? 'Cut' : 'Copied'} ${source.label} for paste in this project.`)
-      else {
+      if (!result.ok) {
         setClipboard(undefined)
         setError(result.message)
       }
@@ -147,39 +154,37 @@ export function ExplorerFileActions({
   async function transfer(source: FileSource, target: FileTarget, drop = false) {
     if (!bridge || !projectId || busy.current) return
     const reportFailure = (message: string) => {
-      if (drop) setStatus('Could not move ' + source.label + ': ' + message)
-      else {
+      if (!drop) {
         setErrorTitle('File transfer unavailable')
         setError(message)
       }
     }
     const pendingEdits = 'Save or keep the pending edits before moving this file.'
     const destination = [target.relative, source.label].filter(Boolean).join('/')
-    if (source.move && (hasDraft(source.relative) || hasDraft(destination))) {
+    if (source.move && (hasDraft(source.relative, source.folder) || hasDraft(destination, source.folder))) {
       reportFailure(pendingEdits)
       return
     }
-    const unlock = source.move ? lockRename(source.relative, destination) : undefined
+    const unlock = source.move ? lockRename(source.relative, destination, source.folder) : undefined
     if (source.move && !unlock) {
       reportFailure('Wait for the other file change to finish.')
       return
     }
     busy.current = true
-    setStatus(undefined)
     try {
       const ticket = await source.ticket
       if (!ticket.ok) { reportFailure(ticket.message); return }
-      if (source.move && (latestHasDraft.current(source.relative) || latestHasDraft.current(destination))) {
+      if (source.move && (latestHasDraft.current(source.relative, source.folder) || latestHasDraft.current(destination, source.folder))) {
         reportFailure(pendingEdits)
         return
       }
-      const result = await bridge.transferFile(projectId, ticket.value.token, target.relative, source.move)
+      const result = await (source.folder ? bridge.moveFolder(projectId, ticket.value.token, target.relative) :
+        bridge.transferFile(projectId, ticket.value.token, target.relative, source.move))
       if (!result.ok) { reportFailure(result.message); return }
       if (source.move) {
-        onMoved(source.relative, result.value)
+        onMoved(source.relative, result.value, source.folder)
         if (source === clipboard) setClipboard(undefined)
       }
-      setStatus(`${source.move ? 'Moved' : 'Copied'} ${source.label} to ${target.label}.`)
     } catch {
       reportFailure('The file could not be transferred.')
     } finally {
@@ -190,6 +195,10 @@ export function ExplorerFileActions({
 
   function paste(target: FileTarget) {
     if (!clipboard || busy.current) return
+    if (clipboard.folder && (target.relative === clipboard.relative || target.relative.startsWith(clipboard.relative + '/'))) {
+      setError('A folder cannot be moved inside itself.')
+      return
+    }
     if (existingFolder(clipboard.relative) === target.relative) {
       setError('The file is already in this folder.')
       return
@@ -217,7 +226,7 @@ export function ExplorerFileActions({
     setCreation({ parent, folder, anchor })
   }
 
-  function beginMutation(node: FileExplorerNode, kind: FileMutation['kind'], anchor?: HTMLElement, immediate = false) {
+  function beginMutation(node: FileExplorerNode, kind: FileMutation['kind'], anchor?: HTMLElement) {
     const folder = node.children !== undefined
     if (!bridge || !projectId || !node.id || (folder && kind === 'delete') ||
         hasDraft(node.id, folder) || busy.current || renamePending) return
@@ -226,8 +235,7 @@ export function ExplorerFileActions({
       .catch(() => ({ ok: false as const, message: 'This file could not be selected again.' }))
     if (kind === 'delete') {
       const request = { kind, node, ticket: captureSource() }
-      if (immediate) void submitMutation(request, true)
-      else setMutation(request)
+      void submitMutation(request)
       return
     }
     const parent = anchor?.parentElement
@@ -238,8 +246,10 @@ export function ExplorerFileActions({
     const inset = getComputedStyle(anchor).direction === 'rtl' ? bounds.right - text.right : text.left - bounds.left
     setFocusAfterRename(undefined)
     setRenameName(node.label)
-    setStatus(undefined)
-    setMutation({ kind, node, ticket: captureSource(), anchor, parent, inset })
+    setMutation({
+      kind, node, ticket: captureSource(), anchor, parent, inset,
+      blockInset: text.top - parent.getBoundingClientRect().top, lineBox: text.height,
+    })
   }
 
   function cancelRename(restoreFocus: boolean) {
@@ -248,9 +258,10 @@ export function ExplorerFileActions({
     if (restoreFocus && mutation.anchor.isConnected) mutation.anchor.focus({ preventScroll: true })
   }
 
-  async function submitMutation(next = mutation, immediate = false) {
+  async function submitMutation(next: FileMutation | undefined = mutation) {
     const request = next
     if (!bridge || !projectId || !request || busy.current) return
+    const immediate = request.kind === 'delete'
     const basename = renameName.trim()
     const folder = request.node.children !== undefined
     if (request.kind === 'rename') {
@@ -260,9 +271,7 @@ export function ExplorerFileActions({
     }
     const destination = [existingFolder(request.node.id), basename].filter(Boolean).join('/')
     const reportError = (message: string) => {
-      if (immediate) setStatus('Could not move ' + request.node.label + ' to the Recycle Bin: ' + message)
-      else if (request.kind === 'rename' && !explorer.current?.isConnected) onBackgroundRenameError(message)
-      else setMutationError(message)
+      if (!immediate && explorer.current?.isConnected) setMutationError(message)
     }
     if (hasDraft(request.node.id, folder) || (request.kind === 'rename' && hasDraft(destination, folder))) {
       reportError('Resolve the file edits before changing this file.')
@@ -275,7 +284,6 @@ export function ExplorerFileActions({
       return
     }
     busy.current = true
-    if (immediate) setStatus(undefined)
     setMutating(true)
     setMutationError(undefined)
     try {
@@ -303,11 +311,14 @@ export function ExplorerFileActions({
         }
         const result = await bridge.recycleFile(projectId, ticket.value.token, request.node.label)
         if (!result.ok) { reportError(result.message); return }
+        const focus = document.activeElement
+        if (focus === document.body || (focus && explorer.current?.contains(focus))) {
+          explorer.current?.focus({ preventScroll: true })
+        }
         onRemoved(request.node.id)
       }
       setClipboard(previous => previous && (previous.relative === request.node.id ||
         (folder && previous.relative.startsWith(request.node.id + '/'))) ? undefined : previous)
-      setStatus(undefined)
       setMutation(undefined)
     } catch {
       reportError('The file operation could not be completed.')
@@ -355,7 +366,26 @@ export function ExplorerFileActions({
     if (restoreFocus && creation.anchor.isConnected) creation.anchor.focus({ preventScroll: true })
   }
 
+  function undoDelete(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.repeat || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+        event.key.toLowerCase() !== 'z' || !bridge || !projectId || busy.current || menu || mutation || pending || creation || error) return false
+    event.preventDefault()
+    if (!bridge.undoRecycleFile) return true
+    busy.current = true
+    void bridge.undoRecycleFile(projectId).then(result => {
+      if (result.ok) onRestored(result.value)
+    }, () => undefined).finally(() => { busy.current = false })
+    return true
+  }
+
   function keyboard(event: KeyboardEvent<HTMLButtonElement>, node: FileExplorerNode) {
+    if (undoDelete(event)) return
+    if (event.key === 'Escape' && clipboard?.move && !busy.current && !mutation && !creation && !menu && !pending) {
+      event.preventDefault()
+      capture.current++
+      setClipboard(undefined)
+      return
+    }
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
       event.preventDefault()
       onSelect(node.id)
@@ -371,14 +401,14 @@ export function ExplorerFileActions({
           hasDraft(node.id, node.children !== undefined) || busy.current || renamePending || menu || mutation || pending || creation || error) return
       event.preventDefault()
       onSelect(node.id)
-      beginMutation(node, event.key === 'F2' ? 'rename' : 'delete', event.currentTarget, event.key === 'Delete')
+      beginMutation(node, event.key === 'F2' ? 'rename' : 'delete', event.currentTarget)
       return
     }
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return
     const key = event.key.toLowerCase()
-    if ((key === 'c' || key === 'x') && node.children === undefined) {
+    if ((key === 'c' && node.children === undefined) || (key === 'x' && node.id)) {
       event.preventDefault()
-      if (key === 'x' && hasDraft(node.id)) { setError('Save the pending edits before moving this file.'); return }
+      if (key === 'x' && hasDraft(node.id, node.children !== undefined)) { setError('Save the pending edits before moving this item.'); return }
       remember(node, key === 'x')
     } else if (key === 'v' && clipboard) {
       event.preventDefault()
@@ -386,14 +416,93 @@ export function ExplorerFileActions({
     }
   }
 
-  function getRowProps(node: FileExplorerNode): FileExplorerRowProps & { 'data-explorer-entry': string } {
+  function dropDestination(event: DragEvent<HTMLDivElement>) {
+    if (!(event.target instanceof Element) || event.target.closest('[data-inline-create], [data-inline-rename]')) return
+    const row = event.target.closest<HTMLButtonElement>('[data-explorer-entry]')
+    if (!row) return event.target.closest('button') ? undefined : { relative: '', label: projectName || 'project root' }
+    const entry = row.dataset.explorerEntry!
+    const folder = row.dataset.explorerFolder !== undefined
+    const relative = folder ? entry : existingFolder(entry)
+    return { relative, label: relative.split('/').at(-1) || projectName || 'project root' }
+  }
+
+  function stopDragScroll() {
+    cancelAnimationFrame(dragScroll.current.frame)
+    dragScroll.current.frame = 0
+    dragScroll.current.speed = 0
+  }
+
+  function scrollWhileDragging(event: DragEvent<HTMLDivElement>) {
+    const list = event.currentTarget.querySelector<HTMLElement>('[aria-label="Project files"] > [data-empty]')
+    if (!list || !projectId) return
+    const bounds = list.getBoundingClientRect()
+    const edge = 32
+    const above = Math.max(0, edge - (event.clientY - bounds.top))
+    const below = Math.max(0, edge - (bounds.bottom - event.clientY))
+    const scrolling = dragScroll.current
+    scrolling.speed = event.clientY < bounds.top || event.clientY >= bounds.bottom
+      ? 0 : Math.max(-12, Math.min(12, (below - above) / 3))
+    if (!scrolling.speed) { stopDragScroll(); return }
+    if (scrolling.frame) return
+    const frame = () => {
+      const before = list.scrollTop
+      list.scrollTop += scrolling.speed
+      scrolling.frame = list.isConnected && list.scrollTop !== before ? requestAnimationFrame(frame) : 0
+    }
+    scrolling.frame = requestAnimationFrame(frame)
+  }
+
+  function routeDrop(event: DragEvent<HTMLDivElement>, dropping: boolean) {
+    const internal = event.dataTransfer.types.includes(dragType)
+    const external = !internal && event.dataTransfer.types.includes('Files')
+    if (!internal && !external) return
+    // Even an unsupported drop must not navigate the Electron window.
+    event.preventDefault()
+    const source = internal ? drag.current : undefined
+    const target = dropDestination(event)
+    const valid = Boolean(bridge && projectId && !busy.current && target &&
+      (external || (source && existingFolder(source.relative) !== target.relative)))
+    if (!dropping) {
+      scrollWhileDragging(event)
+      event.dataTransfer.dropEffect = valid ? (external ? 'copy' : 'move') : 'none'
+      setDropTarget(valid ? target?.relative : undefined)
+      return
+    }
+    stopDragScroll()
+    setDropTarget(undefined)
+    drag.current = undefined
+    if (!valid || !target) return
+    if (source) void transfer(source, target, true)
+    else void importDrop(target.relative, Array.from(event.dataTransfer.files))
+  }
+
+  async function importDrop(directory: string, files: File[]) {
+    if (!bridge || !projectId || !files.length) return
+    busy.current = true
+    try {
+      await bridge.importDroppedEntries(projectId, directory, files).catch(() => undefined)
+    } finally {
+      onImported(directory)
+      busy.current = false
+    }
+  }
+
+  function getRowProps(node: FileExplorerNode): FileExplorerRowProps & {
+    'data-explorer-entry': string; 'data-explorer-folder': '' | undefined; 'data-explorer-git': 'modified' | 'untracked' | undefined
+  } {
     const folder = node.children !== undefined
-    const landing = folder && dropTarget === node.id
+    const landing = dropTarget !== undefined &&
+      (!dropTarget || node.id === dropTarget || node.id.startsWith(dropTarget + '/'))
+    const cut = clipboard?.move && (node.id === clipboard.relative ||
+      (clipboard.folder && node.id.startsWith(clipboard.relative + '/')))
     const renaming = mutation?.kind === 'rename' && mutation.node.id === node.id
     return {
       'data-explorer-entry': node.id,
-      className: [getRowClass(node.id, landing), landing ? styles.dropTarget : '',
-        renaming ? styles.renameRow : '', focusAfterRename === node.id ? renameFocusClass : ''].filter(Boolean).join(' '),
+      'data-explorer-folder': folder ? '' : undefined,
+      'data-explorer-git': gitStatus.get(node.id),
+      className: [getRowClass(node.id, landing || renaming), landing ? styles.dropTarget : '',
+        cut ? styles.cutRow : '', renaming ? styles.renameRow : '',
+        focusAfterRename === node.id ? renameFocusClass : ''].filter(Boolean).join(' '),
       draggable: !folder && !renaming && Boolean(bridge && projectId && !hasDraft(node.id)),
       onContextMenu: event => {
         event.preventDefault()
@@ -412,26 +521,7 @@ export function ExplorerFileActions({
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData(dragType, 'file')
       },
-      onDragOver: event => {
-        const source = drag.current
-        if (!folder || !source || existingFolder(source.relative) === node.id || !event.dataTransfer.types.includes(dragType)) return
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        setDropTarget(node.id)
-      },
-      onDragLeave: event => {
-        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
-        setDropTarget(current => current === node.id ? undefined : current)
-      },
-      onDrop: event => {
-        const source = drag.current
-        if (!folder || !source || existingFolder(source.relative) === node.id || !event.dataTransfer.types.includes(dragType)) return
-        event.preventDefault()
-        drag.current = undefined
-        setDropTarget(undefined)
-        void transfer(source, targetFor(node), true)
-      },
-      onDragEnd: () => { drag.current = undefined; setDropTarget(undefined) },
+      onDragEnd: () => { stopDragScroll(); drag.current = undefined; setDropTarget(undefined) },
     }
   }
 
@@ -451,7 +541,10 @@ export function ExplorerFileActions({
         item('new-file', 'New File', () => beginCreate(target.relative, false, menu.anchor), !projectId, false),
         item('new-folder', 'New Folder', () => beginCreate(target.relative, true, menu.anchor), !projectId, false),
         { ...item('paste', 'Paste', () => paste(target), !clipboard), separatorBefore: true },
-        ...(node?.id ? [item('rename', 'Rename', () => beginMutation(node, 'rename', menu.anchor), hasDraft(node.id, true) || renamePending, false)] : []),
+        ...(node?.id ? [
+          item('rename', 'Rename', () => beginMutation(node, 'rename', menu.anchor), hasDraft(node.id, true) || renamePending, false),
+          item('cut', 'Cut', () => remember(node, true), hasDraft(node.id, true)),
+        ] : []),
         ...paths,
       ]
     }
@@ -465,60 +558,18 @@ export function ExplorerFileActions({
     ]
   }
 
-  const creationRow = creation && [...(explorer.current?.querySelectorAll<HTMLButtonElement>('[data-explorer-entry]') ?? [])]
-    .find(row => row.dataset.explorerEntry === creation.parent)
-  const creationHost = creationRow?.parentElement
-  const creationIndent = creationRow ? Number.parseFloat(creationRow.style.paddingInlineStart) + 12 : 20
-
-  return <>
-    {/* External drops cannot navigate Electron to a local file. Only internal row drops act. */}
-    <div ref={explorer} className={styles.explorer} aria-label="Explorer background" role="region" tabIndex={projectId ? 0 : undefined}
-      data-explorer-menu-open={Boolean(menu?.node)}
-      onClick={event => {
-        if (!projectId || !(event.target instanceof Element) || event.target.closest('button, [data-inline-create], [data-inline-rename]')) return
-        // Focus the background without opening, toggling or losing the selected row.
-        event.currentTarget.focus({ preventScroll: true })
-      }}
-      onContextMenu={event => {
-        if (!projectId || (event.target instanceof Element && event.target.closest('button'))) return
-        event.preventDefault()
-        setMenu({ anchor: event.currentTarget, x: event.clientX, y: event.clientY })
-      }} onKeyDown={event => {
-        if (!projectId || event.target !== event.currentTarget) return
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-          event.preventDefault()
-          const area = event.currentTarget.getBoundingClientRect()
-          setMenu({ anchor: event.currentTarget, x: area.left + 12, y: area.top + 44 })
-        }
-        if (!event.defaultPrevented) onTreeKeyDown(event)
-      }} onDragOver={event => {
-      if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'none' }
-    }} onDrop={event => {
-      if (event.dataTransfer.types.includes('Files')) event.preventDefault()
-    }}>
-      {children(getRowProps)}
-    </div>
-    {status && <p className={styles.status} role="status">{status}</p>}
-    {menu && <DropdownMenu open label="Explorer actions" items={menuItems()}
-      className={styles.menuAnchor} style={{ position: 'fixed', left: menu.x, top: Math.max(0, menu.y - 7) }}
-      triggerProps={{ tabIndex: -1, 'aria-hidden': true, className: styles.menuTrigger }}
-      onKeyDownCapture={event => {
-        if (event.key !== 'Escape') return
-        event.preventDefault()
-        event.stopPropagation()
-        closeMenu(true)
-      }} onOpenChange={open => { if (!open) closeMenu(false) }} />}
-    {creation && creationHost && createPortal(
-      <div data-inline-create className={styles.creationRow}>
+  function renderCreation(depth: number, folder: boolean) {
+    const creationIndent = 8 + 12 * depth
+    return <div data-inline-create className={styles.creationRow}>
         <form className={styles.inlineRename} aria-busy={creating}
           style={{ '--rename-inset': creationIndent + 18 + 'px', '--creation-indent': creationIndent + 'px' } as CSSProperties}
           onSubmit={event => { event.preventDefault(); void submitCreation() }}>
           <span aria-hidden="true" className={styles.creationIcon}>
-            {creation.folder ? <Folder size={14} /> : <WorkspaceFileIcon filename={name} />}
+            {folder ? <Folder size={14} /> : <WorkspaceFileIcon filename={name} />}
           </span>
-          <Input ref={creationInput} autoFocus size="sm" aria-label={creation.folder ? 'Folder name' : 'File name'}
+          <Input ref={creationInput} autoFocus size="sm" aria-label={folder ? 'Folder name' : 'File name'}
             className={styles.renameInput} readOnly={creating} spellCheck={false} autoComplete="off"
-            placeholder={creation.folder ? 'folder-name' : 'file-name'} value={name}
+            placeholder={folder ? 'folder-name' : 'file-name'} value={name}
             aria-invalid={Boolean(createError)} aria-describedby={createError ? creationErrorId : undefined}
             onValueChange={value => { setName(value); setCreateError(undefined) }}
             onBlur={() => {
@@ -534,11 +585,61 @@ export function ExplorerFileActions({
             }} />
           {createError && <p id={creationErrorId} role="alert" className={styles.renameError}>{createError}</p>}
         </form>
-      </div>, creationHost,
-    )}
+      </div>
+  }
+
+  const inlineCreation = creation && {
+    parent: creation.parent,
+    row: { id: ':inline-create:', label: '', renderInline: (depth: number) => renderCreation(depth, creation.folder) },
+  }
+
+  return <>
+    <div ref={explorer} className={styles.explorer} aria-label="Explorer background" role="region" tabIndex={projectId ? 0 : undefined}
+      data-root-drop-target={dropTarget === '' || undefined}
+      data-explorer-menu-open={Boolean(menu?.node)}
+      onClick={event => {
+        if (!projectId || !(event.target instanceof Element) || event.target.closest('button, [data-inline-create], [data-inline-rename]')) return
+        // Focus the background without opening, toggling or losing the selected row.
+        event.currentTarget.focus({ preventScroll: true })
+      }}
+      onContextMenu={event => {
+        if (!projectId || (event.target instanceof Element && event.target.closest('button'))) return
+        event.preventDefault()
+        setMenu({ anchor: event.currentTarget, x: event.clientX, y: event.clientY })
+      }} onKeyDown={event => {
+        if (!projectId || event.target !== event.currentTarget) return
+        if (undoDelete(event)) return
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault()
+          const area = event.currentTarget.getBoundingClientRect()
+          setMenu({ anchor: event.currentTarget, x: area.left + 12, y: area.top + 44 })
+        }
+        if (!event.defaultPrevented) onTreeKeyDown(event)
+      }} onDragOver={event => routeDrop(event, false)}
+      onDragLeave={event => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        if (!event.relatedTarget && event.clientX >= bounds.left && event.clientX < bounds.right &&
+            event.clientY >= bounds.top && event.clientY < bounds.bottom) return
+        stopDragScroll()
+        setDropTarget(undefined)
+      }}
+      onDrop={event => routeDrop(event, true)}>
+      {children(getRowProps, inlineCreation)}
+    </div>
+    {menu && <DropdownMenu open label="Explorer actions" items={menuItems()}
+      className={styles.menuAnchor} style={{ position: 'fixed', left: menu.x, top: Math.max(0, menu.y - 7) }}
+      triggerProps={{ tabIndex: -1, 'aria-hidden': true, className: styles.menuTrigger }}
+      onKeyDownCapture={event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        closeMenu(true)
+      }} onOpenChange={open => { if (!open) closeMenu(false) }} />}
     {mutation?.kind === 'rename' && createPortal(
       <form className={styles.inlineRename} data-inline-rename aria-busy={mutating}
-        style={{ '--rename-inset': mutation.inset + 'px' } as CSSProperties}
+        style={{ '--rename-inset': mutation.inset + 'px', '--rename-top': mutation.blockInset + 'px',
+          '--rename-line-box': mutation.lineBox + 'px' } as CSSProperties}
         onSubmit={event => { event.preventDefault(); void submitMutation() }}>
         <Input ref={renameInput} size="sm" aria-label={mutation.node.children ? 'Folder name' : 'File name'} value={renameName} readOnly={mutating}
           className={styles.renameInput} spellCheck={false} autoComplete="off"
@@ -568,14 +669,7 @@ export function ExplorerFileActions({
         {mutationError && <p id={renameErrorId} role="alert" className={styles.renameError}>{mutationError}</p>}
       </form>, mutation.parent,
     )}
-    {mutation?.kind === 'delete' && <Dialog open title="Move file to the Recycle Bin?" role="alertdialog" size="sm" hideClose
-      description={`Move “${mutation.node.label}” to the Windows Recycle Bin? You can restore it from there.`}
-      onOpenChange={open => { if (!open && !mutating) setMutation(undefined) }}
-      actions={<><Button autoFocus disabled={mutating} onClick={() => setMutation(undefined)}>Cancel</Button>
-        <Button variant="destructive" disabled={mutating} onClick={() => { void submitMutation() }}>Move to Recycle Bin</Button></>}>
-      {mutationError && <p role="alert" className={styles.nameError}>{mutationError}</p>}
-    </Dialog>}
-    {pending && <Dialog open title="Move file?" role="alertdialog" size="sm" hideClose
+    {pending && <Dialog open title={pending.source.folder ? 'Move folder?' : 'Move file?'} role="alertdialog" size="sm" hideClose
       description={`Move ${pending.source.label} to ${pending.target.label}? Existing files will not be replaced.`}
       onOpenChange={open => { if (!open) setPending(undefined) }}
       actions={<><Button autoFocus onClick={() => setPending(undefined)}>Cancel</Button>

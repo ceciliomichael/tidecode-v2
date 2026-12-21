@@ -105,6 +105,15 @@ const stoppedSubscriptions = []
 let copiedText = ''
 clipboard.writeText = value => { copiedText = value }
 const simulatedRecycles = []
+let recyclePowerShellLaunches = 0
+if (process.argv.includes('--explorer-mutation-only')) {
+  const childProcess = require('node:child_process')
+  const invoke = childProcess.execFile
+  childProcess.execFile = function (executable, ...args) {
+    if (/powershell\.exe$/i.test(executable)) recyclePowerShellLaunches++
+    return invoke.call(this, executable, ...args)
+  }
+}
 shell.trashItem = async filename => {
   const absolute = realpathSync(filename)
   if (process.argv.includes('--source-control-only')) {
@@ -116,7 +125,8 @@ shell.trashItem = async filename => {
   const name = path.basename(absolute)
   simulatedRecycles.push(name)
   if (name === 'recycle-refused.txt') throw new Error('Synthetic Recycle Bin denial')
-  assert.equal(name, 'recycle-me.txt')
+  if (process.argv.includes('--explorer-mutation-only') || process.argv.includes('--explorer-undo-only')) assert.match(name, /^quick-\d+\.md$/)
+  else assert.equal(name, 'recycle-me.txt')
   const restoreTarget = path.join(simulatedBin, name)
   assert.ok(!existsSync(restoreTarget))
   renameSync(absolute, restoreTarget)
@@ -125,6 +135,7 @@ let sidebarGitReads = 0
 let sidebarGitCompleted = 0
 let sidebarSearchReads = 0
 let sidebarSnapshotHold
+let directoryHold
 let documentReads = 0
 let holdImage
 let delayPreview = false
@@ -134,6 +145,9 @@ let releaseSave
 let delayRename = false
 let releaseRename
 let renameRequests = 0
+let delayRecycle = false
+let releaseRecycle
+const explorerReplies = new Map()
 dialog.showOpenDialog = async (owner, options) => {
   assert.ok(owner instanceof BrowserWindow, 'Native picker must be parented to TideCode')
   assert.deepEqual(options.properties, ['openDirectory'])
@@ -143,7 +157,10 @@ dialog.showOpenDialog = async (owner, options) => {
 }
 const register = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, listener) => register(channel, async (event, ...args) => {
-  if (channel === 'tidecode:projects:directory') directoryRequests.push(args)
+  if (channel === 'tidecode:projects:directory') {
+    directoryRequests.push(args)
+    if (args[1] === 'src' && directoryHold) await directoryHold
+  }
   if (channel === 'tidecode:projects:document') documentReads++
   if (channel === 'tidecode:projects:search') sidebarSearchReads++
   if (channel === 'tidecode:projects:git-snapshot') {
@@ -163,7 +180,14 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
       await new Promise(resolve => { releaseRename = resolve })
     }
   }
+  if (channel === 'tidecode:projects:recycle-file' && delayRecycle) {
+    delayRecycle = false
+    await new Promise(resolve => { releaseRecycle = resolve })
+  }
   const result = await listener(event, ...args)
+  if (['tidecode:projects:recycle-file', 'tidecode:projects:undo-recycle', 'tidecode:projects:transfer', 'tidecode:projects:rename-file'].includes(channel)) {
+    explorerReplies.set(channel, { count: (explorerReplies.get(channel)?.count ?? 0) + 1, result })
+  }
   if (channel === 'tidecode:projects:git-snapshot') sidebarGitCompleted++
   if (channel === 'tidecode:projects:image' && holdImage) await holdImage
   if (channel === 'tidecode:projects:document' && delayPreview) {
@@ -190,6 +214,14 @@ app.whenReady().then(async () => {
   win.webContents.on('render-process-gone', (_event, details) => errors.push(JSON.stringify(details)))
   const js = code => win.webContents.executeJavaScript(code)
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const explorerReplyCount = operation => explorerReplies.get('tidecode:projects:' + operation)?.count ?? 0
+  const waitForExplorerReply = async (operation, previous) => {
+    for (let i = 0; i < 100; i++) {
+      if (explorerReplyCount(operation) > previous) return explorerReplies.get('tidecode:projects:' + operation).result
+      await wait(25)
+    }
+    throw new Error('No Explorer reply for ' + operation)
+  }
   const click = async label => {
     await js(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)} && b.getClientRects().length); if (!b) throw new Error('Missing button: ' + ${JSON.stringify(label)}); b.click() })()`)
     await wait(100)
@@ -229,6 +261,18 @@ app.whenReady().then(async () => {
     await wait(35)
     await mouse('mouseReleased', x + dx, y + dy)
     await wait(60)
+  }
+  const dragEditorScrollbarToEnd = async selector => {
+    const bounds = await js(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`)
+    await mouse('mouseMoved', bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+    const thumb = `[...document.querySelectorAll('[data-ss-scrollbar-thumb="vertical"]')].find(el => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && Math.abs(r.right - ${bounds.right}) < 16
+    })`
+    await until(`Boolean(${thumb})`, 'The editor vertical scrollbar is visible')
+    const r = await js(`(${thumb}).getBoundingClientRect().toJSON()`)
+    const y = r.top + r.height / 2
+    await dragMouse(r.left + r.width / 2, y, 0, bounds.bottom - y - 1)
   }
   const dividerGeometry = label => js("(() => {\n" +
     "const divider = document.querySelector('[role=separator][aria-label=\"' + " + JSON.stringify(label) + " + '\"]:not([aria-disabled=true])');\n" +
@@ -695,6 +739,407 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--workspace-edge-fades-only')) {
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('many-files'), 'Explorer starts with a short list')
+      const list = 'document.querySelector("[data-workspace-fade-tree] > [data-empty=false]")'
+      const fade = async top => js("(" + ((list, next) => {
+        list.scrollTop = next
+        return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const paint = getComputedStyle(list)
+          resolve(['--workspace-edge-top', '--workspace-edge-bottom'].map(prop => parseFloat(paint.getPropertyValue(prop))))
+        })))
+      }).toString() + ")(" + list + "," + top + ")")
+      assert.deepEqual(await fade(0), [0, 0], 'No fades for a list that fits')
+      await clickExplorerPoint('many-files')
+      await until(hasExplorerText('0.txt'), 'A large directory overflows Explorer')
+      assert.deepEqual(await fade(0), [0, 12], 'At the top only the bottom edge fades')
+      assert.deepEqual(await fade(180), [12, 12], 'Both edges fade in the middle')
+      assert.ok(await js(`(() => {
+        const list = ${list}
+        const style = getComputedStyle(list)
+        return style.maskImage.startsWith('linear-gradient(') &&
+          style.maskImage.indexOf('linear-gradient(', 1) === -1 &&
+          style.backgroundColor === getComputedStyle(list.parentElement).backgroundColor
+      })()`), 'Explorer fades across the whole width into its own surface, without a gutter layer')
+      assert.deepEqual(await fade(1_000_000), [12, 0], 'At the bottom only the top edge fades')
+      await fade(0)
+      await clickExplorerPoint('many-files')
+      await openProjectFile('main.ts')
+      await clickText('[aria-label="Project files"] button', 'scroll-fixture.txt')
+      const editor = 'document.querySelector("main[data-workspace-editor] .monaco-editor")'
+      await until(editor + '?.hasAttribute("data-workspace-scroll-ahead")', 'The code editor starts with a bottom fade')
+      const body = await js("(() => { const rect = " + editor + ".getBoundingClientRect(); return [rect.left + rect.width / 2, rect.top + rect.height / 2] })()")
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      const wheel = deltaY => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+        { type: 'mouseWheel', x: body[0], y: body[1], deltaX: 0, deltaY })
+      await wheel(360)
+      await until(editor + '?.hasAttribute("data-workspace-scrolled") && ' + editor + '?.hasAttribute("data-workspace-scroll-ahead")',
+        'Both fades are active in the middle of the editor')
+      await dragEditorScrollbarToEnd('main[data-workspace-editor] .monaco-editor')
+      await until('!' + editor + '?.hasAttribute("data-workspace-scroll-ahead")', 'The editor bottom fade clears at the end')
+      assert.equal(await js('getComputedStyle(document.querySelector("main [class*=sourcePane]"), "::after").pointerEvents'), 'none')
+      await click('Search')
+      await type('Search project files', 'line 123')
+      await until('!!document.querySelector(\'[aria-label="Workspace search"] [data-workspace-edge-fade]\')', 'Search results use the edge fades')
+      assert.ok(await js('document.querySelector(\'[aria-label="Conversation"]\')?.hasAttribute("data-workspace-edge-fade")'))
+      assert.deepEqual(errors, [])
+      console.log('PASS: Dynamic Explorer and Monaco fades at both edges, Search and Chat connected')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-undo-only')) {
+      const name = 'quick-0.md'
+      const source = path.join(alpha, 'src', name)
+      writeFileSync(source, 'Undo restores exact bytes.\n')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('src'), 'Explorer is ready for undo')
+      await clickText('[aria-label="Project files"] button', 'src')
+      await until(hasExplorerText(name), 'The file is visible before deleting')
+      await contextMenu(name)
+      await menuAction('Delete')
+      await until('!(' + hasExplorerText(name) + ')', 'Context Delete removes the row')
+      assert.ok(!existsSync(source))
+      assert.ok(!await js("document.querySelector('dialog[open]')"), 'Delete has no confirmation dialog')
+      const binFile = path.join(simulatedBin, name)
+      assert.equal(readFileSync(binFile, 'utf8'), 'Undo restores exact bytes.\n')
+      const undoKey = () => js("(" + (() => {
+        const explorer = document.querySelector('[aria-label="Explorer background"]')
+        explorer.focus()
+        explorer.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+      }).toString() + ")()")
+      writeFileSync(source, 'Do not overwrite me.')
+      const attempts = explorerReplyCount('undo-recycle')
+      await undoKey()
+      assert.match((await waitForExplorerReply('undo-recycle', attempts)).message, /already exists/i)
+      assert.ok(!await js("document.querySelector('[aria-label=\"Explorer background\"] [role=status]')"))
+      assert.equal(readFileSync(source, 'utf8'), 'Do not overwrite me.')
+      unlinkSync(source)
+      await undoKey()
+      await untilDisk(source, 'Undo restores exact bytes.\n', 'Ctrl+Z restores the deleted file')
+      await until(hasExplorerText(name), 'Ctrl+Z immediately brings the restored row back')
+      assert.deepEqual(errors, [])
+      console.log('PASS: Context Delete without confirmation, Recycle Bin-only behavior, and Explorer Ctrl+Z restore without overwriting')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-inline-rename-only')) {
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('src'), 'Explorer is ready for inline rename')
+      await openProjectFile('main.ts')
+      await js("document.documentElement.dataset.theme = 'light'")
+      const boxes = label => js("(" + (() => {
+        const row = [...document.querySelectorAll('[data-explorer-entry]')].find(node => node.textContent.trim() === NAME)
+        const bounds = node => {
+          const { left, top, width, height } = node.getBoundingClientRect()
+          return { left, top, width, height }
+        }
+        const input = document.querySelector('[data-inline-rename] input')
+        return { row: bounds(row), label: bounds(row.lastElementChild), input: input ? bounds(input) : null }
+      }).toString().replace('NAME', JSON.stringify(label)) + ')()')
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      const samples = []
+      for (const zoom of [1, 1.15, 1.25, 1.5]) {
+        win.webContents.setZoomFactor(zoom)
+        await wait(120)
+        for (const label of ['main.ts', 'src']) {
+          await js('(' + explorerRow(label) + ').scrollIntoView({block: "nearest"})')
+          await wait(60)
+          const read = await boxes(label)
+          const before = await inkBaseline(read.label, read.row).catch(error => {
+            throw new Error('Normal Rename fixture ' + label + ' at zoom ' + zoom + ': ' + JSON.stringify(read), { cause: error })
+          })
+          await inlineRename(label)
+          await js("(() => { const input = document.querySelector('[data-inline-rename] input'); input.setSelectionRange(input.value.length, input.value.length); })()")
+          const edit = await boxes(label)
+          const after = await inkBaseline({ ...edit.input, width: read.label.width }, edit.row)
+          assert.equal(edit.input.top, read.label.top, 'The field uses the same vertical line box')
+          samples.push({ zoom, label, baselinePixels: after[1] - before[1] })
+          await pressExplorerKey('Escape', 27)
+        }
+      }
+      const drift = samples.filter(sample => Math.abs(sample.baselinePixels) > 1)
+      assert.deepEqual(drift, [], 'Rename baseline drift: ' + JSON.stringify(samples))
+      assert.deepEqual(errors, [])
+      console.log('File and folder Rename baseline changes (physical pixels): ' + JSON.stringify(samples))
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-mutation-only')) {
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('src'), 'Explorer is ready for mutations')
+      await clickText('[aria-label="Project files"] button', 'src')
+      await until(hasExplorerText('main.ts'), 'Parent folder listing is loaded')
+      const track = async (relative, key, appearing) => js("(" + ((id, input, exists) => {
+        window.treeMutationTime = new Promise(resolve => {
+          function onKey(event) {
+            if (event.key !== input) return
+            document.removeEventListener('keydown', onKey, true)
+            const start = performance.now()
+            const observer = new MutationObserver(() => {
+              const row = document.querySelector('[data-explorer-entry="' + id + '"]')
+              if (Boolean(row) !== exists) return
+              observer.disconnect()
+              resolve(Math.round(performance.now() - start))
+            })
+            observer.observe(document.body, { childList: true, subtree: true })
+          }
+          document.addEventListener('keydown', onKey, true)
+        })
+      }).toString() + ')(' + JSON.stringify(relative) + ',' + JSON.stringify(key) + ',' + appearing + ')')
+      const samples = []
+      let releaseDirectory
+      if (process.argv.includes('--hold-directory')) directoryHold = new Promise(resolve => { releaseDirectory = resolve })
+      for (let i = 0; i < 3; i++) {
+        const name = 'quick-' + i + '.md'
+        const relative = 'src/' + name
+        const filename = path.join(alpha, relative)
+        await contextMenu('src')
+        await menuAction('New File')
+        await type('File name', name)
+        await track(relative, 'Enter', true)
+        await pressExplorerKey('Enter', 13)
+        await until(hasExplorerText(name), 'Confirmed creation appears without waiting for a directory relist')
+        assert.equal(readFileSync(filename, 'utf8'), '')
+        const createMs = await js('window.treeMutationTime')
+        await js("(" + explorerRow(name) + ").focus()")
+        await track(relative, 'Delete', false)
+        await pressExplorerKey('Delete', 46)
+        await until('!(' + hasExplorerText(name) + ')', 'Confirmed deletion disappears without waiting for a directory relist')
+        assert.ok(!existsSync(filename))
+        assert.ok(existsSync(path.join(simulatedBin, name)), 'The original was sent to the fixture Recycle Bin')
+        samples.push({ createMs, deleteMs: await js('window.treeMutationTime') })
+      }
+      if (releaseDirectory) {
+        assert.ok(directoryRequests.filter(([, dir]) => dir === 'src').length >= 2, 'The reconciliation read was actually blocked')
+        releaseDirectory()
+      }
+      assert.equal(recyclePowerShellLaunches, 0, 'Create and Recycle Bin actions launch no PowerShell, even on the first delete')
+      assert.deepEqual(errors, [])
+      console.log('Create/Delete key to visible row change (ms, simulated Recycle Bin, no PowerShell): ' + JSON.stringify(samples))
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-cut-only')) {
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('src'), 'Explorer is ready for Cut')
+      await clickText('[aria-label="Project files"] button', 'src')
+      await until(hasExplorerText('main.ts'), 'Children are visible')
+      await openProjectFile('main.ts')
+      await openProjectFile('folding.ts')
+      await clickFileTab('main.ts')
+      await until('document.querySelector("main[data-workspace-editor] .monaco-editor")?.contains(document.activeElement)',
+        'Switching tabs restores the text cursor to the code editor')
+      await until('getComputedStyle(' + explorerRow('main.ts') + ').backgroundColor !== "rgba(0, 0, 0, 0)"',
+        'Switching tabs highlights the matching Explorer row')
+      assert.ok(!(await rowSurface('main.ts')).focused, 'Tab switching does not move focus into Explorer')
+      const sourcePoint = await js("(() => { const rect = document.querySelector('main[data-workspace-editor] .monaco-editor').getBoundingClientRect(); return [rect.left + rect.width / 2, rect.top + 20] })()")
+      await mouse('mousePressed', ...sourcePoint, true)
+      await mouse('mouseReleased', ...sourcePoint)
+      assert.equal((await rowSurface('main.ts')).background, 'rgb(233, 233, 233)', 'Editor focus keeps the same gray Explorer highlight')
+      await clickExplorerPoint('main.ts')
+      assert.equal((await rowSurface('main.ts')).background, 'rgb(217, 233, 230)', 'Clicking the Explorer row uses the green selection')
+      const outside = await js("(() => { const rect = document.querySelector('textarea[aria-label=Message]').getBoundingClientRect(); return [rect.left + rect.width / 2, rect.top + rect.height / 2] })()")
+      await mouse('mousePressed', ...outside, true)
+      await mouse('mouseReleased', ...outside)
+      assert.equal((await rowSurface('main.ts')).background, 'rgba(0, 0, 0, 0)', 'Clicking away clears the row highlight')
+      assert.equal(await js(fileTab('main.ts') + '.getAttribute("aria-pressed")'), 'true', 'Clearing the highlight leaves the tab open')
+      const opacity = name => js('getComputedStyle(' + explorerRow(name) + ').opacity')
+      await explorerShortcut('main.ts', 'x')
+      assert.equal(await opacity('main.ts'), '0.55', 'A cut file dims')
+      assert.equal(await opacity('src'), '1', 'An uncut parent remains unchanged')
+      assert.ok(!await js("document.body.innerText.includes('for paste in this project')"))
+      await explorerShortcut('src', 'x')
+      assert.equal(await opacity('src'), '0.55', 'A cut folder dims')
+      assert.equal(await opacity('main.ts'), '0.55', 'Visible descendants dim with their cut folder')
+      await until(hasExplorerText('transfer-target'), 'The destination folder is visible')
+      await explorerShortcut('transfer-target', 'v')
+      await clickText('dialog[open] button', 'Move')
+      await untilDisk(path.join(alpha, 'transfer-target/src/main.ts'), 'const answer = 42;', 'Cut and Paste moves a folder')
+      assert.ok(!existsSync(path.join(alpha, 'src')))
+      assert.ok(!await js("document.body.innerText.includes('Moved src to')"))
+      assert.deepEqual(errors, [])
+      console.log('PASS: Tab-to-editor cursor focus, matching Explorer highlight, Cut dimming, guarded folder paste, and no success notifications')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-git-only')) {
+      const { execFileSync } = require('node:child_process')
+      const repo = makeProject('ExplorerGit', 'const original = true;\n')
+      mkdirSync(path.join(repo, 'src', 'a-folder'))
+      writeFileSync(path.join(repo, '.gitignore'), 'ignored.md\n')
+      const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' })
+      git('init', '-b', 'main')
+      git('add', '.')
+      git('-c', 'user.name=TideCode test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+        '-c', 'core.hooksPath=NUL', 'commit', '-m', 'Initial Explorer decoration fixture')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(repo)
+      await until(hasExplorerText('src'), 'Repository Explorer opens')
+      await clickText('[aria-label="Project files"] button', 'src')
+      await until(hasExplorerText('main.ts'), 'The tracked file is visible')
+      const row = id => 'document.querySelector(' + JSON.stringify('[data-explorer-entry="' + id + '"]') + ')'
+      const hasStatus = (id, status) => row(id) + '?.dataset.explorerGit === ' + JSON.stringify(status)
+      assert.ok(await js('!' + row('src/main.ts') + '?.dataset.explorerGit'))
+      const newFile = path.join(repo, 'src/new.txt')
+      writeFileSync(newFile, 'untracked fixture')
+      await until(hasStatus('src/new.txt', 'untracked') + ' && ' + hasStatus('src', 'untracked') + ' && ' + hasStatus('', 'untracked'),
+        'Untracked colors reach the new file, parent and root')
+      const tracked = path.join(repo, 'src/main.ts')
+      writeFileSync(tracked, 'const original = false;\n')
+      await until(hasStatus('src/main.ts', 'modified') + ' && ' + hasStatus('src', 'modified') + ' && ' + hasStatus('', 'modified'),
+        'Tracked modifications take priority in ancestor folders')
+      const label = row('src/main.ts') + '.lastElementChild'
+      await openProjectFile('main.ts')
+      const tabLabel = fileTab('main.ts') + '.lastElementChild'
+      await js("document.documentElement.dataset.theme = 'light'")
+      assert.equal(await js('getComputedStyle(' + label + ').color'), 'rgb(138, 90, 5)')
+      assert.equal(await js('getComputedStyle(' + tabLabel + ').color'), 'rgb(138, 90, 5)')
+      await js("document.documentElement.dataset.theme = 'dark'")
+      assert.equal(await js('getComputedStyle(' + label + ').color'), 'rgb(232, 197, 106)')
+      assert.equal(await js('getComputedStyle(' + tabLabel + ').color'), 'rgb(232, 197, 106)')
+      writeFileSync(tracked, 'const original = true;\n')
+      unlinkSync(newFile)
+      await until('!' + row('src/main.ts') + '.dataset.explorerGit && !' + row('src') + '.dataset.explorerGit && !' + row('') + '.dataset.explorerGit',
+        'Reverting the last changes removes all decoration')
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      await contextMenu('src')
+      await menuAction('New File')
+      await until('!!document.querySelector("[data-inline-create]")', 'The inline naming row is visible')
+      const follows = (first, second) => '(' + first + '.compareDocumentPosition(' + second + ') & 4) !== 0'
+      const draft = 'document.querySelector("[data-inline-create]")'
+      assert.ok(await js(follows(row('src/a-folder'), draft) + ' && ' + follows(draft, row('src/main.ts'))),
+        'The naming row is below folders and above the first file')
+      await type('File name', 'zzz-app.md')
+      await js("(" + (() => {
+        window.createdColorTime = new Promise(resolve => {
+          function confirm(event) {
+            if (event.key !== 'Enter') return
+            document.removeEventListener('keydown', confirm, true)
+            const start = performance.now()
+            const observer = new MutationObserver(() => {
+              if (document.querySelector('[data-explorer-entry="src/zzz-app.md"]')?.dataset.explorerGit !== 'untracked') return
+              observer.disconnect()
+              resolve(Math.round(performance.now() - start))
+            })
+            observer.observe(document.body, { subtree: true, childList: true, attributes: true })
+          }
+          document.addEventListener('keydown', confirm, true)
+        })
+      }).toString() + ")()")
+      await pressExplorerKey('Enter', 13)
+      await until(hasStatus('src/zzz-app.md', 'untracked'), 'An app-created file receives the expedited Git color')
+      assert.equal(await js('getComputedStyle(' + fileTab('zzz-app.md') + '.lastElementChild).color'),
+        'rgb(139, 214, 161)', 'A new file tab inherits the same untracked color as its Explorer row')
+      await until('document.querySelector("main .monaco-editor")?.contains(document.activeElement)',
+        'The editor accepts keyboard input after confirming the new file name')
+      assert.ok(await js(follows(row('src/a-folder'), row('src/zzz-app.md')) + ' && ' +
+        follows(row('src/zzz-app.md'), row('src/main.ts'))), 'The confirmed new file occupies the first file position')
+      console.log('In-app creation to validated Git color: ' + await js('window.createdColorTime') + ' ms')
+      await contextMenu('src')
+      await menuAction('New File')
+      await type('File name', 'ignored.md')
+      const completed = sidebarGitCompleted
+      await pressExplorerKey('Enter', 13)
+      await until(hasExplorerText('ignored.md'), 'Ignored file is still created and shown')
+      for (let attempt = 0; attempt < 50 && sidebarGitCompleted <= completed; attempt++) await wait(50)
+      assert.ok(sidebarGitCompleted > completed, 'A Git refresh completed after creating the ignored file')
+      assert.ok(!await js(row('src/ignored.md') + '.dataset.explorerGit'), 'Ignored files are never guessed green')
+      assert.ok(!await js('!!document.querySelector("section[aria-label=\\"Source Control\\"]")'))
+      assert.deepEqual(errors, [])
+      console.log('PASS: Explorer updates clean, modified and untracked names live, rolls up folder priority and matches V1 colors in both themes')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--explorer-drop-only')) {
+      const rendererUrl = win.webContents.getURL()
+      const outside = path.join(temp, 'outside-drop')
+      const folder = path.join(outside, 'dropped-folder')
+      const source = path.join(outside, 'dropped.txt')
+      mkdirSync(path.join(folder, 'nested'), { recursive: true })
+      writeFileSync(source, 'outside file')
+      writeFileSync(path.join(folder, 'nested', 'child.txt'), 'outside folder')
+      writeFileSync(path.join(alpha, 'transfer-target/dropped.txt'), 'keep existing')
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('transfer-target'), 'Explorer is ready for file drops')
+      await clickText('[aria-label="Project files"] button', 'transfer-target')
+      await until(hasExplorerText('dropped.txt'), 'Destination folder is expanded with an existing child')
+      if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+      const nativeDrop = async (selector, files, root) => {
+        const point = await js('(() => { const box = document.querySelector(' + JSON.stringify(selector) +
+          ').getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } })()')
+        const data = { items: [], files, dragOperationsMask: 1 }
+        const dispatch = type => win.webContents.debugger.sendCommand('Input.dispatchDragEvent', { type, ...point, data })
+        const row = 'document.querySelector(' + JSON.stringify(selector) + ')'
+        const highlighted = root ? '!!document.querySelector("[data-root-drop-target]")' : row + '.className.includes("dropTarget")'
+        await dispatch('dragEnter')
+        // Windows sends recurring native drag-over updates. Replay them here so
+        // a finished copy can release its transfer slot before the next drop.
+        for (let attempt = 0; attempt < 30 && !await js(highlighted); attempt++) {
+          await dispatch('dragOver')
+          await wait(50)
+        }
+        assert.ok(await js(highlighted), 'Expected a drop highlight for ' + selector)
+        if (!root) {
+          assert.ok(await js(row + '.getBoundingClientRect().width === ' + row + '.parentElement.getBoundingClientRect().width'))
+          const child = 'document.querySelector("[data-explorer-entry=\\"transfer-target/dropped.txt\\"]")'
+          assert.ok(await js(child + '.className.includes("dropTarget")'))
+          assert.equal(await js('getComputedStyle(' + row + ').backgroundColor'),
+            await js('getComputedStyle(' + child + ').backgroundColor'))
+        }
+        await dispatch('drop')
+      }
+      await nativeDrop('[data-explorer-entry="transfer-target"]', [source, folder], false)
+      await untilDisk(path.join(alpha, 'transfer-target/dropped copy.txt'), 'outside file', 'Outside file copied without replacing the existing file')
+      await untilDisk(path.join(alpha, 'transfer-target/dropped-folder/nested/child.txt'), 'outside folder', 'Outside folder copied recursively')
+      assert.equal(readFileSync(path.join(alpha, 'transfer-target/dropped.txt'), 'utf8'), 'keep existing')
+      assert.equal(readFileSync(source, 'utf8'), 'outside file', 'The dropped source was not moved')
+      await until(hasExplorerText('dropped copy.txt'), 'The imported file is visible in its destination folder')
+      await nativeDrop('[data-explorer-entry=""]', [source], true)
+      await untilDisk(path.join(alpha, 'dropped.txt'), 'outside file', 'Outside file copied into the project root')
+      await until(hasExplorerText('dropped.txt'), 'The root tree refreshes after importing')
+      await openProjectFile('move-me.txt')
+      await js("(" + (() => {
+        const source = document.querySelector('[data-explorer-entry="src/move-me.txt"]')
+        const background = document.querySelector('[aria-label="Explorer background"]')
+        const transfer = new DataTransfer()
+        const drag = (target, type) => target.dispatchEvent(new DragEvent(type, {
+          dataTransfer: transfer, bubbles: true, cancelable: true,
+        }))
+        drag(source, 'dragstart')
+        drag(background, 'dragover')
+        drag(background, 'drop')
+        drag(source, 'dragend')
+      }).toString() + ")()")
+      await untilDisk(path.join(alpha, 'move-me.txt'), 'drag destination fixture', 'Internal file moved to the project root from the blank area')
+      assert.ok(!existsSync(path.join(alpha, 'src/move-me.txt')))
+      assert.ok(!await js("document.querySelector('dialog[open]')"))
+      assert.ok(!await js("document.body.innerText.includes('Moved move-me.txt')"))
+      assert.equal((await js("window.tidecodeProjects.importDroppedEntries(" +
+        JSON.stringify(await js("window.tidecodeProjects.listProjects().then(result => result.value[0].id)")) +
+        ", '', [new File(['synthetic'], 'synthetic.txt')])")).ok, false)
+      assert.ok(!existsSync(path.join(alpha, 'synthetic.txt')))
+      assert.equal(win.webContents.getURL(), rendererUrl)
+      assert.deepEqual(errors, [])
+      console.log('PASS: Native external files/folders, duplicate copies, no prompts, full-width folder target and root drops')
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--image-pager-only')) {
       const photos = path.join(alpha, 'photos')
       mkdirSync(path.join(photos, 'nested'), { recursive: true })
@@ -901,13 +1346,14 @@ app.whenReady().then(async () => {
         document.querySelector('${mdPreviewTab}[aria-pressed="true"] .lucide-eye'))`))
       assert.ok(await js(`(() => {
         const preview = document.querySelector('[aria-label="Markdown preview"]')
-        const fade = getComputedStyle(preview.parentElement, '::before')
+        const fade = getComputedStyle(preview)
         const tab = document.querySelector('${mdPreviewTab}').closest('[data-active]')
         const strip = tab.closest('[aria-label="Open files"]')
         const a = tab.getBoundingClientRect()
         const b = strip.getBoundingClientRect()
         return strip.scrollLeft > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 &&
-          document.activeElement === preview && fade.pointerEvents === 'none' && fade.backdropFilter.includes('blur')
+          document.activeElement === preview && preview.hasAttribute('data-workspace-edge-fade') &&
+          fade.pointerEvents !== 'none' && fade.animationTimeline.includes('scroll')
       })()`), 'Opening Markdown reveals the whole active tab without stealing preview focus, and keeps its fade transparent to input')
       assert.ok(await js(`![...document.querySelectorAll('main button')].some(button => button.textContent.trim() === 'Source')`))
       await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'rawKeyDown' })
@@ -1026,6 +1472,26 @@ app.whenReady().then(async () => {
       let release
       sidebarSnapshotHold = new Promise(resolve => { release = resolve })
       await pick(repo)
+      for (let i = 0; i < 40 && !sidebarGitReads; i++) await wait(100)
+      assert.equal(sidebarGitReads, 1, 'One shared Git snapshot starts before the tree is painted')
+      assert.ok(!await js(hasExplorerText('src')), 'Explorer does not paint Git rows prematurely')
+      assert.ok(!await js("!!document.querySelector('section[aria-label=\"Source Control\"]')"), 'Warm-up does not mount a hidden panel')
+      await click('Source Control')
+      assert.equal(sidebarGitReads, 1, 'Opening before warm-up finishes shares the outstanding read')
+      const sc = "document.querySelector('section[aria-label=\"Source Control\"]')"
+      const draft = sc + ".querySelector('textarea[aria-label=\"Commit message\"]')"
+      assert.ok(await js(sc + ".getAttribute('aria-busy') === 'true' && !" + sc + ".textContent.includes('Checking for Git')"))
+      assert.ok(await js(draft + ".getClientRects().length > 0 && !" + draft + ".disabled"))
+      assert.ok(await js("[..."+sc+".querySelectorAll('button')].filter(b => ['Advanced','Commit'].includes(b.textContent.trim()) && b.getClientRects().length).filter(b => b.disabled).length === 2"))
+      await type('Commit message', 'Keep my draft')
+      await js('void (window.__sidebarDraft = ' + draft + ')')
+      release()
+      sidebarSnapshotHold = undefined
+      await until("!!document.querySelector('[data-source-commit][data-head]')", 'Real Git history arrives')
+      assert.ok(await js('window.__sidebarDraft === ' + draft + " && window.__sidebarDraft.value === 'Keep my draft'"))
+      await js("document.querySelector('[data-source-commit][data-head]').click()")
+      await until("!!document.querySelector('button[aria-label=\"Preview src/main.ts\"]')", 'History initially expanded')
+      await click('Explorer')
       await until(hasExplorerText('src'), 'Real project Explorer is ready')
       await clickText('[aria-label="Project files"] button', 'src')
       await until(hasExplorerText('main.ts'), 'Explorer folder expands')
@@ -1046,24 +1512,6 @@ app.whenReady().then(async () => {
       assert.ok(await js("!document.querySelector('[aria-label=\"Workspace search\"] details').open"))
       await wait(250)
       assert.equal(sidebarSearchReads, searches, 'Revisiting completed Search did not rescan project')
-      for (let i = 0; i < 40 && !sidebarGitReads; i++) await wait(100)
-      assert.equal(sidebarGitReads, 1, 'One idle Git snapshot started before first visit')
-      assert.ok(!await js("!!document.querySelector('section[aria-label=\"Source Control\"]')"), 'Warm-up does not mount a hidden panel')
-      await click('Source Control')
-      assert.equal(sidebarGitReads, 1, 'Opening before warm-up finishes shares the outstanding read')
-      const sc = "document.querySelector('section[aria-label=\"Source Control\"]')"
-      const draft = sc + ".querySelector('textarea[aria-label=\"Commit message\"]')"
-      assert.ok(await js(sc + ".getAttribute('aria-busy') === 'true' && !" + sc + ".textContent.includes('Checking for Git')"))
-      assert.ok(await js(draft + ".getClientRects().length > 0 && !" + draft + ".disabled"))
-      assert.ok(await js("[..."+sc+".querySelectorAll('button')].filter(b => ['Advanced','Commit'].includes(b.textContent.trim()) && b.getClientRects().length).filter(b => b.disabled).length === 2"))
-      await type('Commit message', 'Keep my draft')
-      await js('void (window.__sidebarDraft = ' + draft + ')')
-      release()
-      sidebarSnapshotHold = undefined
-      await until("!!document.querySelector('[data-source-commit][data-head]')", 'Real Git history arrives')
-      assert.ok(await js('window.__sidebarDraft === ' + draft + " && window.__sidebarDraft.value === 'Keep my draft'"))
-      await js("document.querySelector('[data-source-commit][data-head]').click()")
-      await until("!!document.querySelector('button[aria-label=\"Preview src/main.ts\"]')", 'History initially expanded')
       await click('Explorer')
       const reads = sidebarGitReads
       await js("window.dispatchEvent(new Event('focus'))")
@@ -1156,6 +1604,14 @@ app.whenReady().then(async () => {
       await wait(220)
       if (!await js("Boolean(document.querySelector('section[aria-label=\"Source Control\"]'))")) await click('Source Control')
       const panel = 'section[aria-label="Source Control"]'
+      await until(`(() => {
+        const splitter = document.querySelector('${panel} [aria-label="Resize History section"]')
+        if (!splitter) return false
+        const grip = splitter.getBoundingClientRect()
+        const boundary = splitter.nextElementSibling.getBoundingClientRect().top
+        return Math.abs(splitter.previousElementSibling.getBoundingClientRect().bottom - boundary) < 1 &&
+          grip.top < boundary && grip.bottom > boundary
+      })()`, 'History and Changes meet without a gap and the resize hit area overlaps the divider')
       await until("Boolean(document.querySelector('[data-source-commit][data-head]'))", 'Live Git history appears')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: main\"]'))", 'Branch appears in the bottom status bar')
       // Switching branches at the same commit must update the shared status without losing History.
@@ -1284,6 +1740,11 @@ app.whenReady().then(async () => {
         const fade = getComputedStyle(document.querySelector('${diffPane}'), '::after')
         return fade.content !== 'none' && fade.pointerEvents === 'none'
       })()`, 'The diff top fades only after scrolling and does not catch input')
+      await until(`getComputedStyle(document.querySelector('${diffPane}'), '::before').content !== 'none'`,
+        'The diff bottom edge fades when there are more lines below')
+      await dragEditorScrollbarToEnd(`${diffPane} .modified-in-monaco-diff-editor`)
+      await until(`getComputedStyle(document.querySelector('${diffPane}'), '::before').content === 'none'`,
+        'The diff bottom fade clears at the end')
       await click('Close context.ts (unstaged diff)')
       git(repo, 'restore', '--worktree', '--', 'src/context.ts')
       await click('Refresh source control')
@@ -1313,6 +1774,21 @@ app.whenReady().then(async () => {
             'Clicking the ' + suffix + ' chevron toggles its section')
         }
       }
+      const assertActionTooltipBeside = async label => {
+        const bounds = await js(`document.querySelector('button[aria-label="${label}"]')?.getBoundingClientRect().toJSON()`)
+        assert.ok(bounds?.height, label + ' is visible')
+        await mouse('mouseMoved', bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+        await until(`(() => {
+          const panel = document.querySelector('${panel}')
+          const tip = [...panel.querySelectorAll('[role="tooltip"]:popover-open')].find(el => el.textContent === ${JSON.stringify(label)})
+          return Math.abs(tip?.getBoundingClientRect().left - ${bounds.right} - 8) < 2
+        })()`, label + ' tooltip opens to the right of the button itself')
+      }
+      await assertActionTooltipBeside('Unstage src/main.ts')
+      assert.ok(await js(`[...document.querySelectorAll('${panel} button')].filter(button =>
+        ['Stage all', 'Unstage all'].includes(button.textContent.trim())
+      ).every(button => !button.closest('[data-ss-tooltip-trigger]') && !button.hasAttribute('title'))`),
+      'Bulk Stage and Unstage are plain text buttons without tooltips')
       const commitButton = panel + ' button'
       assert.ok(await js("Array.from(document.querySelectorAll(" + JSON.stringify(commitButton) + ")).find(b => b.textContent.trim() === 'Commit').disabled"))
       await type('Commit message', 'Save staged fixture')
@@ -1333,6 +1809,27 @@ app.whenReady().then(async () => {
           return Math.abs((bounds.top + bounds.bottom) / 2 - lift - visibleCenter.y) <= 0.5
         })()`), label + ' icon is centered in its row')
       }
+      const beforeBulkDiscard = git(repo, 'status', '--porcelain')
+      const beforeBulkFile = readFileSync(file, 'utf8')
+      for (const label of ['Discard working changes', 'Discard src/main.ts', 'Stage src/main.ts']) await assertActionTooltipBeside(label)
+      await click('Discard working changes')
+      await until("document.querySelector('dialog[open]')?.textContent.includes('Discard working changes?')",
+        'Bulk Discard Working Changes asks for confirmation')
+      assert.ok(await js(`(() => {
+        const dialog = document.querySelector('dialog[open][role=alertdialog]')
+        const discard = [...dialog.querySelectorAll('button')].find(button => button.textContent.trim() === 'Discard')
+        const style = getComputedStyle(discard)
+        return !dialog.querySelector('[aria-label="Close dialog"]') &&
+          document.activeElement.textContent.trim() === 'Cancel' &&
+          style.boxShadow === 'none' && style.borderTopColor === 'rgba(0, 0, 0, 0)'
+      })()`), 'The dialog focuses Cancel, has no redundant X, and uses a flat Discard button')
+      assert.equal(git(repo, 'status', '--porcelain'), beforeBulkDiscard)
+      assert.equal(readFileSync(file, 'utf8'), beforeBulkFile)
+      await clickText('dialog[open] button', 'Cancel')
+      await until("!document.querySelector('dialog[open]')", 'Cancelling closes the bulk discard dialog')
+      assert.equal(git(repo, 'status', '--porcelain'), beforeBulkDiscard)
+      assert.equal(readFileSync(file, 'utf8'), beforeBulkFile)
+      assert.equal(readFileSync(path.join(repo, '-literal.txt'), 'utf8'), 'untracked change\n')
       await click('Discard src/main.ts')
       await until("Boolean(document.querySelector('dialog[open]'))", 'Discard opens confirmation')
       await clickText('dialog[open] button', 'Discard')
@@ -1375,6 +1872,29 @@ app.whenReady().then(async () => {
       assert.equal(git(repo, 'branch', '--show-current'), 'feature/fixture')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: feature/fixture\"]'))", 'Branch name updates after Advanced Commit')
       assert.equal(git(repo, 'status', '--porcelain'), '')
+      const longPath = 'src/changed-file-with-a-long-name-' + 'preview-'.repeat(8) + 'example.ts'
+      writeFileSync(path.join(repo, longPath), 'changed file tooltip fixture\n')
+      await click('Refresh source control')
+      const longRow = `button[aria-label="Preview ${longPath}"]`
+      await until(`Boolean(document.querySelector('${longRow}'))`, 'A long filename appears under Changes')
+      const longBox = await js(`document.querySelector('${longRow}').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', longBox.left + 5, longBox.top + longBox.height / 2)
+      await until(`(() => {
+        const panel = document.querySelector('${panel}').getBoundingClientRect()
+        const tip = document.querySelector('${panel} [role=tooltip]:popover-open')
+        const bounds = tip?.getBoundingClientRect()
+        return tip?.textContent.includes(${JSON.stringify(longPath)}) && bounds.width > 240 && bounds.width <= 520 &&
+          bounds.left >= panel.right && bounds.right <= document.documentElement.clientWidth
+      })()`, 'Changes tooltip widens for long paths and stays outside the panel and within the window')
+      const longStage = await js(`document.querySelector('button[aria-label="Stage ${longPath}"]').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', longStage.left + longStage.width / 2, longStage.top + longStage.height / 2)
+      await until(`(() => {
+        const panel = document.querySelector('${panel}')
+        const tip = [...panel.querySelectorAll('[role="tooltip"]:popover-open')].find(el => el.textContent === ${JSON.stringify('Stage ' + longPath)})
+        const bounds = tip?.getBoundingClientRect()
+        return bounds?.width > 240 && bounds.width <= 520 && Math.abs(bounds.left - ${longStage.right} - 8) < 2
+      })()`, 'Stage tooltip has room for a long filename and opens beside the action')
+      unlinkSync(path.join(repo, longPath))
       await selectView('Chat View', 'chat')
       await click('Source Control')
       await until("document.querySelector('[aria-label=\"Source Control panel\"] [data-source-commit][data-head]')?.textContent.includes('Advanced fixture')", 'Chat shows the same repository')
@@ -1441,6 +1961,26 @@ app.whenReady().then(async () => {
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('2 matches in 1 file')`,
         'Search finds literal text but not dependency, binary, or out-of-project matches')
       assert.deepEqual(await js(`[...document.querySelectorAll('${panel} mark')].map(mark => mark.textContent)`), ['Find[Me]', 'find[me]'])
+      const resultGroup = `${panel} summary`
+      const resultMatch = `${panel} details button`
+      assert.equal(await js(`document.querySelector('${resultGroup}').hasAttribute('title')`), false)
+      for (const selector of [resultGroup, resultMatch]) {
+        const r = await js(`document.querySelector('${selector}').getBoundingClientRect().toJSON()`)
+        await mouse('mouseMoved', r.left + 2, r.top + r.height / 2)
+        await until(`(() => {
+          const panel = document.querySelector('${panel}')
+          const list = panel.querySelector('[data-workspace-edge-fade]').getBoundingClientRect()
+          const row = document.querySelector('${selector}')
+          const bounds = row.getBoundingClientRect()
+          const tip = panel.querySelector('[data-open=true] > [role=tooltip]:popover-open')
+          return Math.abs(bounds.left - list.left) < 1 && Math.abs(bounds.right - list.right) < 1 &&
+            row.matches(':hover') && tip?.getBoundingClientRect().left >= panel.getBoundingClientRect().right
+        })()`, 'Search result hover covers the whole row and its shared tooltip opens outside the panel')
+      }
+      await clickText(`${resultGroup} [tabindex="-1"]`,
+        await js(`document.querySelector('${resultGroup} [tabindex="-1"]').textContent.trim()`))
+      assert.equal(await js(`document.querySelector('${resultGroup}').parentElement.open`), false, 'The filename header still collapses the group')
+      await js(`document.querySelector('${resultGroup}').click()`)
       const background = await js(`getComputedStyle(document.querySelector('${panel}')).backgroundColor`)
       await click('Match case')
       await wait(250)
@@ -1493,7 +2033,7 @@ app.whenReady().then(async () => {
       await until(`document.querySelector('[aria-label="Search project files"]')?.value === ''`, 'Search resets when the project changes')
       await type(field, 'Find[Me]')
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('1 match in 1 file')`, 'Beta has its own search results')
-      assert.ok(await js(`document.querySelector('${panel} summary').title === 'outside.txt'`))
+      assert.equal(await js(`document.querySelector('${panel} summary [role="tooltip"]').textContent`), 'outside.txt')
       const replacePrimary = path.join(beta, 'src/case-replace.txt')
       const replaceSecond = path.join(beta, 'src/case-second.txt')
       writeFileSync(replacePrimary, '\ufeffTIDEWAVEPROBE\r\nTidewaveprobe\r\n')
@@ -1586,6 +2126,20 @@ app.whenReady().then(async () => {
       await type(field, 'cappedreplaceprobe')
       await until("document.querySelector('[aria-label=\"Workspace search\"] > p:not([aria-label])')?.textContent.includes('Search limit reached')", 'Capped results are labeled')
       assert.ok(await js("document.querySelector('button[aria-label=\"Replace all matches\"]').disabled"), 'Replace All cannot use truncated results')
+      const longLine = '  "schemaWrapProbe": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",'
+      writeFileSync(path.join(beta, 'src/tooltip-wrap.json'), longLine)
+      await type(field, 'raw.githubusercontent.com')
+      await until(`document.querySelector('${panel} details button')?.textContent.includes('schemaWrapProbe')`, 'The long Search result appears')
+      const wrapRow = await js(`document.querySelector('${panel} details button').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', wrapRow.left + 5, wrapRow.top + wrapRow.height / 2)
+      await until(`(() => {
+        const code = document.querySelector('${panel} [role=tooltip]:popover-open code')
+        if (!code || code.textContent !== ${JSON.stringify(longLine.trimStart())}) return false
+        const range = new Range()
+        range.selectNodeContents(code.querySelector('span'))
+        const lines = range.getClientRects()
+        return lines.length > 1 && code.getBoundingClientRect().right - lines[0].right < 14
+      })()`, 'A long URL wraps without leaving a wide gap before the break')
       assert.deepEqual(errors, [])
       console.log('PASS: Search and Replace, Whole Word, Regex captures, safeguards and layout')
       app.exit(0)
@@ -1836,11 +2390,13 @@ app.whenReady().then(async () => {
         ['pointer', lightFolder.background, 'none'], key + ' must not flash an extra focus ring: ' + JSON.stringify(afterKey))
     }
     await clickExplorerPoint()
-    const lightDim = await rowSurface('transfer-target')
-    assert.ok(lightDim.background !== lightFolder.background && lightDim.background !== 'rgba(0, 0, 0, 0)' &&
-      !lightDim.focused && lightDim.expanded === 'true', 'An empty-folder selection stays dimmed after clicking truly blank space')
+    const lightUnfocused = await rowSurface('transfer-target')
+    assert.ok(lightUnfocused.background === 'rgba(0, 0, 0, 0)' &&
+      !lightUnfocused.focused && lightUnfocused.expanded === 'true', 'Clicking blank space clears the row highlight without collapsing it')
     assert.ok(await hasEmptyEditorSurface(), 'Blank click and folder selection must not open a file')
     await pressExplorerKey('ArrowDown', 40)
+    await until('document.activeElement === ' + explorerRow('transfer-target'),
+      'ArrowDown restores focus to the folder selection')
     const reactivated = await rowSurface('transfer-target')
     assert.equal(reactivated.background, lightFolder.background)
     assert.notEqual(reactivated.outline, 'none', 'Restoring selection with a key must keep a visible focus indicator')
@@ -1907,8 +2463,8 @@ app.whenReady().then(async () => {
     assert.deepEqual([darkFile.background, darkFile.currentFile, darkFile.focused], ['rgb(34, 54, 48)', 'true', true])
     await clickExplorerPoint()
     const darkDim = await rowSurface('scroll-fixture.txt')
-    assert.ok(darkDim.background !== darkFile.background && darkDim.background !== 'rgba(0, 0, 0, 0)' &&
-      !darkDim.focused && darkDim.currentFile === 'true', 'A selected file remains selected after blank clicks')
+    assert.ok(darkDim.background === 'rgba(0, 0, 0, 0)' &&
+      !darkDim.focused && darkDim.currentFile === 'true', 'A blank click clears the highlight without changing the open file')
     await contextMenu('transfer-target')
     const contextSelection = await rowSurface('transfer-target')
     assert.equal(contextSelection.background, darkFile.background, 'The context target is actively highlighted')
@@ -2016,23 +2572,25 @@ app.whenReady().then(async () => {
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false })
     await wait(180)
     await clickFileTab('scroll-fixture.txt', true)
+    const inCodeEditor = 'document.querySelector("main[data-workspace-editor] .monaco-editor")?.contains(document.activeElement)'
+    await until(inCodeEditor, 'Pointer tab activation returns the cursor to the editor')
     const pointerTab = await fileTabPaint('scroll-fixture.txt')
-    assert.deepEqual([pointerTab.focused, pointerTab.pressed, pointerTab.outline, pointerTab.input], [true, 'true', 'none', 'pointer'])
+    assert.deepEqual([pointerTab.focused, pointerTab.pressed, pointerTab.outline, pointerTab.input], [false, 'true', 'none', 'pointer'])
     assert.notEqual(pointerTab.top, 'rgba(0, 0, 0, 0)', 'The selected tab keeps its active top line')
     for (const [key, code] of [['Shift', 16], ['F2', 113]]) {
       await pressExplorerKey(key, code)
       const afterKey = await fileTabPaint('scroll-fixture.txt')
       assert.deepEqual([afterKey.focused, afterKey.pressed, afterKey.outline, afterKey.top, afterKey.input],
-        [true, 'true', 'none', pointerTab.top, 'pointer'], key + ' must not outline the pointer-selected file tab: ' + JSON.stringify(afterKey))
+        [false, 'true', 'none', pointerTab.top, 'pointer'], key + ' must not outline the pointer-selected file tab: ' + JSON.stringify(afterKey))
     }
-    await pressExplorerKey('Tab', 9)
-    assert.equal(await js('document.activeElement.getAttribute("aria-label")'), 'Close scroll-fixture.txt')
+    await js('document.querySelector(\'button[aria-label="Close scroll-fixture.txt"]\').focus()')
     await pressExplorerKey('Tab', 9)
     const keyboardTab = await fileTabPaint('.ENV.local')
     assert.deepEqual([keyboardTab.focused, keyboardTab.pressed, keyboardTab.outline, keyboardTab.input], [true, 'false', 'solid', 'keyboard'])
     await pressExplorerKey('ArrowLeft', 37)
+    await until(inCodeEditor, 'Keyboard tab activation returns the cursor to the editor')
     const arrowTab = await fileTabPaint('scroll-fixture.txt')
-    assert.deepEqual([arrowTab.focused, arrowTab.pressed, arrowTab.outline, arrowTab.top], [true, 'true', 'solid', pointerTab.top])
+    assert.deepEqual([arrowTab.focused, arrowTab.pressed, arrowTab.outline, arrowTab.top], [false, 'true', 'none', pointerTab.top])
     await click('Close .ENV.local')
     await inlineRename('.env')
     assert.deepEqual(await renameSelection(), ['.env', 0, 4], 'A lone dotfile name has no separate extension')
@@ -2667,14 +3225,7 @@ app.whenReady().then(async () => {
     await until(previewHas('recycle'), 'Recycle fixture should open as a clean tab')
     await contextMenu('recycle-me.txt')
     await menuAction('Delete')
-    assert.ok(await dialogTextHas('recycle-me.txt'))
-    assert.ok(await dialogTextHas('Windows Recycle Bin'))
-    await clickText('dialog[open] button', 'Cancel')
-    assert.deepEqual(simulatedRecycles, [])
-    assert.ok(existsSync(path.join(alpha, 'src/recycle-me.txt')))
-    await js(`(${explorerRow('recycle-me.txt')}).focus()`)
-    await pressExplorerKey('Delete', 46)
-    assert.equal(await js("Boolean(document.querySelector('dialog[open]'))"), false, 'Delete skips the confirmation')
+    assert.equal(await js("Boolean(document.querySelector('dialog[open]'))"), false, 'Context-menu Delete skips confirmation')
     await until(`!(${hasExplorerText('recycle-me.txt')})`, 'Successful recycle updates Explorer')
     assert.deepEqual(simulatedRecycles, ['recycle-me.txt'])
     await until("!document.querySelector('[aria-label=\"Close recycle-me.txt\"]')", 'Only a confirmed successful recycle closes the tab')
@@ -2682,29 +3233,31 @@ app.whenReady().then(async () => {
 
     await openProjectFile('recycle-refused.txt')
     await contextMenu('recycle-refused.txt')
+    const beforeRefusal = explorerReplyCount('recycle-file')
     await menuAction('Delete')
-    await clickText('dialog[open] button', 'Move to Recycle Bin')
-    await until("document.querySelector('dialog[open] [role=alert]')?.innerText.includes('No permanent deletion')", 'Recycle refusal must fail without fallback')
+    assert.match((await waitForExplorerReply('recycle-file', beforeRefusal)).message, /No permanent deletion/)
     assert.ok(existsSync(path.join(alpha, 'src/recycle-refused.txt')))
     assert.ok(await js("!!document.querySelector('[aria-label=\"Close recycle-refused.txt\"]')"))
-    await clickText('dialog[open] button', 'Cancel')
     await click('Close recycle-refused.txt')
     await contextMenu('recycle-stale.txt')
+    const beforeStale = explorerReplyCount('recycle-file')
+    delayRecycle = true
     await menuAction('Delete')
-    await wait(250)
-    writeFileSync(path.join(alpha, 'src/recycle-stale.txt'), 'external change after the confirmation opened')
-    await clickText('dialog[open] button', 'Move to Recycle Bin')
-    await until("document.querySelector('dialog[open] [role=alert]')?.innerText.includes('selected file changed')", 'Changed identity or contents must be rejected before calling recycle')
+    for (let attempt = 0; !releaseRecycle && attempt < 50; attempt++) await wait(20)
+    assert.ok(releaseRecycle, 'Recycle request captured the file before the external edit')
+    writeFileSync(path.join(alpha, 'src/recycle-stale.txt'), 'external change after delete started')
+    releaseRecycle()
+    assert.match((await waitForExplorerReply('recycle-file', beforeStale)).message, /selected file changed/i)
     assert.deepEqual(simulatedRecycles, ['recycle-me.txt', 'recycle-refused.txt'])
-    assert.equal(readFileSync(path.join(alpha, 'src/recycle-stale.txt'), 'utf8'), 'external change after the confirmation opened')
-    await clickText('dialog[open] button', 'Cancel')
+    assert.equal(readFileSync(path.join(alpha, 'src/recycle-stale.txt'), 'utf8'), 'external change after delete started')
 
     await contextMenu('main.ts')
     await menuAction('Copy')
     await contextMenu('transfer-target', true)
     await menuAction('Paste')
     const copied = path.join(alpha, 'transfer-target/main.ts')
-    await until("document.body.innerText.includes('Copied main.ts to transfer-target')", 'Copy should finish')
+    await untilDisk(copied, 'const answer = 42;', 'Copy should finish without a success message')
+    assert.ok(!await js("document.body.innerText.includes('Copied main.ts')"))
     assert.equal(readFileSync(copied, 'utf8'), 'const answer = 42;')
     await explorerShortcut('transfer-target', 'v')
     await until("document.querySelector('dialog[open]')?.innerText.includes('already exists')", 'A name collision must refuse overwrite')
@@ -2719,14 +3272,18 @@ app.whenReady().then(async () => {
     await openProjectFile('move-me.txt')
     await until(previewHas('destination'), 'Open the file before moving it')
     const moved = path.join(alpha, 'transfer-target/move-me.txt')
+    const beforeCollision = explorerReplyCount('transfer')
     await dropOnFolder('main.ts', 'transfer-target')
-    await until("document.body.innerText.includes('Could not move main.ts') && document.body.innerText.includes('already exists')",
-      'A conflicting drop reports the failure without replacing either file')
+    assert.match((await waitForExplorerReply('transfer', beforeCollision)).message, /already exists/i,
+      'A conflicting drop never replaces either file')
     assert.equal(readFileSync(copied, 'utf8'), 'const answer = 42;')
     assert.equal(readFileSync(path.join(alpha, 'src/main.ts'), 'utf8'), 'const answer = 42;')
-    assert.ok(!await js("document.querySelector('dialog[open]')"), 'A conflicting drop reports its error inline')
+    assert.ok(!await js("document.querySelector('dialog[open]')"), 'A conflicting drop stays quiet')
+    const beforeMove = explorerReplyCount('transfer')
     await dropOnFolder('move-me.txt', 'transfer-target')
-    await until("document.body.innerText.includes('Moved move-me.txt to transfer-target')", 'Drop moves the file immediately')
+    assert.ok((await waitForExplorerReply('transfer', beforeMove)).ok, 'The move finishes before checking source removal')
+    await untilDisk(moved, 'drag destination fixture', 'Drop moves the file immediately')
+    assert.ok(!await js("document.body.innerText.includes('Moved move-me.txt to transfer-target')"), 'Successful drops do not show a notification')
     assert.ok(!await js("document.querySelector('dialog[open]')"), 'A successful drop has no dialog')
     assert.equal(readFileSync(moved, 'utf8'), 'drag destination fixture')
     assert.ok(!existsSync(path.join(alpha, 'src/move-me.txt')))
@@ -3063,6 +3620,7 @@ app.whenReady().then(async () => {
     await until(hasExplorerText('rename-stale.txt'), 'Returning to Alpha keeps the original file')
     await inlineRename('rename-stale.txt')
     await type('File name', 'submitted-across-projects.md')
+    const beforeBackgroundRename = explorerReplyCount('rename-file')
     releaseRename = undefined
     delayRename = true
     await pressExplorerKey('Enter', 13)
@@ -3077,10 +3635,10 @@ app.whenReady().then(async () => {
     writeFileSync(path.join(alpha, 'src/rename-stale.txt'), 'external change after switching projects')
     releaseRename()
     await switchProject('Beta', 'Alpha')
-    await until(`[...document.querySelectorAll('[role=status]')].some(item => item.innerText.includes('selected file changed'))`,
-      'A guarded rename failure remains visible in its project after switching away')
+    assert.match((await waitForExplorerReply('rename-file', beforeBackgroundRename)).message, /selected file changed/i,
+      'A guarded rename still refuses to overwrite an externally changed file after switching away')
     assert.ok(!existsSync(path.join(alpha, 'src/submitted-across-projects.md')))
-    await clickText('button', 'Dismiss')
+    assert.ok(!await js("document.querySelector('[aria-label=\"Explorer background\"] [role=status]')"))
     await selectView('Chat View', 'chat')
     assert.ok(await js("!document.querySelector('nav[aria-label=\"Workspace activity\"]')"))
     assert.ok(await js("document.querySelector('textarea[aria-label=\"Message\"]').getClientRects().length > 0"))

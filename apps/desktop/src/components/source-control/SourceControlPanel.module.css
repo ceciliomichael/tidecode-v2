@@ -130,6 +130,19 @@
 .fileRow:hover, .fileRow:focus-within, .historyRow:hover { background: var(--ss-hover); }
 .fileHint.fileHint { display: flex; flex: 1; min-width: 0; }
 .fileHint > span:first-child { flex: 1; min-width: 0; }
+.files .fileHint.fileHint > [role="tooltip"][data-ss-floating][popover],
+.actionHint.actionHint > [role="tooltip"][data-ss-floating][popover] {
+  max-width: min(520px, var(--ss-floating-width, calc(100vw - 16px)));
+}
+.discardConfirm.discardConfirm {
+  border-color: transparent;
+  box-shadow: none;
+}
+.discardConfirm.discardConfirm:hover:not(:disabled) {
+  --button-background: color-mix(in srgb, var(--ss-red-bg), var(--ss-red) 10%);
+  box-shadow: none;
+}
+.discardConfirm:focus-visible { outline: 2px solid var(--ss-focus); outline-offset: 2px; }
 .fileRow .fileSelect { padding-inline-end: 32px; }
 .fileRow:has(.fileActions) .fileSelect { padding-inline-end: 56px; }
 .fileRow:has(.fileActions > :nth-child(2)) .fileSelect { padding-inline-end: 84px; }
@@ -160,7 +173,15 @@
 .fileStatus[data-status="R"] { color: var(--ss-accent); }
 .fileStatus[data-status="U"] { color: var(--ss-red); }
 .iconButton.iconButton { min-height: 26px; height: 26px; width: 26px; }
-.resize { flex: 0 0 4px; cursor: row-resize; touch-action: none; }
+.resize {
+  flex: 0 0 4px;
+  margin-block: -2px;
+  margin-inline-end: 8px;
+  position: relative;
+  z-index: 1;
+  cursor: row-resize;
+  touch-action: none;
+}
 .resize:focus-visible { outline: 1px solid var(--ss-accent); outline-offset: -1px; }
 .historyHeader { border-block-start: 1px solid var(--ss-line); padding-inline-end: 8px; }
 .history[data-open="true"] > .historyHeader,

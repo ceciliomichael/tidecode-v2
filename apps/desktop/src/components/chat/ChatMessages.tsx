@@ -45,7 +45,7 @@ export function ChatMessages({ messages, emptyStateFolderName }: ChatMessagesPro
   }
 
   return (
-    <section ref={scrollArea} className={styles.scrollArea} aria-label="Conversation" onClick={navigateFragment}>
+    <section ref={scrollArea} className={styles.scrollArea} data-workspace-edge-fade aria-label="Conversation" onClick={navigateFragment}>
       {messages.length === 0 ? (
         emptyStateFolderName !== undefined ? (
           <div className={styles.editorEmpty}>

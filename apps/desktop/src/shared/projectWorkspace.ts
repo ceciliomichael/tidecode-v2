@@ -31,6 +31,12 @@ export interface WorkspaceEntry {
   kind: 'directory' | 'file'
 }
 
+const directoryCollator = new Intl.Collator()
+export function compareWorkspaceEntries(a: WorkspaceEntry, b: WorkspaceEntry) {
+  if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
+  return directoryCollator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
 export const directoryPageSize = 512
 
 export interface DirectoryListing {
@@ -129,11 +135,14 @@ export interface ProjectWorkspaceBridge {
   onProjectChange: (receive: (update: ProjectWatchUpdate) => void) => () => void
   captureFile: (projectId: string, relativePath: string, slot: 'clipboard' | 'drag' | 'mutation') => Promise<WorkspaceResult<ProjectTransferSource>>
   transferFile: (projectId: string, token: string, directory: string, move: boolean) => Promise<WorkspaceResult<string>>
+  importDroppedEntries: (projectId: string, directory: string, files: File[]) => Promise<WorkspaceResult<number>>
   copyPath: (projectId: string, relativePath: string, relative: boolean) => Promise<WorkspaceResult<void>>
-  captureFolder: (projectId: string, relativePath: string) => Promise<WorkspaceResult<ProjectTransferSource>>
+  captureFolder: (projectId: string, relativePath: string, slot?: 'mutation' | 'clipboard') => Promise<WorkspaceResult<ProjectTransferSource>>
   renameFolder: (projectId: string, token: string, basename: string) => Promise<WorkspaceResult<string>>
+  moveFolder: (projectId: string, token: string, directory: string) => Promise<WorkspaceResult<string>>
   renameFile: (projectId: string, token: string, basename: string) => Promise<WorkspaceResult<string>>
   recycleFile: (projectId: string, token: string, confirmedName: string) => Promise<WorkspaceResult<void>>
+  undoRecycleFile: (projectId: string) => Promise<WorkspaceResult<string>>
   createEntry: (projectId: string, parent: string, name: string, folder: boolean) => Promise<WorkspaceResult<string>>
   readImage: (projectId: string, relativePath: string) => Promise<WorkspaceResult<ProjectImage>>
   readDocument: (projectId: string, relativePath: string, purpose?: 'editor-preview') => Promise<WorkspaceResult<ProjectDocument>>

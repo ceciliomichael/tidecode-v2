@@ -131,6 +131,47 @@ body {
   overflow: hidden;
 }
 
+/* Native scroll areas get both edge cues without scroll listeners or overlays. */
+@property --workspace-edge-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --workspace-edge-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes workspace-edge-top {
+  from { --workspace-edge-top: 0px; }
+  to { --workspace-edge-top: 12px; }
+}
+@keyframes workspace-edge-bottom {
+  from { --workspace-edge-bottom: 12px; }
+  to { --workspace-edge-bottom: 0px; }
+}
+@supports (animation-timeline: scroll(self block)) {
+  @media (forced-colors: none) {
+    [data-workspace-edge-fade], [data-workspace-fade-tree] > [data-empty="false"] {
+      animation: workspace-edge-top linear both, workspace-edge-bottom linear both;
+      animation-timeline: scroll(self block), scroll(self block);
+      animation-range: 0px 12px, calc(100% - 12px) 100%;
+    }
+    [data-workspace-edge-fade] {
+      mask-image: linear-gradient(to bottom, transparent, #000 var(--workspace-edge-top),
+        #000 calc(100% - var(--workspace-edge-bottom)), transparent), linear-gradient(#000, #000);
+      mask-size: 100% 100%, 8px 100%;
+      mask-repeat: no-repeat;
+      mask-position: center, right;
+    }
+    [data-workspace-fade-tree] > [data-empty="false"] {
+      /* Soften the rows, not the surface behind them. No unmasked gutter seam. */
+      mask-image: linear-gradient(to bottom, #0006, #000 var(--workspace-edge-top),
+        #000 calc(100% - var(--workspace-edge-bottom)), #0006);
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --workspace-motion: 0ms;

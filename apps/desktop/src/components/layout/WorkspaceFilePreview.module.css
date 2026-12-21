@@ -6,20 +6,6 @@
   min-width: 0;
   background: var(--ss-panel);
 }
-.frame::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 24px;
-  z-index: 1;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--ss-panel) 88%, transparent);
-  backdrop-filter: blur(5px);
-  mask-image: linear-gradient(to bottom, black, transparent);
-}
-@media (forced-colors: active) {
-  .frame::before { display: none; }
-}
 .markdown {
   flex: 1;
   min-height: 0;

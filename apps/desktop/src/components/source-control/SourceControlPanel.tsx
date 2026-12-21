@@ -22,10 +22,11 @@ import commitStyles from './CommitDialog.module.css'
 
 const statusNames = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', U: 'Conflicted' }
 
-function Action({ label, onClick, children, disabled, className }: {
-  label: string; onClick: () => void; children: ReactNode; disabled?: boolean; className?: string
+function Action({ label, onClick, children, disabled, className, wideHint }: {
+  label: string; onClick: () => void; children: ReactNode; disabled?: boolean; className?: string; wideHint?: boolean
 }) {
-  return <Tooltip content={label} side="left" className={className}>
+  return <Tooltip content={label} side={wideHint ? 'right' : 'left'}
+    className={[className, wideHint && styles.actionHint].filter(Boolean).join(' ')}>
     <IconButton label={label} size="sm" variant="ghost" className={styles.iconButton} disabled={disabled} onClick={onClick}>
       {children}
     </IconButton>
@@ -171,14 +172,14 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
           </span>
         </button>
         <button type="button" className={styles.textAction} disabled={busy || repo?.limited} onClick={() => toggleStage(listed, !isStaged)}>{bulkLabel}</button>
-        {!isStaged && <Action label="Discard working changes" className={styles.bulkDiscard} disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
+        {!isStaged && <Action label="Discard working changes" className={styles.bulkDiscard} wideHint disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
           onClick={() => void reviewDiscard(listed)}><Undo2 size={13} /></Action>}
       </div>
       <div id={listId} hidden={!open}>
         {listed.map(file => <FileRow key={file.path} file={file} open={() => openDiff({ kind: isStaged ? 'staged' : 'unstaged', path: file.path })} actions={
           <>
-            {!isStaged && <Action label={'Discard ' + file.path} disabled={busy || file.status === 'U'} onClick={() => void reviewDiscard([file])}><Undo2 size={13} /></Action>}
-            <Action label={(isStaged ? 'Unstage ' : 'Stage ') + file.path} disabled={busy} onClick={() => toggleStage([file], !isStaged)}>
+            {!isStaged && <Action label={'Discard ' + file.path} wideHint disabled={busy || file.status === 'U'} onClick={() => void reviewDiscard([file])}><Undo2 size={13} /></Action>}
+            <Action label={(isStaged ? 'Unstage ' : 'Stage ') + file.path} wideHint disabled={busy} onClick={() => toggleStage([file], !isStaged)}>
               {isStaged ? <Minus size={14} /> : <Plus size={14} />}
             </Action>
           </>
@@ -223,7 +224,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
               <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
             </div>
           </div>
-          {repo && <div className={styles.files}>
+          {repo && <div className={styles.files} data-workspace-edge-fade>
             {fileSection(true)}
             {fileSection(false)}
             {!stagedFiles.length && !unstagedFiles.length && <p className={styles.clean}>No changes to commit.</p>}
@@ -263,7 +264,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
             }}><LocateFixed size={13} /></Action>
           </div>
         </div>
-        <div id={baseId + '-history'} className={styles.historyList} hidden={!historyOpen}>
+        <div id={baseId + '-history'} className={styles.historyList} data-workspace-edge-fade hidden={!historyOpen}>
           {repo && !rows.length && <p className={styles.clean}>No commits yet.</p>}
           {rows.map(row => {
             const { commit, outgoing } = row
@@ -297,11 +298,11 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
     {advancedOpen && <CommitDialog fileCount={canCommit ? stagedFiles.length : 0} message={message} busy={busy}
       canPush={!!repo?.hasRemote} canOpenPullRequest={!!repo?.canOpenPullRequest} notice={notice}
       onClose={() => setAdvancedOpen(false)} onCommit={commit} />}
-    <Dialog open={!!discard} onOpenChange={open => { if (!open) setDiscard(undefined) }} title="Discard working changes?" size="sm"
+    <Dialog open={!!discard} onOpenChange={open => { if (!open) setDiscard(undefined) }} title="Discard working changes?" size="sm" role="alertdialog" hideClose
       description={discard ? 'This discards working changes in ' + discard.paths.length +
         (discard.paths.length === 1 ? ' file.' : ' files.') + ' Staged changes stay intact. Untracked files go to the Recycle Bin.' : undefined}
-      actions={<><Button variant="ghost" onClick={() => setDiscard(undefined)}>Cancel</Button>
-        <Button variant="destructive" disabled={!discard || busy} onClick={() => {
+      actions={<><Button variant="ghost" autoFocus onClick={() => setDiscard(undefined)}>Cancel</Button>
+        <Button variant="destructive" className={styles.discardConfirm} disabled={!discard || busy} onClick={() => {
           if (!discard) return
           void execute({ kind: 'discard', ...discard })
           setDiscard(undefined)

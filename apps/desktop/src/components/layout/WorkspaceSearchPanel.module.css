@@ -59,7 +59,8 @@
   font-size: var(--ss-font-size-small);
 }
 .results { flex: 1; min-height: 0; overflow: auto; }
-.group, .match {
+.group { display: block; cursor: pointer; }
+.groupContent, .match {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -95,11 +96,14 @@ details:not([open]) .chevron { rotate: -90deg; }
 }
 .line, .snippet { display: block; line-height: inherit; }
 .line { font-variant-numeric: tabular-nums; }
-.matchTooltip.matchTooltip { display: block; }
+.rowTooltip.rowTooltip, .rowTooltip > span:first-child { display: block; width: 100%; }
 .matchTooltip.matchTooltip > [role="tooltip"][data-ss-floating][popover] {
   max-width: min(680px, var(--ss-floating-width, calc(100vw - 32px)));
 }
-.tooltipLine { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tooltipLine, .tooltipPath { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tooltipLine { display: block; }
+/* Long code tokens can fill the line instead of wrapping early at a hyphen. */
+.tooltipLongToken { word-break: break-all; }
 .snippet mark {
   font: inherit;
   vertical-align: baseline;

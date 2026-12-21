@@ -6,7 +6,7 @@ import { ProjectGitReader } from './projectGitReader'
 
 export function useProjectGit(projectId?: string, onBranchRead?: (id: string, name: string | null) => void, sharedReader?: ProjectGitReader) {
   const reader = useMemo(() => sharedReader ?? (projectId ? new ProjectGitReader(projectId) : undefined), [projectId, sharedReader])
-  const [snapshot, setSnapshot] = useState<GitSnapshot>(() => reader?.snapshot)
+  const [snapshot, setSnapshot] = useState<GitSnapshot | undefined>(() => reader?.snapshot)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const inAction = useRef(false)

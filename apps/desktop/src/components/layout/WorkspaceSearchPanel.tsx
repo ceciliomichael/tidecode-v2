@@ -229,22 +229,27 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
         groups.size + (groups.size === 1 ? ' file' : ' files'))}
       {result?.ok && result.value.limited && ' Search limit reached; try a more specific term.'}
     </p>
-    <div className={styles.results}>
+    <div className={styles.results} data-workspace-edge-fade>
       {[...groups].sort(([a], [b]) => a.localeCompare(b)).map(([path, matches]) => {
         const slash = path.lastIndexOf('/')
         const name = path.slice(slash + 1)
         const folder = slash < 0 ? '' : path.slice(0, slash)
         return <details key={path} open>
-          <summary title={path} className={styles.group}>
-            <ChevronDown size={14} className={styles.chevron} aria-hidden="true" />
-            <WorkspaceFileIcon filename={name} />
-            <span className={styles.name}>{name}</span>
-            {folder && <span className={styles.folder}>{folder}</span>}
-            <span className={styles.count}>{matches.length}</span>
+          <summary className={styles.group}>
+            <Tooltip className={styles.rowTooltip} side="right" content={<span className={styles.tooltipPath}>{path}</span>}>
+              <span className={styles.groupContent} tabIndex={-1}>
+                <ChevronDown size={14} className={styles.chevron} aria-hidden="true" />
+                <WorkspaceFileIcon filename={name} />
+                <span className={styles.name}>{name}</span>
+                {folder && <span className={styles.folder}>{folder}</span>}
+                <span className={styles.count}>{matches.length}</span>
+              </span>
+            </Tooltip>
           </summary>
-          {matches.map(match => <Tooltip key={match.line + ':' + match.column} className={styles.matchTooltip}
+          {matches.map(match => <Tooltip key={match.line + ':' + match.column} className={styles.rowTooltip + ' ' + styles.matchTooltip}
             side="right" align="start" content={<code className={styles.tooltipLine}>
-              {(match.before + match.match + match.after).trimStart()}
+              {(match.before + match.match + match.after).trimStart().split(/(\S{48,})/u)
+                .map((part, index) => index % 2 ? <span key={index} className={styles.tooltipLongToken}>{part}</span> : part)}
             </code>}>
             <button type="button" className={styles.match} aria-current={current === match || undefined} disabled={busy} onClick={() => openMatch(match)}
               aria-label={path + ', line ' + match.line + ', column ' + match.column + ': ' + match.match}>

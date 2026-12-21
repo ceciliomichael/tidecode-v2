@@ -25,7 +25,7 @@ interface ContextSwitch {
 export default function App() {
   const appSettings = useAppSettings()
   const startup = useWorkspaceStartup(window.tidecodeProjects)
-  if (!startup) return <WorkspaceShell sidebar={null} compact><p role="status">Opening workspace.</p></WorkspaceShell>
+  if (!startup) return <main aria-busy="true" />
   return <AppWorkspace startup={startup} {...appSettings} />
 }
 

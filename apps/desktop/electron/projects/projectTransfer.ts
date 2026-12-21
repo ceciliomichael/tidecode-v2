@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
-import { link, lstat, mkdtemp, open, rename, rmdir, unlink, type FileHandle } from 'node:fs/promises'
+import { copyFile, cp, link, lstat, mkdtemp, open, realpath, rename, rm, rmdir, unlink, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { inspectProjectTarget, parseProjectReference, sameEntry, WorkspaceAccessError } from './projectFilesystem'
+import { hideActiveSaveStage, inspectProjectTarget, parseProjectReference, sameEntry, WorkspaceAccessError } from './projectFilesystem'
 
 interface CapturedFile {
   parts: string[]
@@ -61,11 +62,21 @@ export function folderRenameDestination(source: CapturedFile, basename: unknown)
   return [...source.parts.slice(0, -1), name].join('/')
 }
 
-export async function renameProjectFolder(root: string, source: CapturedFile, destination: string) {
+async function moveDirectoryWithoutReplacing(from: string, to: string) {
   const windows = process.env.SystemRoot
   if (process.platform !== 'win32' || !windows || !path.win32.isAbsolute(windows)) {
-    throw new WorkspaceAccessError('A safe folder rename is only available on Windows.')
+    throw new WorkspaceAccessError('This operation is only available on Windows.')
   }
+  const powershell = path.win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  // Directory.Move fails instead of replacing a racing destination directory.
+  await runExecutable(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference = 'Stop'; [System.IO.Directory]::Move($env:TIDECODE_RENAME_FROM, $env:TIDECODE_RENAME_TO)"], {
+    env: { ...process.env, TIDECODE_RENAME_FROM: from, TIDECODE_RENAME_TO: to },
+    windowsHide: true, timeout: 8000, maxBuffer: 4096,
+  })
+}
+
+export async function renameProjectFolder(root: string, source: CapturedFile, destination: string) {
   const original = await inspectProjectTarget(root, source.parts)
   if (!original.info.isDirectory() || !sameEntry(source.info, original.info)) {
     throw new WorkspaceAccessError('The selected folder changed. Select it again and retry.')
@@ -73,15 +84,8 @@ export async function renameProjectFolder(root: string, source: CapturedFile, de
   const parts = parseProjectReference(destination)
   const parent = await inspectProjectTarget(root, parts.slice(0, -1))
   const target = path.join(parent.target, parts.at(-1)!)
-  const powershell = path.win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   try {
-    // Directory.Move provides a no-overwrite operation, even when the
-    // destination appears after the rename was requested.
-    await runExecutable(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      "$ErrorActionPreference = 'Stop'; [System.IO.Directory]::Move($env:TIDECODE_RENAME_FROM, $env:TIDECODE_RENAME_TO)"], {
-      env: { ...process.env, TIDECODE_RENAME_FROM: original.target, TIDECODE_RENAME_TO: target },
-      windowsHide: true, timeout: 8000, maxBuffer: 4096,
-    })
+    await moveDirectoryWithoutReplacing(original.target, target)
   } catch {
     const current = await inspectProjectTarget(root, parts).catch(() => undefined)
     // A helper interrupted after Windows completed the operation still has
@@ -106,6 +110,85 @@ async function makeStage(root: string, container: string, identity: Stats) {
 }
 
 type Stage = Awaited<ReturnType<typeof makeStage>>
+
+async function inspectDroppedPath(source: string) {
+  const info = await lstat(source)
+  if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()) || path.relative(source, await realpath(source))) {
+    throw new WorkspaceAccessError('Links and special files cannot be imported into Explorer.')
+  }
+  return info
+}
+
+export async function importDroppedEntries(root: string, directory: unknown, input: unknown) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 128 ||
+      !input.every(source => typeof source === 'string' && source.length <= 4096 && path.isAbsolute(source))) {
+    throw new WorkspaceAccessError('Drop up to 128 items from Windows File Explorer.')
+  }
+  const parts = parseProjectReference(directory)
+  const target = await inspectProjectTarget(root, parts)
+  if (!target.info.isDirectory()) throw new WorkspaceAccessError('Choose a destination folder.')
+
+  let copied = 0
+  for (const source of new Set<string>(input.map(source => path.normalize(source)))) {
+    try {
+      const info = await inspectDroppedPath(source)
+      const basename = path.basename(source)
+      if (parseProjectReference(basename).length !== 1) throw new WorkspaceAccessError('The dropped item has no usable name.')
+      if (info.isDirectory()) {
+        const relative = path.relative(source, target.target)
+        if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+          throw new WorkspaceAccessError('A folder cannot be copied into itself.')
+        }
+      }
+      const stage = await makeStage(root, target.target, target.info)
+      const showStage = hideActiveSaveStage(stage.directory)
+      try {
+        await cp(source, stage.file, {
+          recursive: info.isDirectory(), dereference: false, force: false, errorOnExist: true,
+          filter: async candidate => {
+            if (parseProjectReference(path.basename(candidate)).length !== 1) {
+              throw new WorkspaceAccessError('The dropped item contains an unsupported name.')
+            }
+            const current = await inspectDroppedPath(candidate)
+            if (candidate === source && !sameEntry(info, current)) throw changedSource()
+            return true
+          },
+        })
+        const staged = await stagedFile(root, stage)
+        const suffix = info.isDirectory() ? '' : path.extname(basename)
+        const base = suffix ? basename.slice(0, -suffix.length) : basename
+        for (let attempt = 0; ; attempt++) {
+          if (attempt === 1000) throw new WorkspaceAccessError('Could not find an unused copy name.')
+          const name = attempt === 0 ? basename : base + (attempt === 1 ? ' copy' : ' copy ' + attempt) + suffix
+          if (parseProjectReference(name).length !== 1) throw new WorkspaceAccessError('The copy name is invalid.')
+          const final = path.join(target.target, name)
+          const parent = await inspectProjectTarget(root, parts)
+          if (!sameEntry(target.info, parent.info)) throw new WorkspaceAccessError('The destination folder changed.')
+          try {
+            if (info.isDirectory()) await moveDirectoryWithoutReplacing(staged.target, final)
+            else await link(staged.target, final)
+            break
+          } catch (error) {
+            const existing = await lstat(final).catch(() => undefined)
+            if (existing && sameEntry(existing, staged.info)) break
+            if (!existing) throw error
+          }
+        }
+        copied++
+      } finally {
+        try {
+          const verified = await inspectProjectTarget(root, stage.parts)
+          if (sameEntry(stage.identity, verified.info)) await rm(verified.target, { recursive: true, force: true })
+        } catch { /* Never clean up a staging directory after its identity changed. */ }
+        showStage()
+      }
+    } catch (error) {
+      if (!copied) throw error
+      throw new WorkspaceAccessError('Copied ' + copied + ' item(s) before an import failed. Existing items were not replaced.')
+    }
+  }
+  return copied
+}
 
 async function stagedFile(root: string, stage: Stage) {
   const folder = await inspectProjectTarget(root, stage.parts)
@@ -212,42 +295,246 @@ export async function renameProjectFile(root: string, source: CapturedFile, base
   }
 }
 
-async function requireFixedWindowsVolume(target: string) {
-  const unavailable = () => new WorkspaceAccessError('This location cannot be safely moved to the Windows Recycle Bin. No file was permanently deleted.')
-  const drive = path.win32.parse(target).root
-  const windows = process.env.SystemRoot
-  if (process.platform !== 'win32' || !/^[a-z]:\\$/i.test(drive) || !windows || !path.win32.isAbsolute(windows)) throw unavailable()
-  const powershell = path.win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  try {
-    // DriveInfo uses Windows GetDriveType and distinguishes mapped remote drives
-    // from local fixed disks. The verified drive is data, never script content.
-    const { stdout } = await runExecutable(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      '[int]([System.IO.DriveInfo]::new($env:TIDECODE_RECYCLE_DRIVE).DriveType)'], {
-      env: { ...process.env, TIDECODE_RECYCLE_DRIVE: drive }, windowsHide: true, timeout: 4000, maxBuffer: 4096,
-    })
-    if (stdout.trim() !== '3') throw unavailable()
-  } catch { throw unavailable() }
+function requireRecyclable(target: string) {
+  if (process.platform !== 'win32' || !/^[a-z]:\\$/i.test(path.win32.parse(target).root)) {
+    throw new WorkspaceAccessError('This location cannot be safely moved to the Windows Recycle Bin. No file was permanently deleted.')
+  }
 }
 
-export async function recycleProjectFile(root: string, source: CapturedFile, recycle: (filename: string) => Promise<void>) {
-  const requested = await verifyCaptured(root, source)
-  await requireFixedWindowsVolume(requested.target)
-  const confirmed = await verifyCaptured(root, source)
-  if (requested.target !== confirmed.target) throw changedEntry()
+async function recycleVerifiedFile(target: string, recycle: (filename: string) => Promise<void>) {
   try {
-    // Electron's Windows trash operation aborts when recycling isn't possible.
+    // Electron's Windows PreDeleteItem sink aborts when the shell doesn't
+    // offer TSF_DELETE_RECYCLE_IF_POSSIBLE, on any drive type. No preflight
+    // subprocess is needed to enforce Recycle Bin-only behavior.
     // Never retry with a destructive operation on this path.
-    await recycle(confirmed.target)
+    await recycle(target)
   } catch {
     throw new WorkspaceAccessError('Windows could not move the file to the Recycle Bin. No permanent deletion was attempted.')
   }
   try {
-    await lstat(confirmed.target)
+    await lstat(target)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw error
   }
   throw new WorkspaceAccessError('The original path still exists or was recreated. TideCode did not try to remove it again.')
+}
+
+export async function recycleProjectFile(root: string, source: CapturedFile, recycle: (filename: string) => Promise<void>) {
+  const current = await verifyCaptured(root, source)
+  requireRecyclable(current.target)
+  await recycleVerifiedFile(current.target, recycle)
+}
+
+type RecycleBackup = { name: string; info: Stats }
+type RecycleUndo = { root: string; parts: string[]; parent: Stats; backup: RecycleBackup }
+
+const maxRecycleUndoEntries = 8
+const maxRecycleUndoBytes = 32 * 1024 * 1024
+
+export function createRecycleUndoStore(home: string) {
+  const history = new Map<string, RecycleUndo>()
+  const owned = new Map<string, Stats>()
+  const preparing = new Set<Promise<unknown>>()
+  let directory: Promise<{ target: string; info: Stats }> | undefined
+  let closed = false
+
+  function storage() {
+    if (!directory) {
+      const pending = (async () => {
+        // Use the current user's existing TideCode profile, not a shared temp
+        // directory or a path inside the selected project.
+        const profile = await inspectProjectTarget(await realpath(home), ['.tidecode', 'v2'])
+        const target = await mkdtemp(path.join(profile.target, '.recycle-undo-'))
+        return inspectProjectTarget(profile.target, [path.basename(target)])
+      })()
+      directory = pending
+      void pending.catch(() => { if (directory === pending) directory = undefined })
+    }
+    return directory
+  }
+
+  async function verifiedStorage() {
+    const saved = await storage()
+    const current = await inspectProjectTarget(saved.target, [])
+    if (!sameEntry(saved.info, current.info)) throw changedEntry()
+    return current
+  }
+
+  async function readBackup(name: string) {
+    const folder = await verifiedStorage()
+    const file = await inspectProjectTarget(folder.target, [name])
+    const identity = owned.get(name)
+    if (!identity || !file.info.isFile() || !sameEntry(identity, file.info)) throw changedEntry()
+    return file
+  }
+
+  async function removeBackup(name: string) {
+    if (!owned.has(name)) return
+    try {
+      const file = await readBackup(name)
+      await unlink(file.target)
+      owned.delete(name)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') owned.delete(name)
+      // Keep failed removals counted against the cap. Never remove a path
+      // that has been replaced or is no longer inside our staging directory.
+    }
+  }
+
+  async function prepareBackup(root: string, source: CapturedFile, target: string) {
+    const folder = await verifiedStorage().catch(() => undefined)
+    if (!folder || closed) return
+    const parent = await inspectProjectTarget(root, source.parts.slice(0, -1))
+    const name = randomUUID()
+    const filename = path.join(folder.target, name)
+    let retained = false
+    try {
+      if (folder.info.dev === source.info.dev && source.info.nlink === 1) {
+        const linked = await link(target, filename).then(() => true, () => false)
+        if (linked) {
+          owned.set(name, source.info)
+          const file = await readBackup(name)
+          // NTFS changes ctime when creating a hard link. Rebase that one
+          // field only after checking the inode, data version and link count.
+          if (!sameVersion(source.info, file.info) || file.info.nlink !== 2) throw changedEntry()
+          retained = true
+          return { parent: parent.info, backup: { name, info: file.info }, expected: file.info }
+        }
+      }
+
+      // A bounded copy also handles another volume or a source that was
+      // already hard-linked. Read only from the verified open file.
+      const input = await open(target, constants.O_RDONLY)
+      try {
+        const before = await input.stat()
+        if (!sameVersion(source.info, before) || before.ctimeMs !== source.info.ctimeMs) throw changedEntry()
+        const output = await open(filename, 'wx', 0o600)
+        try {
+          owned.set(name, await output.stat())
+          await copyBytes(input, output, before.size)
+          const after = await input.stat()
+          if (!sameVersion(before, after) || before.ctimeMs !== after.ctimeMs) throw changedEntry()
+        } finally {
+          await output.close()
+        }
+      } finally {
+        await input.close()
+      }
+      const file = await readBackup(name)
+      if (file.info.size !== source.info.size) throw changedEntry()
+      retained = true
+      return { parent: parent.info, backup: { name, info: file.info }, expected: source.info }
+    } finally {
+      if (!retained) await removeBackup(name)
+    }
+  }
+
+  function stage(root: string, source: CapturedFile, target: string) {
+    if (closed || source.info.size > maxRecycleUndoBytes ||
+        owned.size + preparing.size >= maxRecycleUndoEntries + 3 || preparing.size >= 3) return
+    const task = prepareBackup(root, source, target)
+    preparing.add(task)
+    return task.finally(() => { preparing.delete(task) })
+  }
+
+  function retire(project: string) {
+    const entry = history.get(project)
+    history.delete(project)
+    if (entry) void removeBackup(entry.backup.name)
+  }
+
+  return {
+    last: (project: string) => history.get(project),
+    async recycle(project: string, root: string, source: CapturedFile, recycle: (filename: string) => Promise<void>) {
+      const original = await verifyCaptured(root, source)
+      requireRecyclable(original.target)
+      const pending = stage(root, source, original.target)
+      const staged = await pending?.catch(error => {
+        if (error instanceof WorkspaceAccessError) throw error
+        // Cannot stage on this profile/device: leave ordinary native recycle available.
+        return undefined
+      })
+      let retained = false
+      try {
+        const confirmed = pending ? await verifyCaptured(root, { ...source, info: staged?.expected ?? source.info }) : original
+        await recycleVerifiedFile(confirmed.target, recycle)
+        retire(project)
+        if (!staged || closed) return
+        const file = await readBackup(staged.backup.name).catch(() => undefined)
+        if (!file || !sameVersion(staged.backup.info, file.info) || closed) return
+        if (history.size >= maxRecycleUndoEntries) retire(history.keys().next().value!)
+        history.set(project, { root, parts: source.parts, parent: staged.parent, backup: { name: staged.backup.name, info: file.info } })
+        retained = true
+      } finally {
+        if (!retained && staged) await removeBackup(staged.backup.name)
+      }
+    },
+    async undo(project: string, root: string, entry: RecycleUndo, authorize: () => void) {
+      if (closed || history.get(project) !== entry || entry.root !== root) {
+        throw new WorkspaceAccessError('There is no recent file deletion to undo.')
+      }
+      const backup = entry.backup
+      async function verifiedBackup() {
+        const file = await readBackup(backup.name).catch(() => undefined)
+        if (!file || !sameVersion(backup.info, file.info) || backup.info.ctimeMs !== file.info.ctimeMs) {
+          retire(project)
+          throw new WorkspaceAccessError('The undo copy is no longer available. Check the Windows Recycle Bin.')
+        }
+        return file
+      }
+      const source = await verifiedBackup()
+      const parts = entry.parts.slice(0, -1)
+      const parent = await inspectProjectTarget(root, parts)
+      if (!parent.info.isDirectory() || !sameEntry(entry.parent, parent.info)) {
+        throw new WorkspaceAccessError('The original folder changed. Restore the file from the Windows Recycle Bin.')
+      }
+      const originalPath = path.join(parent.target, entry.parts.at(-1)!)
+      const taken = () => new WorkspaceAccessError('A file or folder with this name already exists. Nothing was overwritten.')
+      try {
+        await lstat(originalPath)
+        throw taken()
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      const temporary = await makeStage(root, parent.target, parent.info)
+      const revealStage = hideActiveSaveStage(temporary.directory)
+      let copied: Stats | undefined
+      try {
+        // The file in the Recycle Bin can still share the backup inode. Stage
+        // a fresh copy so that editing the restored file cannot change it.
+        await copyFile(source.target, temporary.file, constants.COPYFILE_EXCL)
+        const staged = await stagedFile(root, temporary)
+        copied = staged.info
+        await verifiedBackup()
+        const currentParent = await inspectProjectTarget(root, parts)
+        if (!sameEntry(entry.parent, currentParent.info)) throw changedEntry()
+        authorize()
+        if (closed || history.get(project) !== entry) throw changedEntry()
+        try {
+          await link(staged.target, path.join(currentParent.target, entry.parts.at(-1)!))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw taken()
+          throw new WorkspaceAccessError('This folder does not support a safe restore. Use the Windows Recycle Bin.')
+        }
+        history.delete(project)
+        await removeBackup(backup.name)
+        return entry.parts.join('/')
+      } finally {
+        await discardStage(root, temporary, copied)
+        revealStage()
+      }
+    },
+    async dispose() {
+      closed = true
+      history.clear()
+      await Promise.allSettled(preparing)
+      await Promise.allSettled([...owned.keys()].map(removeBackup))
+      if (directory) {
+        try { await rmdir((await verifiedStorage()).target) } catch { /* Leave an unverified or nonempty directory alone. */ }
+      }
+    },
+  }
 }
 
 async function finishMove(root: string, source: CapturedFile, verifyDestination: () => Promise<void>) {

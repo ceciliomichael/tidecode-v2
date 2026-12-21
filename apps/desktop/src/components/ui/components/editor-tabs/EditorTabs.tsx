@@ -10,6 +10,8 @@ import s from "./EditorTabs.module.css";
 export interface EditorTab {
   id: string;
   label: string;
+  /** Style the visible label independently of the icon and tab controls. */
+  labelClassName?: string;
   /** Distinguishes tabs with the same visible label for assistive technology. */
   accessibleLabel?: string;
   icon?: ReactNode;
@@ -105,7 +107,7 @@ export function EditorTabs({
             <span className={s.icon} aria-hidden="true">
               {tab.icon}
             </span>
-            <span className={s.label}>{tab.label}</span>
+            <span className={cx(s.label, tab.labelClassName)}>{tab.label}</span>
           </button>
         );
         return (

@@ -1,13 +1,7 @@
 import { constants, type Stats } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import path from 'node:path'
-import { directoryPageSize as maxDirectoryEntries, type DirectoryListing, type WorkspaceEntry } from '../../src/shared/projectWorkspace'
-
-const collator = new Intl.Collator()
-function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry) {
-  if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
-  return collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-}
+import { compareWorkspaceEntries as compareEntries, directoryPageSize as maxDirectoryEntries, type DirectoryListing, type WorkspaceEntry } from '../../src/shared/projectWorkspace'
 
 // Keep just the two latest moderate-sized paged folders, not open directory handles.
 // A first page always reads live. Continuations reuse a snapshot only while metadata matches.

@@ -209,10 +209,15 @@ function DiffBody({
       b = editor.getModifiedEditor();
     const resize = () =>
       setHeight(Math.max(a.getContentHeight(), b.getContentHeight()));
-    const markScrolled = () => element.toggleAttribute("data-diff-scrolled", b.getScrollTop() > 0);
+    const markScrolled = () => {
+      const top = b.getScrollTop();
+      element.toggleAttribute("data-diff-scrolled", top > 0);
+      element.toggleAttribute("data-diff-scroll-ahead", top + b.getLayoutInfo().height < b.getScrollHeight() - 1);
+    };
     markScrolled();
     const subscriptions = [
       b.onDidScrollChange(markScrolled),
+      b.onDidLayoutChange(markScrolled),
       a.onDidContentSizeChange(resize),
       b.onDidContentSizeChange(resize),
       editor.onDidUpdateDiff(resize),
@@ -229,6 +234,7 @@ function DiffBody({
       models: [original, modified],
       dispose() {
         element.removeAttribute("data-diff-scrolled");
+        element.removeAttribute("data-diff-scroll-ahead");
         subscriptions.forEach((subscription) => subscription.dispose());
         scrollbars.forEach((scroll) => scroll.dispose());
         editor.dispose();

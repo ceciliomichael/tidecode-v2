@@ -18,6 +18,8 @@ export interface FileExplorerNode {
 	label: string;
 	icon?: ReactNode;
 	children?: FileExplorerNode[];
+	/** A non-button inline editor at this position in the tree. */
+	renderInline?: (depth: number) => ReactNode;
 }
 export type FileExplorerRowProps = Pick<
 	ComponentPropsWithoutRef<"button">,
@@ -85,10 +87,15 @@ export function FileExplorer({
 		}
 		return flat;
 	}, [expanded, nodes, virtualRowHeight]);
-	const positions = useMemo(
-		() => new Map(rows.map(({ node }, i) => [node.id, i])),
-		[rows],
-	);
+	const { positions, inlinePositions } = useMemo(() => {
+		const positions = new Map<string, number>();
+		const inlinePositions: number[] = [];
+		rows.forEach(({ node }, index) => {
+			positions.set(node.id, index);
+			if (node.renderInline) inlinePositions.push(index);
+		});
+		return { positions, inlinePositions };
+	}, [rows]);
 	const virtual = rows.length > 128 && virtualRowHeight > 0;
 	useLayoutEffect(() => {
 		const element = list.current;
@@ -153,6 +160,7 @@ export function FileExplorer({
 		depth: number,
 		recursive: boolean,
 	): ReactNode {
+		if (node.renderInline) return <div key={`inline:${node.id}`}>{node.renderInline(depth)}</div>;
 		const folder = node.children !== undefined;
 		const open = expanded.includes(node.id);
 		const {
@@ -220,7 +228,7 @@ export function FileExplorer({
 		// their DOM hosts, even when the user scrolls far away.
 		const keep = new Set(expanded);
 		if (selected !== undefined) keep.add(selected);
-		const visible = new Set<number>();
+		const visible = new Set(inlinePositions);
 		for (let i = start; i < Math.min(rows.length, end); i++) visible.add(i);
 		for (const id of keep) {
 			const index = positions.get(id);

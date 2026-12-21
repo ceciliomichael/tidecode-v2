@@ -44,6 +44,8 @@
 .chatLayout > .terminalSlot { grid-column: 1; grid-row: 3; }
 .chatLayout[data-terminal-maximized="true"] > .terminalSlot { grid-row: 2 / -1; }
 .editorLayout {
+  --workspace-git-modified: #8a5a05;
+  --workspace-git-untracked: #24783f;
   --workspace-panel-header-height: 40px;
   --editor-chrome-surface: var(--ss-panel-2);
   --workspace-file-row-height: 32px;
@@ -56,7 +58,11 @@
   flex: 1; min-width: 0; min-height: 0; overflow: hidden;
   background: var(--ss-panel);
 }
-:global([data-theme="dark"]) .editorLayout { --editor-chrome-surface: var(--ss-panel); }
+:global([data-theme="dark"]) .editorLayout {
+  --editor-chrome-surface: var(--ss-panel);
+  --workspace-git-modified: #e8c56a;
+  --workspace-git-untracked: #8bd6a1;
+}
 .editorLayout[data-navigation-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-width), 50%); }
 .editorLayout[data-chat-open="false"] { grid-template-columns: 48px clamp(180px, var(--editor-sidebar-width), 32vw) 0px minmax(0, 1fr) 0px; }
 .editorLayout[data-navigation-open="false"][data-chat-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) 0px; }
@@ -72,15 +78,17 @@
 .editorLayout > [aria-label="Resize AI chat"] { grid-column: 5; }
 .explorerTree {
   --ss-hover: var(--ss-panel-2);
-  --explorer-selection: color-mix(in srgb, var(--ss-selected) 55%, var(--ss-panel));
+  --explorer-selection: #e9e9e9;
+  background: var(--ss-bg);
 }
+:global([data-theme="dark"]) .explorerTree { --explorer-selection: #303030; }
 .explorerTree > [data-empty="false"] {
   background: var(--ss-bg);
   padding-block-end: var(--workspace-file-row-height);
 }
-.explorerTree:has(.explorerRow:focus, [data-inline-rename]:focus-within),
-[data-explorer-menu-open="true"] .explorerTree {
-  --explorer-selection: var(--ss-selected);
+[data-root-drop-target] .explorerTree,
+[data-root-drop-target] .explorerTree > [data-empty] {
+  background: var(--explorer-drop-fill);
 }
 .explorerTree .explorerRow {
   height: var(--workspace-file-row-height);
@@ -92,8 +100,33 @@
   color: var(--ss-text);
 }
 .explorerTree .explorerRow.explorerSelected {
+  background: transparent;
+}
+.explorerTree .explorerRow.explorerSelected.explorerTabHighlight {
   background: var(--explorer-selection);
   color: var(--ss-text);
+}
+.explorerTree:has(.explorerRow:focus, [data-inline-rename]:focus-within) .explorerRow.explorerSelected,
+[data-explorer-menu-open="true"] .explorerTree .explorerRow.explorerSelected {
+  background: var(--ss-selected);
+  color: var(--ss-text);
+}
+/* SoftSurface file names are the final span; keep the icon and chevron uncolored. */
+.gitModifiedLabel, .explorerRow[data-explorer-git="modified"] > span:last-child { color: var(--workspace-git-modified); }
+.gitUntrackedLabel, .explorerRow[data-explorer-git="untracked"] > span:last-child { color: var(--workspace-git-untracked); }
+.gitPendingLabel { position: relative; color: transparent; }
+.gitPendingLabel::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 8px;
+  translate: 0 -50%;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ss-text) 14%, var(--ss-bg));
+}
+@media (forced-colors: active) {
+  .gitPendingLabel { forced-color-adjust: none; }
+  .gitPendingLabel::after { background: GrayText; }
 }
 /* Native focus-visible can turn on after incidental keys while focus hasn't moved. */
 :global([data-ss-input="pointer"]) .explorerTree .explorerRow:focus-visible,
@@ -120,16 +153,27 @@
 .explorerRow > [data-open] path {
   stroke-width: 1.333333;
 }
-.folderActions {
-  flex: none;
-  border-top: 1px solid var(--ss-line);
-  padding: 4px 8px;
-}
 .explorerRecovery { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-.explorerStatus { margin: 4px; color: var(--ss-muted); font-size: var(--ss-font-size-small); overflow-wrap: anywhere; }
 .navigationHeading { border-bottom: 1px solid var(--ss-line); display: flex; min-height: var(--workspace-panel-header-height); flex: none; align-items: center; justify-content: space-between; padding: 0 12px; font-size: var(--ss-font-size-small); font-weight: var(--ss-weight-medium); color: var(--ss-muted); text-transform: uppercase; letter-spacing: .08em; }
 .history.history { flex: 1; height: 100%; min-height: 0; width: 100%; max-width: none; --sidebar-animation: 0ms; }
 .emptyNavigation { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 16px 12px; }
+.explorerTree > [data-empty="true"]:has(.explorerSkeleton) { background: var(--ss-bg); }
+.explorerSkeleton {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--workspace-file-row-height);
+  padding-inline: 8px;
+  color: var(--ss-muted);
+}
+.explorerSkeleton svg { flex: none; }
+.explorerSkeleton svg[data-open="true"] { transform: rotate(90deg); }
+.explorerSkeleton span {
+  width: min(44%, 112px);
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ss-text) 14%, var(--ss-bg));
+}
 .editor { grid-column: 4; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .diagramPreviewHost { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .editor[data-empty="true"] { position: relative; margin-block-start: -1px; background: var(--ss-panel); }
@@ -219,14 +263,21 @@
 .sourcePane, .editorLayout [data-editor-git-diff] { position: relative; }
 @media (forced-colors: none) {
   .sourcePane:has([data-workspace-scrolled])::after,
-  .editorLayout [data-editor-git-diff]:has([data-diff-scrolled])::after {
+  .editorLayout [data-editor-git-diff]:has([data-diff-scrolled])::after,
+  .sourcePane:has([data-workspace-scroll-ahead])::before,
+  .editorLayout [data-editor-git-diff]:has([data-diff-scroll-ahead])::before {
     content: "";
     position: absolute;
-    inset: 0 0 auto;
+    inset: 0 8px auto 0;
     height: 12px;
     z-index: 2;
     pointer-events: none;
     background: linear-gradient(to bottom, var(--ss-panel), transparent);
+  }
+  .sourcePane:has([data-workspace-scroll-ahead])::before,
+  .editorLayout [data-editor-git-diff]:has([data-diff-scroll-ahead])::before {
+    inset: auto 8px 0 0;
+    background: linear-gradient(to top, var(--ss-panel), transparent);
   }
 }
 .fileBody[hidden] { display: none; }

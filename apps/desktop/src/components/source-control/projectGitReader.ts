@@ -8,18 +8,24 @@ type Read = WorkspaceResult<GitSnapshot>
 export class ProjectGitReader {
   readonly projectId: string
   snapshot?: GitSnapshot
-  started = false
   private pending?: Promise<Read>
   private readAt = 0
+  private listeners = new Set<() => void>()
 
   constructor(projectId: string) { this.projectId = projectId }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  getSnapshot = () => this.snapshot
 
   read(force = false, acceptFresh = false): Promise<Read> {
     if (!force && this.pending) return this.pending
     if (!force && acceptFresh && this.snapshot && performance.now() - this.readAt < 1_000) {
       return Promise.resolve({ ok: true, value: this.snapshot })
     }
-    this.started = true
     const prior = this.snapshot?.kind === 'repository' ? this.snapshot : undefined
     const bridge = window.tidecodeProjects
     if (!bridge) return Promise.resolve({ ok: false, message: 'Git is unavailable.' })
@@ -35,6 +41,7 @@ export class ProjectGitReader {
       if (this.pending === request) {
         this.snapshot = resolved.ok ? resolved.value : undefined
         this.readAt = performance.now()
+        for (const listener of this.listeners) listener()
       }
       return resolved
     }).finally(() => { if (this.pending === request) this.pending = undefined })

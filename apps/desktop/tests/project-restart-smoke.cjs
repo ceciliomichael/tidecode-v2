@@ -1,7 +1,7 @@
 const electron = require('electron')
 const { app, BrowserWindow, dialog, ipcMain } = typeof electron === 'string' ? {} : electron
 const assert = require('node:assert/strict')
-const { spawn } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
@@ -85,16 +85,32 @@ async function runStage(location) {
   const directoryReads = []
   let releaseSlow
   const slowGate = new Promise(resolve => { releaseSlow = resolve })
+  let releaseGit
+  const gitGate = new Promise(resolve => { releaseGit = resolve })
+  let gitReads = 0
+  let releaseRoot
+  const rootGate = new Promise(resolve => { releaseRoot = resolve })
+  let releaseWorkspace
+  let workspaceReleasedAt
+  const workspaceGate = new Promise(resolve => { releaseWorkspace = resolve })
   const stateSaves = []
   const originalHandle = ipcMain.handle
   ipcMain.handle = function (channel, handler) {
     return originalHandle.call(this, channel, (event, ...args) => {
+      if (channel === 'tidecode:projects:read-workspace-state' && stage === 'visible') {
+        return workspaceGate.then(() => handler(event, ...args))
+      }
       if (channel === 'tidecode:projects:document') docReads.push(args)
       if (channel === 'tidecode:projects:directory') {
         directoryReads.push(args)
+        if (stage === 'visible' && args[1] === '') return rootGate.then(() => handler(event, ...args))
         if (stage === 'visible' && args[1] === 'slow') return slowGate.then(() => handler(event, ...args))
       }
       if (channel === 'tidecode:projects:save-workspace-state') stateSaves.push(args[0])
+      if (channel === 'tidecode:projects:git-snapshot' && stage === 'visible') {
+        gitReads++
+        return gitGate.then(() => handler(event, ...args))
+      }
       return handler(event, ...args)
     })
   }
@@ -112,6 +128,12 @@ async function runStage(location) {
   const { win, loaded } = await opened
   await loaded
   const js = (fn, ...args) => win.webContents.executeJavaScript('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')')
+  if (stage === 'visible') {
+    await waitFor(() => js(() => Boolean(document.querySelector('main[aria-busy="true"]'))), 'Restore uses a quiet startup surface')
+    assert.ok(!await js(() => document.body.innerText.includes('Opening workspace')))
+    workspaceReleasedAt = performance.now()
+    releaseWorkspace()
+  }
   const list = () => js(() => window.tidecodeProjects.listProjects())
   const isEditor = () => js(() => Boolean(document.querySelector('nav[aria-label="Workspace activity"]')))
   const click = async (selector, text) => {
@@ -268,7 +290,48 @@ async function runStage(location) {
   if (stage === 'visible') {
     assert.ok(await js(() => document.querySelector('button[aria-label="Explorer"]')?.getAttribute('aria-pressed') === 'true'),
       'A legacy saved Source Control selection must open Explorer on launch')
+    await waitFor(() => js(name => {
+      const panel = document.querySelector('[aria-label="Project files"]')
+      const skeleton = panel?.querySelector('[data-explorer-skeleton]')
+      return Boolean(skeleton?.querySelector('svg') && skeleton.getBoundingClientRect().height === 32 &&
+        !panel.querySelector('[data-explorer-entry]') && !panel.textContent.includes(name))
+    }, primary), 'A root-row skeleton, not an uncolored title, appears while disk and Git are pending')
+    console.log('Startup root skeleton visible in ' + Math.round(performance.now() - workspaceReleasedAt) +
+      ' ms after releasing workspace metadata, with directory and Git reads still blocked.')
+    releaseRoot()
     await preview(primaryText)
+    assert.ok(gitReads === 1, 'One Git snapshot starts alongside workspace restoration')
+    assert.ok(!(await hasEntry(readme)), 'No undecorated rows appear while initial Git status is pending')
+    const initialTab = await js(() => {
+      const tab = document.querySelector('[aria-label="Open files"] [data-tab-id="README.txt"]')
+      return { color: getComputedStyle(tab.lastElementChild).color, width: tab.getBoundingClientRect().width }
+    })
+    assert.equal(initialTab.color, 'rgba(0, 0, 0, 0)', 'The restored tab does not flash uncolored text')
+    await js(() => {
+      window.firstExplorerColors = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          const root = document.querySelector('[data-explorer-entry=""]')
+          const modified = document.querySelector('[data-explorer-entry="README.txt"]')
+          const untracked = document.querySelector('[data-explorer-entry="new.txt"]')
+          if (!root || !modified || !untracked) return
+          observer.disconnect()
+          resolve([root.dataset.explorerGit, modified.dataset.explorerGit, untracked.dataset.explorerGit])
+        })
+        observer.observe(document.body, { childList: true, subtree: true })
+      })
+    })
+    releaseGit()
+    assert.deepEqual(await js(() => window.firstExplorerColors), ['modified', 'modified', 'untracked'], 'The root and files already have Git colors on their first paint')
+    const settledTab = await js(() => {
+      const tab = document.querySelector('[aria-label="Open files"] [data-tab-id="README.txt"]')
+      const rowLabel = document.querySelector('[data-explorer-entry="README.txt"]').lastElementChild
+      return { color: getComputedStyle(tab.lastElementChild).color, expected: getComputedStyle(rowLabel).color,
+        width: tab.getBoundingClientRect().width }
+    })
+    assert.equal(settledTab.color, settledTab.expected, 'The restored tab uses Explorer’s validated Git color')
+    assert.equal(settledTab.width, initialTab.width, 'Replacing the tab label skeleton does not shift the tab strip')
+    assert.equal(await js(() => document.querySelector('[data-explorer-entry=""]').dataset.explorerGit), 'modified',
+      'The project root takes the project Git color once it is known')
     await waitFor(() => hasEntry('nested.txt'), 'One blocked optional folder must not stall the editor or other restored folders')
     assert.ok(!(await hasEntry('later.txt')))
     assert.ok(await js(() => [...document.querySelectorAll('[aria-label="Project files"] button[aria-expanded=true]')]
@@ -353,7 +416,8 @@ async function run() {
     assert.equal(state.layout.editorSection, null)
     assert.equal(state.layout.editorChatOpen, false, 'Graceful quit must flush the pending AI panel collapse')
     assert.equal(state.layout.chatSidebarOpen, false)
-    assert.ok(state.layout.editorSidebarWidth > 248 && state.layout.editorChatWidth > 460 && state.layout.chatSidebarWidth > 352)
+    assert.ok(state.layout.editorSidebarWidth > 248 && state.layout.editorChatWidth > 460 && state.layout.chatSidebarWidth > 352,
+      'Resized widths must persist: ' + JSON.stringify(state.layout))
     assert.deepEqual(state.projectTabs, [
       { projectId: first.id, tabs: [readme, note], active: readme, expanded: ['', 'source', 'source/feature'] },
       { projectId: second.id, tabs: [readme], active: readme, expanded: [] },
@@ -366,6 +430,14 @@ async function run() {
       'Graceful quit should flush the last expanded folder without waiting for the debounce')
     assert.equal(reopened.layout.editorSection, 'explorer', 'Save Explorer instead of a transient Source Control tab')
     writeFileSync(filename, JSON.stringify({ ...reopened, layout: { ...reopened.layout, editorSection: 'source-control' } }))
+    const repository = path.join(location, primary)
+    const git = (...args) => execFileSync('git', args, { cwd: repository, windowsHide: true, stdio: 'pipe' })
+    git('init', '-b', 'main')
+    git('add', '.')
+    git('-c', 'user.name=TideCode test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=NUL', 'commit', '-m', 'Initial startup decoration fixture')
+    writeFileSync(path.join(repository, readme), primaryText + '\nModified externally')
+    writeFileSync(path.join(repository, 'new.txt'), 'Untracked before launch')
     await launch(location, 'visible', metadata)
     assert.ok(JSON.parse(readFileSync(filename, 'utf8')).projectTabs.some(item =>
       item.projectId === second.id && !item.tabs.length && item.expanded.length === 0))

@@ -6,7 +6,7 @@ import { canonicalProjectRoot, inspectProjectTarget, parseProjectReference, read
 import { createProjectStore, publicProject } from './projectStore'
 import { createWorkspaceStateStore } from './workspaceStateStore'
 import { createProjectWatch, watchReferences } from './projectWatch'
-import { captureProjectFile, captureProjectFolder, folderRenameDestination, recycleProjectFile, renameProjectFile, renameProjectFolder, transferProjectFile } from './projectTransfer'
+import { captureProjectFile, captureProjectFolder, createRecycleUndoStore, folderRenameDestination, importDroppedEntries, renameProjectFile, renameProjectFolder, transferProjectFile } from './projectTransfer'
 import { createProjectEntry, ProjectDocumentConflict, readProjectDocument, saveProjectDocument } from './projectDocuments'
 import { readProjectImage } from './projectImage'
 import { searchProject, type ProjectSearchSnapshot } from './projectSearch'
@@ -32,6 +32,8 @@ type CaptureSlot = 'clipboard' | 'drag' | 'mutation'
 export function registerProjectIpc(rendererUrl: string) {
   const appUrl = new URL(rendererUrl).href
   const store = createProjectStore(app.getPath('home'))
+  const recycleUndo = createRecycleUndoStore(app.getPath('home'))
+  const recycling = new Set<string>()
   const workspaceState = createWorkspaceStateStore(app.getPath('home'),
     async () => new Set((await store.list()).map(project => project.id)))
   const choices = new WeakMap<WebContents, { token: string; root: string }>()
@@ -313,7 +315,7 @@ export function registerProjectIpc(rendererUrl: string) {
   })
 
   handle('capture', 'Could not select this file for transfer.', async (event, id, relative, slot, folder) => {
-    if (typeof id !== 'string' || (slot !== 'clipboard' && slot !== 'drag' && slot !== 'mutation') || (folder !== undefined && (folder !== true || slot !== 'mutation'))) {
+    if (typeof id !== 'string' || (slot !== 'clipboard' && slot !== 'drag' && slot !== 'mutation') || (folder !== undefined && (folder !== true || slot === 'drag'))) {
       throw new WorkspaceAccessError('Invalid file transfer.')
     }
     const owner = event.sender
@@ -349,6 +351,21 @@ export function registerProjectIpc(rendererUrl: string) {
     }
   })
 
+  handle('import-drop', 'The dropped items could not be copied.', async (event, id, directory, paths) => {
+    const owner = event.sender
+    if (transferring.has(owner) || folderBusy(documentKey(id, directory))) {
+      throw new WorkspaceAccessError('A file operation is already running. Try the drop again shortly.')
+    }
+    transferring.add(owner)
+    try {
+      const root = await store.rootFor(id)
+      trustedWindow(event)
+      return await importDroppedEntries(root, directory, paths)
+    } finally {
+      transferring.delete(owner)
+    }
+  })
+
   async function mutateCaptured<T>(event: IpcMainInvokeEvent, id: unknown, token: unknown,
     action: (root: string, file: NonNullable<SourceSlot['file']>) => Promise<T>,
   ) {
@@ -378,19 +395,24 @@ export function registerProjectIpc(rendererUrl: string) {
   handle('rename-file', 'Could not rename this file.', async (event, id, token, name) =>
     mutateCaptured(event, id, token, (root, file) => renameProjectFile(root, file, name)))
 
-  handle('rename-folder', 'Could not rename this folder.', async (event, id, token, name) => {
+  handle('rename-folder', 'Could not move or rename this folder.', async (event, id, token, name, directory) => {
     const owner = event.sender
     const slots = sources.get(owner)
-    const selected = slots?.get('mutation')
+    const slot = directory === undefined ? 'mutation' : 'clipboard'
+    const selected = slots?.get(slot)
     const source = selected?.file
     if (!selected || !source?.info.isDirectory() || selected.token !== token || selected.projectId !== id) {
-      throw new WorkspaceAccessError('Select the folder again before renaming it.')
+      throw new WorkspaceAccessError('Select the folder again before moving or renaming it.')
     }
     const relative = source.parts.join('/')
-    const destination = folderRenameDestination(source, name)
+    const destination = slot === 'mutation' ? folderRenameDestination(source, name) :
+      [...parseProjectReference(directory), source.parts.at(-1)!].join('/')
+    if (slot === 'clipboard' && within(destination.toLowerCase(), relative.toLowerCase()) && destination !== relative) {
+      throw new WorkspaceAccessError('A folder cannot be moved inside itself.')
+    }
     if (destination === relative) return relative
     const branches = [documentKey(id, relative), documentKey(id, destination)]
-    if (transferring.has(owner) || branches.some(branch =>
+    if (transferring.has(owner) || gitMutations.has(selected.projectId) || branches.some(branch =>
       [...documentSaves.keys(), ...fileMutations, ...folderMutations].some(key => within(key, branch) || within(branch, key)))) {
       throw new WorkspaceAccessError('Wait for the file operation to finish and try again.')
     }
@@ -399,11 +421,11 @@ export function registerProjectIpc(rendererUrl: string) {
     try {
       const root = await store.rootFor(id)
       trustedWindow(event)
-      if (sources.get(owner)?.get('mutation') !== selected) throw new WorkspaceAccessError('The folder selection changed. Select it again.')
+      if (sources.get(owner)?.get(slot) !== selected) throw new WorkspaceAccessError('The folder selection changed. Select it again.')
       const watch = watches.get(owner)
       if (watch?.projectId === id) resume = watch?.watcher?.suspendBranch(relative)
       const renamed = await renameProjectFolder(root, source, destination)
-      if (slots?.get('mutation') === selected) slots?.delete('mutation')
+      if (slots?.get(slot) === selected) slots?.delete(slot)
       return renamed
     } finally {
       branches.forEach(branch => folderMutations.delete(branch))
@@ -414,15 +436,42 @@ export function registerProjectIpc(rendererUrl: string) {
   handle('recycle-file', 'Could not move this file to the Recycle Bin.', async (event, id, token, confirmedName) =>
     mutateCaptured(event, id, token, async (root, file) => {
       if (confirmedName !== file.parts.at(-1)) throw new WorkspaceAccessError('The confirmed filename does not match.')
-      await recycleProjectFile(root, file, filename => {
-        trustedWindow(event)
-        return shell.trashItem(filename)
-      })
+      if (typeof id !== 'string' || recycling.has(id)) throw new WorkspaceAccessError('Wait for the other delete or restore to finish.')
+      recycling.add(id)
+      try {
+        await recycleUndo.recycle(id, root, file, filename => {
+          trustedWindow(event)
+          return shell.trashItem(filename)
+        })
+      } finally {
+        recycling.delete(id)
+      }
     }))
+
+  handle('undo-recycle', 'Could not restore the deleted file.', async (event, id) => {
+    if (typeof id !== 'string') throw new WorkspaceAccessError('Choose a saved project.')
+    if (recycling.has(id)) throw new WorkspaceAccessError('Wait for the other delete or restore to finish.')
+    const entry = recycleUndo.last(id)
+    if (!entry) {
+      throw new WorkspaceAccessError('There is no deletion to undo in this project. Check the Windows Recycle Bin for files deleted earlier.')
+    }
+    const key = documentKey(id, entry.parts.join('/'))
+    if (documentSaves.has(key) || fileMutations.has(key) || folderBusy(key) || transferring.has(event.sender)) {
+      throw new WorkspaceAccessError('Wait for the other file operation to finish.')
+    }
+    recycling.add(id)
+    fileMutations.add(key)
+    try {
+      return await recycleUndo.undo(id, await store.rootFor(id), entry, () => { trustedWindow(event) })
+    } finally {
+      fileMutations.delete(key)
+      recycling.delete(id)
+    }
+  })
   const terminal = registerTerminalIpc({
     authorize: trustedWindow,
     rootFor: store.rootFor,
     isCurrentRenderer: owner => !owner.isDestroyed() && owner.mainFrame.url === appUrl,
   })
-  return { flushWorkspaceState: workspaceState.flush, closeTerminals: terminal.dispose }
+  return { flushWorkspaceState: () => Promise.all([workspaceState.flush(), recycleUndo.dispose()]), closeTerminals: terminal.dispose }
 }

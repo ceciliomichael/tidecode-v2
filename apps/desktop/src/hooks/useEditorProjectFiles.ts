@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useId, useState } from 'react'
-import { directoryPageSize, type DirectoryListing, type ProjectDocument, type ProjectWatchUpdate, type WorkspaceResult } from '../shared/projectWorkspace'
+import { compareWorkspaceEntries, directoryPageSize, type DirectoryListing, type ProjectDocument, type ProjectWatchUpdate, type WorkspaceEntry, type WorkspaceResult } from '../shared/projectWorkspace'
 import { rasterMediaType, type ProjectImage } from '../shared/projectPreview'
 import { documentKey, retainDocument } from '../shared/documentCache'
 import { maxExpandedFolders, maxWorkspaceTabs, type ProjectTabs } from '../shared/workspaceState'
@@ -39,6 +39,38 @@ function emptySnapshot(projectId: string | null, revision: number, expanded?: st
 }
 
 function parentFolder(relative: string) { return relative.slice(0, Math.max(0, relative.lastIndexOf('/'))) }
+
+function confirmedEntry(snapshot: ExplorerSnapshot, relative: string, kind?: WorkspaceEntry['kind']): ExplorerSnapshot {
+  const parent = parentFolder(relative)
+  const name = relative.split('/').at(-1)!
+  const listing = snapshot.directories[parent]
+  const dirty = { ...snapshot.dirty, [parent]: (Object.hasOwn(snapshot.dirty, parent) ? snapshot.dirty[parent] : 0) + 1 }
+  if (!listing?.ok) return { ...snapshot, dirty }
+  const { entries, limited } = listing.value
+  const existing = entries.findIndex(entry => entry.name === name)
+  if ((!kind && existing < 0) || (kind && entries[existing]?.kind === kind)) return { ...snapshot, dirty }
+  const next = existing < 0 ? [...entries] : entries.filter((_, index) => index !== existing)
+  if (kind) {
+    const entry = { name, kind }
+    // Don't put an out-of-page entry before the Load More row. The usual
+    // reveal path can still load later pages for newly created items.
+    if (limited && existing < 0 && entries.length && compareWorkspaceEntries(entry, entries.at(-1)!) > 0) {
+      return { ...snapshot, dirty }
+    }
+    let low = 0
+    let high = next.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (compareWorkspaceEntries(next[mid], entry) < 0) low = mid + 1
+      else high = mid
+    }
+    next.splice(low, 0, entry)
+    if (limited && next.length > entries.length) next.pop()
+  }
+  return { ...snapshot, dirty, directories: {
+    ...snapshot.directories, [parent]: { ok: true, value: { ...listing.value, entries: next } },
+  } }
+}
 
 function withinBranch(candidate: string, relative: string) {
   return relative === '' || candidate === relative || candidate.startsWith(relative + '/')
@@ -80,6 +112,7 @@ function nextDirectory(
 
 export function useEditorProjectFiles(
   projectId: string | null, explorerVisible: boolean, projectTabs: ProjectTabs[], onChangeProjectTabs: UpdateProjectTabs,
+  onWorkspaceChange?: () => void,
 ) {
   const bridge = window.tidecodeProjects
   const current = projectTabs.find(project => project.projectId === projectId)
@@ -171,6 +204,9 @@ export function useEditorProjectFiles(
 
   const receiveChange = useEffectEvent((update: ProjectWatchUpdate) => {
     if (update.projectId !== projectId || update.subscription !== subscription) return
+    if (explorerVisible && update.changes.some(change => change.names?.some(name => !name.startsWith('.tidecode-')))) {
+      onWorkspaceChange?.()
+    }
     const activeName = active?.split('/').at(-1)
     setSnapshot(previous => {
       if (previous.projectId !== projectId || previous.revision !== revision) return previous
@@ -415,8 +451,9 @@ export function useEditorProjectFiles(
       const relative = entry.key.slice(prefix.length)
       return folder ? !withinBranch(relative, source) : relative !== source
     }))
-    setSnapshot(previous => previous.projectId !== projectId ? previous : { ...previous, revealPath: destination })
-    invalidateDirectories(parentFolder(source), parentFolder(destination))
+    setSnapshot(previous => previous.projectId !== projectId ? previous : {
+      ...confirmedEntry(confirmedEntry(previous, source), destination, folder ? 'directory' : 'file'), revealPath: destination,
+    })
   }
 
   function invalidateDirectories(...folders: string[]) {
@@ -430,7 +467,11 @@ export function useEditorProjectFiles(
 
   function fileRecycled(relative: string) {
     closeFile(relative)
-    invalidateDirectories(parentFolder(relative))
+    setSnapshot(previous => previous.projectId === projectId ? confirmedEntry(previous, relative) : previous)
+  }
+
+  function fileRestored(relative: string) {
+    setSnapshot(previous => previous.projectId === projectId ? confirmedEntry(previous, relative, 'file') : previous)
   }
 
   function entryCreated(relative: string, folder: boolean) {
@@ -442,7 +483,7 @@ export function useEditorProjectFiles(
       return [...new Set([...expandedParents, ...previous])].slice(0, maxExpandedFolders)
     })
     setSnapshot(previous => previous.projectId !== projectId ? previous : {
-      ...previous, revealPath: relative, dirty: { ...previous.dirty, [parent]: (Object.hasOwn(previous.dirty, parent) ? previous.dirty[parent] : 0) + 1 },
+      ...confirmedEntry(previous, relative, folder ? 'directory' : 'file'), revealPath: relative,
     })
     if (!folder) openFile(relative)
   }
@@ -468,8 +509,8 @@ export function useEditorProjectFiles(
   }
 
   return {
-    active, directories, expanded, loadMore, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, entryCreated, documentSaved, reloadDocument, invalidateDocuments,
-    root, treeReady: currentSnapshot.treeReady,
+    active, directories, expanded, loadMore, tabs, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, retry, fileMoved, fileRecycled, fileRestored, entryCreated, documentSaved, reloadDocument, invalidateDocuments, invalidateDirectories,
+    root, treeReady: currentSnapshot.treeReady, revealPath: currentSnapshot.revealPath,
     content: previewIdentity === lastIdentity ? preview.result : undefined,
     image: previewIdentity === lastIdentity ? preview.image : undefined,
     notice: notice?.projectId === projectId ? notice.message : undefined,

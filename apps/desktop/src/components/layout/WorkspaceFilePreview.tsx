@@ -6,7 +6,7 @@ export function WorkspaceFilePreview({ text }: { text: string }) {
   const preview = useRef<HTMLElement>(null)
   useLayoutEffect(() => { preview.current?.focus({ preventScroll: true }) }, [])
   return <div className={styles.frame}>
-    <section ref={preview} className={styles.markdown} aria-label="Markdown preview" tabIndex={0}>
+    <section ref={preview} className={styles.markdown} data-workspace-edge-fade aria-label="Markdown preview" tabIndex={0}>
     <Markdown content={text} extensions={{ directives: false, diagrams: false }}
       taskListMode="readonly"
       components={{
