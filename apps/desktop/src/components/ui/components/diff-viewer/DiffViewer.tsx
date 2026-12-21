@@ -207,16 +207,24 @@ function DiffBody({
       b = editor.getModifiedEditor();
     const resize = () =>
       setHeight(Math.max(a.getContentHeight(), b.getContentHeight()));
+    const markScrolled = () => element.toggleAttribute("data-diff-scrolled", b.getScrollTop() > 0);
+    markScrolled();
     const subscriptions = [
+      b.onDidScrollChange(markScrolled),
       a.onDidContentSizeChange(resize),
       b.onDidContentSizeChange(resize),
       editor.onDidUpdateDiff(resize),
     ];
-    const scrollbars = [a, b].map((view) =>
-      attachEditorScrollbars(view, view.getDomNode()!),
-    );
+    const scrollbars = [
+      // In inline mode the original editor is only a line-number gutter.
+      attachEditorScrollbars(a, a.getDomNode()!, () =>
+        a.getDomNode()?.closest(".monaco-diff-editor.side-by-side") != null,
+      ),
+      attachEditorScrollbars(b, b.getDomNode()!),
+    ];
     resize();
     return () => {
+      element.removeAttribute("data-diff-scrolled");
       subscriptions.forEach((subscription) => subscription.dispose());
       scrollbars.forEach((scroll) => scroll.dispose());
       editor.dispose();

@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import type { GitDiff, GitDiffRequest } from '../../shared/projectGit'
 import type { WorkspaceResult } from '../../shared/projectWorkspace'
 import { DiffViewer } from '../ui/components/diff-viewer/DiffViewer'
+import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './SourceControlPanel.module.css'
+
+const foldControl = '.diff-hidden-lines .default-control'
+const foldLabel = '.diff-hidden-lines .content-row > span'
+const foldAction = 'Show unchanged region'
 
 export function GitFileDiff({ projectId, request, inTab = false, hideUnchanged = true }: {
   projectId: string
@@ -12,6 +17,7 @@ export function GitFileDiff({ projectId, request, inTab = false, hideUnchanged =
 }) {
   const [diff, setDiff] = useState<WorkspaceResult<GitDiff>>()
   const [maxHeight, setMaxHeight] = useState(480)
+  const [foldHint, setFoldHint] = useState<Element>()
   const surface = useRef<HTMLElement>(null)
   useEffect(() => {
     let current = true
@@ -30,10 +36,43 @@ export function GitFileDiff({ projectId, request, inTab = false, hideUnchanged =
     observer.observe(body)
     return () => observer.disconnect()
   }, [inTab])
-  return <section ref={surface} aria-label="Git file diff" aria-busy={!diff} className={inTab ? styles.editorDiff : undefined}>
+  useEffect(() => {
+    const body = surface.current
+    if (!body || !hideUnchanged || !diff?.ok) return
+    // Monaco recreates these controls as folded regions enter the viewport.
+    // Strip native titles as soon as they render, not after the pointer arrives.
+    const prepare = () => {
+      for (const control of body.querySelectorAll(foldControl + '[title]')) {
+        control.setAttribute('aria-label', foldAction)
+        control.removeAttribute('title')
+      }
+      for (const label of body.querySelectorAll(foldLabel + '[title]')) label.removeAttribute('title')
+    }
+    prepare()
+    const observer = new MutationObserver(records => {
+      if (records.some(record => record.addedNodes.length > 0)) prepare()
+    })
+    observer.observe(body, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [diff, hideUnchanged])
+  return <section ref={surface} aria-label="Git file diff" data-editor-git-diff={inTab || undefined} aria-busy={!diff} className={inTab ? styles.editorDiff : undefined}
+    onPointerMove={event => {
+      const control = event.pointerType !== 'touch' && event.target instanceof Element
+        ? event.target.closest(foldControl + ', ' + foldLabel) : null
+      if (!control || !event.currentTarget.contains(control)) {
+        setFoldHint(undefined)
+        return
+      }
+
+      setFoldHint(control)
+    }}
+    onPointerDown={() => setFoldHint(undefined)}
+    onPointerLeave={() => setFoldHint(undefined)}
+    onScrollCapture={() => setFoldHint(undefined)}>
     {diff?.ok ? <DiffViewer filename={request.path} oldContent={diff.value.before} newContent={diff.value.after}
       layout="stacked" mode={inTab ? 'inline' : 'compact'} hideUnchangedRegions={hideUnchanged} maxHeight={maxHeight}
       showHeader={false} copy={false} loadingFallback={null} />
       : diff && <p className={styles.clean} role="alert">{diff.message}</p>}
+    {hideUnchanged && foldHint?.isConnected && <Tooltip target={foldHint} content={foldHint.matches(foldControl) ? foldAction : "Double-click to unfold"} side="right" />}
   </section>
 }

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
   LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
@@ -21,8 +21,10 @@ import commitStyles from './CommitDialog.module.css'
 
 const statusNames = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', U: 'Conflicted' }
 
-function Action({ label, onClick, children, disabled }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean }) {
-  return <Tooltip content={label} side="left">
+function Action({ label, onClick, children, disabled, className }: {
+  label: string; onClick: () => void; children: ReactNode; disabled?: boolean; className?: string
+}) {
+  return <Tooltip content={label} side="left" className={className}>
     <IconButton label={label} size="sm" variant="ghost" className={styles.iconButton} disabled={disabled} onClick={onClick}>
       {children}
     </IconButton>
@@ -162,11 +164,13 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
         <button type="button" className={styles.fileHeading} aria-controls={listId}
           aria-expanded={open} onClick={() => toggle(!open)}>
           <span className={styles.sectionName}>{label}</span> <span className={styles.count} data-multiple-digits={listed.length >= 10}><span>{listed.length}</span></span>
+          <span className={styles.fileChevron} aria-hidden="true">
+            <ChevronDown size={13} className={styles.chevron} data-open={open} />
+          </span>
         </button>
         <button type="button" className={styles.textAction} disabled={busy || repo?.limited} onClick={() => toggleStage(listed, !isStaged)}>{bulkLabel}</button>
-        {!isStaged && <Action label="Discard working changes" disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
+        {!isStaged && <Action label="Discard working changes" className={styles.bulkDiscard} disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
           onClick={() => void reviewDiscard(listed)}><Undo2 size={13} /></Action>}
-        <ChevronDown size={13} className={styles.chevron} data-open={open} aria-hidden="true" />
       </div>
       <div id={listId} hidden={!open}>
         {listed.map(file => <FileRow key={file.path} file={file} open={() => openDiff({ kind: isStaged ? 'staged' : 'unstaged', path: file.path })} actions={
@@ -272,7 +276,7 @@ export function SourceControlPanel({ projectId, hasDraft, onFilesChanged, onRepo
                   {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
                 </button>
               </Tooltip>
-              {open && <div className={styles.details} aria-busy={!details} style={{ paddingInlineStart: Math.max(24, outgoing.length * laneWidth + 8) }}>
+              {open && <div className={styles.details} aria-busy={!details} style={{ '--history-file-indent': Math.max(24, outgoing.length * laneWidth + 20) + 'px' } as CSSProperties}>
                 <span className={styles.continuation}><SourceControlLaneContinuation lanes={outgoing} /></span>
                 {details?.ok ? details.value.map(file => <FileRow key={file.path} file={file}
                   open={() => openDiff({ kind: 'commit', commit: commit.id, path: file.path })} />)

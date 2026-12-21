@@ -9,11 +9,12 @@ import {
 export function attachEditorScrollbars(
   editor: MonacoEditor.IStandaloneCodeEditor,
   host: HTMLElement,
+  isVisible = () => true,
 ) {
   const unregister = registerScrollAdapter(host, {
     read(axis) {
       const layout = editor.getLayoutInfo();
-      if (editor.getDomNode()?.hasAttribute("inert")) {
+      if (!isVisible() || editor.getDomNode()?.hasAttribute("inert")) {
         return { viewport: 0, content: 0, position: 0 };
       }
       return axis === "vertical"

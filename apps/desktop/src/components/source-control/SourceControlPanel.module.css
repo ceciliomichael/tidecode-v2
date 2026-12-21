@@ -77,11 +77,29 @@
 .files, .historyList { flex: 1; min-height: 0; overflow: auto; }
 .fileHeader, .historyHeader { display: flex; align-items: center; flex: none; gap: 4px; }
 .historyHeader { box-sizing: border-box; height: var(--source-file-row-height); }
-.fileHeader { box-sizing: border-box; height: var(--source-file-row-height); padding-inline-end: 12px; border-block: 1px solid transparent; border-block-end-color: var(--ss-line); }
+.fileHeader {
+  --file-header-end: 12px;
+  position: relative;
+  box-sizing: border-box;
+  height: var(--source-file-row-height);
+  padding-inline-end: calc(var(--file-header-end) + 21px);
+  border-block: 1px solid transparent;
+  border-block-end-color: var(--ss-line);
+}
+.fileChevron {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--file-header-end) - 4px);
+  display: grid;
+  width: 21px;
+  place-items: center;
+}
 .fileSection:has(> .fileHeader > .fileHeading[aria-expanded="true"]) + .fileSection > .fileHeader {
   border-block-start-color: var(--ss-line);
 }
 .fileHeading { align-self: stretch; padding-inline-end: 0; }
+/* The centered hover square rasterizes a pixel low at fractional Windows scaling. */
+.bulkDiscard { translate: 0 -0.75px; }
 .textAction {
   padding: 4px;
   background: transparent;
@@ -133,7 +151,7 @@
 .fileSelect svg { flex: none; }
 .fileName, .folder, .subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder { color: var(--ss-muted); font-size: 11px; }
-.fileActions { position: absolute; inset-inline-end: 26px; display: flex; align-items: center; gap: 2px; opacity: 0; }
+.fileActions { position: absolute; inset-block: 0; inset-inline-end: 26px; display: flex; align-items: center; gap: 2px; opacity: 0; }
 .fileRow:hover .fileActions, .fileRow:focus-within .fileActions { opacity: 1; }
 .fileStatus { position: absolute; inset-inline-end: 12px; pointer-events: none; width: 1em; text-align: center; font-size: 10px; font-weight: 700; }
 .fileStatus[data-status="A"] { color: var(--ss-green); }
@@ -171,7 +189,9 @@
 .historyRow > svg:last-child { color: var(--ss-muted); }
 .subject { flex: 1; margin-inline-end: 8px; }
 .details { position: relative; }
-.continuation { position: absolute; inset-block: 0; inset-inline-start: 0; pointer-events: none; }
+.details > .fileRow { padding-inline-start: 0; }
+.details .fileSelect { padding-inline-start: var(--history-file-indent); }
+.continuation { position: absolute; z-index: 1; inset-block: 0; inset-inline-start: 0; pointer-events: none; }
 .continuation svg { display: block; }
 .historyHint.historyHint > [role="tooltip"][data-ss-floating][popover] {
   max-width: min(420px, var(--ss-floating-width, calc(100vw - 24px)));
@@ -203,12 +223,18 @@
 .sectionName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editorDiff { --ss-code-surface: var(--ss-panel); flex: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--ss-panel); }
 .editorDiff :global([data-diff-viewer][data-layout="stacked"]) { border-block-end: 0; }
+.editorDiff :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure) > :is(.top, .bottom)) {
+  display: none;
+}
+.editorDiff :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure) > .center) {
+  grid-row: 2;
+}
 @container (max-width: 228px) {
   .sectionToggle, .fileHeading { padding-inline-start: 8px; }
   .historyHeader { padding-inline-end: 4px; }
   .historyHeader > button { min-width: 0; gap: 4px; padding-inline-end: 0; letter-spacing: .08em; }
   .historyActions { flex: none; gap: 0; }
   .historyActions .iconButton.iconButton { width: 20px; }
-  .fileHeader { padding-inline-end: 6px; }
+  .fileHeader { --file-header-end: 6px; }
   .commit { padding-inline: 8px; }
 }

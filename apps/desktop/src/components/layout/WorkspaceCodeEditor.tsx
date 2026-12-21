@@ -23,7 +23,12 @@ export function WorkspaceCodeEditor(props: CodeEditorProps) {
           showFoldingControls: 'mouseover',
           guides: { indentation: true, highlightActiveIndentation: true, bracketPairs: false },
         })
-        editor.onDidScrollChange(() => setHint(undefined))
+        const markScrolled = () => editor.getDomNode()?.toggleAttribute('data-workspace-scrolled', editor.getScrollTop() > 0)
+        markScrolled()
+        editor.onDidScrollChange(() => {
+          markScrolled()
+          setHint(undefined)
+        })
         editor.onDidChangeModelContent(() => setHint(undefined))
         props.onEditorMount?.(editor)
       }}

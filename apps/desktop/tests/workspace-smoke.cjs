@@ -1001,6 +1001,17 @@ app.whenReady().then(async () => {
       await js("document.querySelector('[data-source-commit][data-head]').click()")
       assert.ok(await js("!document.querySelector('[aria-label=\"History\"]').textContent.includes('Loading commit')"))
       await until("Boolean(document.querySelector('button[aria-label=\"Preview topic.txt\"]'))", 'Merge expands to actual files')
+      const historyFileBounds = await js(`document.querySelector('button[aria-label="Preview topic.txt"]').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', historyFileBounds.left + 4, historyFileBounds.top + historyFileBounds.height / 2)
+      await until(`(() => {
+        const file = document.querySelector('button[aria-label="Preview topic.txt"]')
+        const row = file.closest('[data-ss-tooltip-trigger]').parentElement
+        const details = row.parentElement
+        const a = row.getBoundingClientRect(), b = details.getBoundingClientRect()
+        const style = getComputedStyle(row)
+        return file.matches(':hover') && Math.abs(a.left - b.left) < 0.5 && Math.abs(a.right - b.right) < 0.5 &&
+          style.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(getComputedStyle(file).paddingInlineStart) >= 24
+      })()`, 'Expanded History files highlight across the swimlanes while retaining their indent')
       await click('Preview topic.txt')
       await until("Boolean(document.querySelector('main [aria-label=\"Git file diff\"] [data-diff-viewer]'))", 'History opens a real diff in an editor tab')
       assert.ok(!await js("Boolean(document.querySelector('dialog[open]'))"))
@@ -1038,28 +1049,71 @@ app.whenReady().then(async () => {
       await click('Preview src/context.ts')
       await until(`Boolean(document.querySelector('main [aria-label="Git file diff"] [data-viewer-status="ready"]'))`,
         'Editor diff loads the full file')
-      assert.ok(!await js(`Boolean(document.querySelector('main [aria-label="Git file diff"] [title="Show Unchanged Region"]'))`),
-        'Unchanged lines are visible by default')
+      await until(`Boolean(document.querySelector('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control[aria-label="Show unchanged region"]:not([title])'))`,
+        'Unchanged lines start folded and no native chevron tooltip is registered')
+      assert.ok(!await js(`Boolean(document.querySelector('main [aria-label="Git file diff"] .modified .diff-hidden-lines .content-row > span[title]'))`))
       assert.equal(await js(`getComputedStyle(document.querySelector('main [aria-label="Git file diff"] [data-diff-viewer]')).borderBottomWidth`),
         '0px', 'Editor diffs have no bottom border')
       const foldButton = await js(`[...document.querySelectorAll('[data-editor-breadcrumb] button')]
-        .find(button => button.textContent.trim() === 'Hide unchanged lines').getBoundingClientRect().toJSON()`)
+        .find(button => button.textContent.trim() === 'Show unchanged lines').getBoundingClientRect().toJSON()`)
       await mouse('mouseMoved', foldButton.left + foldButton.width / 2, foldButton.top + foldButton.height / 2)
       await until(`[...document.querySelectorAll('[data-editor-breadcrumb] button')]
-        .some(button => button.textContent.trim() === 'Hide unchanged lines' && button.matches(':hover') &&
+        .some(button => button.textContent.trim() === 'Show unchanged lines' && button.matches(':hover') &&
           getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)')`, 'Fold hover affects only text')
-      await clickText('[data-editor-breadcrumb] button', 'Hide unchanged lines')
-      await until(`Boolean(document.querySelector('main [aria-label="Git file diff"] [title="Show Unchanged Region"]'))`,
-        'Editor diff exposes hidden, unchanged lines')
       assert.ok(await js(`(() => {
         const section = document.querySelector('main [aria-label="Git file diff"]')
         const surface = getComputedStyle(section.querySelector('.monaco-editor-background'))
         return surface.backgroundColor === getComputedStyle(section).backgroundColor
       })()`), 'Diff and workspace editor use the same surface')
-      const foldedCount = await js(`document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]').length`)
-      await js(`[...document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]')].find(el => el.getClientRects().length).click()`)
-      await until(`document.querySelectorAll('main [aria-label="Git file diff"] [title="Show Unchanged Region"]').length < ${foldedCount}`,
+      assert.equal(await js(`[...document.querySelectorAll('[data-editor-breadcrumb] button')]
+        .find(button => button.textContent.trim() === 'Show unchanged lines').hasAttribute('aria-pressed')`), false)
+      assert.ok(await js(`(() => {
+        const folds = [...document.querySelectorAll('main [aria-label="Git file diff"] .modified .diff-hidden-lines')];
+        return folds.length >= 2 && folds.every(row => {
+          const bounds = row.getBoundingClientRect();
+          const center = row.querySelector('.center').getBoundingClientRect();
+          const handles = [...row.querySelectorAll('.top, .bottom')];
+          const icon = row.querySelector('.default-control .codicon').getBoundingClientRect();
+          return handles.length === 2 && handles.every(handle => !handle.getClientRects().length) &&
+            Math.abs(center.top - bounds.top - (bounds.bottom - center.bottom)) < 0.5 &&
+            Math.abs(icon.top + icon.height / 2 - center.top - center.height / 2) < 0.5;
+        });
+      })()`), 'Fold chevrons are centered with no extra reveal handles')
+      const chevron = await js(`document.querySelector('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', chevron.left + chevron.width / 2, chevron.top + chevron.height / 2)
+      await until(`[...document.querySelectorAll('main [aria-label="Git file diff"] [role="tooltip"]')]
+        .some(tip => tip.textContent === 'Show unchanged region' && getComputedStyle(tip).visibility === 'visible')`,
+        'Fold chevron displays the TideCode tooltip')
+      assert.equal(await js(`document.querySelector('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control').hasAttribute('title')`), false)
+      const foldedCount = await js(`document.querySelectorAll('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control').length`)
+      await js(`[...document.querySelectorAll('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control')].find(el => el.getClientRects().length).click()`)
+      await until(`document.querySelectorAll('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control').length < ${foldedCount}`,
         'Hidden context can be expanded one region at a time')
+      await clickText('[data-editor-breadcrumb] button', 'Show unchanged lines')
+      await until(`!document.querySelector('main [aria-label="Git file diff"] .modified .diff-hidden-lines .default-control')`,
+        'Show unchanged lines restores all remaining regions')
+      const diffPane = 'main [data-editor-git-diff]'
+      const margin = await js(`document.querySelector('${diffPane} .original-in-monaco-diff-editor').getBoundingClientRect().toJSON()`)
+      const view = await js(`document.querySelector('${diffPane} .modified-in-monaco-diff-editor').getBoundingClientRect().toJSON()`)
+      assert.equal(await js(`getComputedStyle(document.querySelector('${diffPane}'), '::after').content`), 'none')
+      await mouse('mouseMoved', margin.left + margin.width / 2, margin.top + 70)
+      await wait(120)
+      assert.ok(await js(`[...document.querySelectorAll('[data-ss-scrollbar-thumb="vertical"]')].every(thumb => {
+        const r = thumb.getBoundingClientRect()
+        return r.right <= ${margin.left} || r.left >= ${margin.right}
+      })`), 'Hovering original line numbers does not paint a scrollbar in the gutter')
+      const x = view.left + view.width / 2, y = view.top + 70
+      await mouse('mouseMoved', x, y)
+      await until(`[...document.querySelectorAll('[data-ss-scrollbar-thumb="vertical"]')].some(thumb => {
+        const r = thumb.getBoundingClientRect()
+        return r.width > 0 && Math.abs(r.right - ${view.right}) < 16
+      })`, 'Inline diff still shows its scrollbar at the right edge')
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+        { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 180 })
+      await until(`(() => {
+        const fade = getComputedStyle(document.querySelector('${diffPane}'), '::after')
+        return fade.content !== 'none' && fade.pointerEvents === 'none'
+      })()`, 'The diff top fades only after scrolling and does not catch input')
       await click('Close context.ts (unstaged diff)')
       git(repo, 'restore', '--worktree', '--', 'src/context.ts')
       await click('Refresh source control')
@@ -1075,6 +1129,20 @@ app.whenReady().then(async () => {
       assert.equal((await bridge('gitAction', { kind: 'discard', ...discard })).ok, false)
       assert.equal(readFileSync(file, 'utf8'), 'outside edit after review\n')
 
+      for (const suffix of ['staged', 'unstaged']) {
+        const heading = 'section[aria-label="Working changes"] button[aria-controls$="-' + suffix + '"]'
+        await js(`document.querySelector('${heading}').scrollIntoView({ block: 'nearest' })`)
+        assert.equal(await js(`document.querySelector('${heading}').parentElement.querySelectorAll('svg.lucide-chevron-down').length`), 1,
+          'Exactly one visible chevron per changes section')
+        const arrow = await js(`document.querySelector('${heading} svg').getBoundingClientRect().toJSON()`)
+        const x = arrow.left + arrow.width / 2, y = arrow.top + arrow.height / 2
+        for (const expanded of ['false', 'true']) {
+          await mouse('mousePressed', x, y, true)
+          await mouse('mouseReleased', x, y)
+          await until(`document.querySelector('${heading}').getAttribute('aria-expanded') === '${expanded}'`,
+            'Clicking the ' + suffix + ' chevron toggles its section')
+        }
+      }
       const commitButton = panel + ' button'
       assert.ok(await js("Array.from(document.querySelectorAll(" + JSON.stringify(commitButton) + ")).find(b => b.textContent.trim() === 'Commit').disabled"))
       await type('Commit message', 'Save staged fixture')
@@ -1082,6 +1150,19 @@ app.whenReady().then(async () => {
       await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Save staged fixture')", 'Commit appears in real history')
       assert.equal(git(repo, 'show', 'HEAD:src/main.ts'), 'staged change')
       assert.equal(readFileSync(file, 'utf8'), 'outside edit after review\n')
+      for (const label of ['Discard working changes', 'Discard src/main.ts']) {
+        assert.ok(await js(`(() => {
+          const discard = document.querySelector('button[aria-label="${label}"]')
+          const row = discard.closest('[data-ss-tooltip-trigger]').parentElement
+          const bounds = row.getBoundingClientRect()
+          const svg = discard.querySelector('svg')
+          const glyph = svg.getBBox()
+          const visibleCenter = new DOMPoint(glyph.x + glyph.width / 2, glyph.y + glyph.height / 2)
+            .matrixTransform(svg.getScreenCTM())
+          const lift = discard.getAttribute('aria-label') === 'Discard working changes' ? 0.75 : 0
+          return Math.abs((bounds.top + bounds.bottom) / 2 - lift - visibleCenter.y) <= 0.5
+        })()`), label + ' icon is centered in its row')
+      }
       await click('Discard src/main.ts')
       await until("Boolean(document.querySelector('dialog[open]'))", 'Discard opens confirmation')
       await clickText('dialog[open] button', 'Discard')

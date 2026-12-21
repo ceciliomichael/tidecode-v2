@@ -205,11 +205,12 @@ export function EditorWorkspace({
   }
   const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
   const [activeDiagram, setActiveDiagram] = useState<string>()
-  const [gitDiffTabs, setGitDiffTabs] = useState<{ id: string; projectId: string; request: GitDiffRequest }[]>([])
+  const [gitDiffTabs, setGitDiffTabs] = useState<{ id: string; projectId: string; request: GitDiffRequest; hideUnchanged?: boolean }[]>([])
   const [activeGitDiff, setActiveGitDiff] = useState<string>()
-  const [foldGitContext, setFoldGitContext] = useState(false)
+
   const gitTabs = gitDiffTabs.filter(tab => tab.projectId === openProjectId)
   const gitDiff = gitTabs.find(tab => tab.id === activeGitDiff)
+  const foldGitContext = gitDiff?.hideUnchanged ?? true
   const breadcrumbFile = gitDiff?.request.path ?? active
   function openGitDiff(request: GitDiffRequest) {
     if (!openProjectId) return
@@ -500,8 +501,10 @@ export function EditorWorkspace({
                   </span>
                 })}
               </div>
-              {gitDiff && <Button className={styles.gitFoldToggle} size="sm" variant="ghost" aria-pressed={foldGitContext}
-                onClick={() => setFoldGitContext(value => !value)}>Hide unchanged lines</Button>}
+              {gitDiff && <button type="button" className={styles.gitFoldToggle} onClick={() => setGitDiffTabs(tabs =>
+                tabs.map(tab => tab.id === gitDiff.id ? { ...tab, hideUnchanged: !foldGitContext } : tab))}>
+                {foldGitContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
+              </button>}
             </div>}
           {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram || gitDiff)}>
             {file.error && <div className={styles.documentIssue} role="alert">

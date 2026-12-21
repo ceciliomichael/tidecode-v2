@@ -175,17 +175,17 @@
   color: var(--ss-muted);
 }
 .filePath { background: var(--ss-panel); }
-.filePath .gitFoldToggle.gitFoldToggle {
+.gitFoldToggle {
   flex: none;
-  min-height: 0;
-  height: calc(100% + 4px);
   padding: 0;
   border: 0;
   background: transparent;
-  box-shadow: none;
-  font-size: var(--ss-font-size-small);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
-.filePath .gitFoldToggle.gitFoldToggle:is(:hover, [aria-pressed="true"]) { color: var(--ss-text); }
+.gitFoldToggle:hover { color: var(--ss-text); }
+.gitFoldToggle:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 .breadcrumbs { display: flex; align-items: center; flex: 1; gap: 4px; min-width: 0; overflow: hidden; }
 .breadcrumbPart { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .breadcrumbPart svg { flex: none; }
@@ -212,6 +212,19 @@
 .breadcrumbLabel:focus-visible { color: var(--ss-text); }
 .breadcrumbLabel:focus-visible { outline-offset: -1px; }
 .sourcePane { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.sourcePane, .editorLayout [data-editor-git-diff] { position: relative; }
+@media (forced-colors: none) {
+  .sourcePane:has([data-workspace-scrolled])::after,
+  .editorLayout [data-editor-git-diff]:has([data-diff-scrolled])::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 12px;
+    z-index: 2;
+    pointer-events: none;
+    background: linear-gradient(to bottom, var(--ss-panel), transparent);
+  }
+}
 .fileBody[hidden] { display: none; }
 .sourceLoading {
   flex: 1;

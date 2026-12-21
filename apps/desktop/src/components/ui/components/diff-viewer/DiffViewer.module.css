@@ -19,6 +19,9 @@
 .engine :global(.monaco-diff-editor) {
   background: var(--ss-code-surface);
 }
+.engine :global(.monaco-diff-editor:not(.side-by-side) .original-in-monaco-diff-editor .scrollbar) {
+  display: none;
+}
 .engine :global(.monaco-editor .diff-unchanged-lines) {
   background: transparent;
 }
@@ -32,6 +35,27 @@
   background: var(--ss-code-surface);
   color: var(--ss-muted);
   box-shadow: none;
+}
+/* The standard Monaco fold reserves a 24px view zone. Keep both
+ * reveal handles inside it, with the icon and label centered between them. */
+.engine :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure)) {
+  display: grid;
+  grid-template-rows: 4px 16px 4px;
+  height: 24px;
+  transform: none;
+}
+.engine :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure) > :is(.top, .bottom)) {
+  box-sizing: border-box;
+  height: 4px;
+  border: 0;
+  transform: none;
+}
+.engine :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure) > .center) {
+  align-items: center;
+  height: 16px;
+}
+.engine :global(.monaco-editor .diff-hidden-lines:not(.diff-hidden-lines-disclosure) .default-control) {
+  display: flex;
 }
 /* On a compact replacement row, distinguish removed text from the
  * modified line's green background without adding another gutter. */
