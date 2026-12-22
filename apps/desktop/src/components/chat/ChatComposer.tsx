@@ -3,8 +3,9 @@ import { Paperclip } from 'lucide-react'
 import { IconButton } from '../ui/components/button/Button'
 import { Textarea } from '../ui/components/input/Input'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
-import { Select } from '../ui/components/select/Select'
+import { Select, type SelectProps } from '../ui/components/select/Select'
 import { approvalModes, type ApprovalMode } from './ChatApproval'
+import { mockModelOptions, type MockModelSelection } from './mockModelOptions'
 import styles from './ChatComposer.module.css'
 
 export interface ChatComposerHandle {
@@ -17,12 +18,38 @@ interface ChatComposerProps {
   sendOnEnter: boolean
   approvalMode: ApprovalMode
   onApprovalMode: (mode: ApprovalMode) => void
+  modelSelection: MockModelSelection
+  onModelSelection: (selection: MockModelSelection) => void
 }
 
 const approvalOptions = approvalModes.map(mode => ({ label: mode, value: mode }))
 
-export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode }: ChatComposerProps) {
+// Measure all labels at selected weight so the menu stays the same width.
+function ComposerSelect({ options, ...props }: SelectProps) {
+  const group = useRef<HTMLDivElement>(null)
+  const sizer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = sizer.current
+    if (!element || !group.current) return
+    const update = () => group.current?.style.setProperty('--composer-menu-width', Math.ceil(element.getBoundingClientRect().width) + 'px')
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div ref={group} className={styles.selectorGroup}>
+      <Select {...props} options={options} size="sm" variant="ghost" className={styles.selector} />
+      <div ref={sizer} className={styles.menuSizer} aria-hidden="true">
+        {options.map(option => <span key={option.value}>{option.label}</span>)}
+      </div>
+    </div>
+  )
+}
+
+export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection }: ChatComposerProps) {
   const [text, setText] = useState('')
+  const model = mockModelOptions.find(option => option.value === modelSelection.model) ?? mockModelOptions[0]
   const textarea = useRef<HTMLTextAreaElement>(null)
   const canSend = text.trim().length > 0
   useImperativeHandle(ref, () => ({ hasDraft: canSend }), [canSend])
@@ -79,9 +106,20 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
       <div className={styles.toolbar}>
         <div className={styles.leftControls}>
           <span className={styles.paperclip} aria-hidden="true"><Paperclip size={14} /></span>
-          <Select size="sm" variant="ghost" className={styles.approvalMode} label="Approval mode" value={approvalMode}
+          <ComposerSelect label="Approval mode" value={approvalMode}
             options={approvalOptions}
             onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />
+          <ComposerSelect label="Model" value={model.value}
+            options={mockModelOptions}
+            onValueChange={value => {
+              const next = mockModelOptions.find(option => option.value === value)
+              if (next) onModelSelection({ model: next.value, effort: next.defaultEffort })
+            }} />
+          {model.efforts.length > 0 && (
+            <ComposerSelect label="Reasoning effort" value={modelSelection.effort}
+              options={model.efforts.map(effort => ({ value: effort, label: effort }))}
+              onValueChange={effort => onModelSelection({ model: model.value, effort })} />
+          )}
         </div>
         <Tooltip content="Send message">
           <IconButton

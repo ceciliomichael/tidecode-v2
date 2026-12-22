@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
 import { ChatWorkspacePanel, ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
+import { defaultMockModelSelection } from './components/chat/mockModelOptions'
 import { ChatHeader } from './components/chat/ChatHeader'
 import { ChatMessages } from './components/chat/ChatMessages'
 import { WorkspaceShell } from './components/layout/WorkspaceShell'
@@ -40,6 +41,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   const settings = { ...appSettings, workspaceView: workspace.view }
   const chat = useConversations(startup.projects, workspace.projectId)
   const composer = useRef<ChatComposerHandle>(null)
+  const [modelSelection, setModelSelection] = useState(defaultMockModelSelection)
   const pickingProject = useRef(false)
   const [pendingSwitch, setPendingSwitch] = useState<ContextSwitch | null>(null)
   const [projectsError, setProjectsError] = useState(startup.projectsError)
@@ -249,7 +251,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
             ) : (
               <>
                 <ChatComposer ref={composer} key={chat.draftVersion} onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter}
-                  approvalMode={chat.approvalMode} onApprovalMode={chat.setApprovalMode} />
+                  approvalMode={chat.approvalMode} onApprovalMode={chat.setApprovalMode}
+                  modelSelection={modelSelection} onModelSelection={setModelSelection} />
                 {!editorView && <p className={styles.hint}>{settings.sendMessageOnEnter ? 'Enter to send · Shift + Enter for a new line' : 'Ctrl/Cmd + Enter to send · Enter for a new line'}</p>}
               </>
             )}

@@ -22,6 +22,13 @@
 }
 
 [data-editor-layout="false"] .header:has(.actions) { gap: 8px; }
+[data-editor-layout="false"] .header .actions {
+  --ss-control-height-sm: 32px;
+  --ss-icon-size-sm: 16px;
+  --ss-icon-size-md: 16px;
+  --ss-icon-button-radius: 10px;
+  --ss-control-radius: 10px;
+}
 
 .titleControl { position: relative; min-width: 0; height: 32px; }
 .titleControl[data-editing="true"] { flex: 1; }

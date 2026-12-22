@@ -40,27 +40,51 @@
   --ss-field-shadow: none;
 }
 
-.toolbar button[aria-label="Send message"] { --ss-control-height-md: 32px; }
+.toolbar button[aria-label="Send message"] { --ss-control-height-md: 32px; flex: none; }
 
-.leftControls { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.leftControls > div { width: auto; }
-.paperclip { display: grid; place-items: center; width: 28px; height: 28px; flex: none; color: var(--ss-muted); }
-.leftControls .approvalMode {
+.leftControls { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
+.leftControls > div { width: auto; max-width: 100%; }
+.selectorGroup { position: relative; }
+.selectorGroup > div:first-child { width: auto; }
+.menuSizer {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  top: 0;
+  left: 0;
+  display: grid;
   width: max-content;
-  min-height: 28px;
+  font: var(--ss-weight-strong) 14px / 16px var(--ss-font);
+  padding-inline: calc(17px + 0.5em);
+}
+.paperclip { display: grid; place-items: center; width: 28px; height: 28px; flex: none; color: var(--ss-muted); }
+.leftControls .selector {
+  width: max-content;
+  min-height: 24px;
+  --ss-dropdown-chevron-size: 12px;
   gap: 4px;
   padding: 2px 5px;
   padding-inline-start: 9px;
   border: 0;
   background: transparent;
   box-shadow: none;
-  font-size: var(--ss-font-size-small);
+  font-size: 14px;
+  line-height: 16px;
   color: var(--ss-muted);
 }
-.leftControls .approvalMode:hover,
-.leftControls .approvalMode[aria-expanded="true"] { background: var(--ss-hover); color: var(--ss-text); }
-.leftControls .approvalMode:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: 2px; }
-.leftControls [role="listbox"] { min-width: min(150px, calc(100vw - 16px)); }
+.leftControls .selector:hover,
+.leftControls .selector[aria-expanded="true"] { background: var(--ss-hover); color: var(--ss-text); }
+.leftControls .selector:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: 2px; }
+.leftControls [role="listbox"] { width: max-content; min-width: min(max(var(--composer-menu-width, 0px), var(--ss-floating-anchor-width, 0px)), calc(100vw - 16px)); }
+.leftControls [role="listbox"][aria-label="Reasoning effort"] { min-width: min(max(108px, var(--composer-menu-width, 0px)), calc(100vw - 16px)); }
+.leftControls [role="listbox"] [role="option"][aria-selected="false"]::after {
+  content: "";
+  flex: 0 0 1em;
+}
+.leftControls [role="listbox"] [role="option"][aria-selected="true"] > span:last-child {
+  flex: 0 0 1em;
+  text-align: center;
+}
 
 .toolbar button:disabled {
   --button-background: var(--ss-primary-disabled);
@@ -81,17 +105,17 @@
   --ss-control-height-md: 32px;
 }
 
-[data-editor-chat="true"] .leftControls .approvalMode {
+[data-editor-chat="true"] .leftControls .selector {
   min-height: 24px;
   --ss-dropdown-chevron-size: 12px;
   font-size: var(--editor-chat-font-size);
   line-height: 16px;
 }
-[data-editor-chat="true"] .leftControls [role="listbox"] {
-  font-size: var(--editor-chat-font-size);
+.leftControls [role="listbox"] {
+  font-size: var(--editor-chat-font-size, 14px);
   line-height: 16px;
 }
-[data-editor-chat="true"] .leftControls [role="option"] {
+.leftControls [role="listbox"] [role="option"] {
   box-sizing: border-box;
   min-height: 28px;
   padding: 5px 8px;

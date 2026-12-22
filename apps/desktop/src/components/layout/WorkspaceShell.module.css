@@ -160,6 +160,8 @@
   --ss-hover: var(--workspace-hover);
   --ss-control-radius: 10px;
   --ss-control-height-md: var(--workspace-toolbar-control-height);
+  --ss-icon-size-md: 16px;
+  --ss-icon-button-radius: 10px;
   position: absolute;
   z-index: var(--ss-z-sticky);
   /* Workspace has a 1px top border; the header content excludes its 1px bottom divider. */

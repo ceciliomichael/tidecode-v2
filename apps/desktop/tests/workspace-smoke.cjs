@@ -798,6 +798,17 @@ app.whenReady().then(async () => {
       const openHeader = await chatHeaderGeometry()
       assert.deepEqual(openHeader.composer, ['7px', '9px', '5px', '14px', '3px'], 'Standalone composer matches Editor padding and text scale')
       assert.equal(openHeader.titleInset, '24px', 'Expanded Chat header title has breathing room')
+      assert.ok(await js(`(() => {
+        const labels = ['Collapse sidebar', 'New chat', 'Terminal', 'Source Control', 'Diff']
+        const buttons = labels.map(label => document.querySelector('button[aria-label="' + label + '"]'))
+        return buttons.every(button => {
+          const icon = button?.querySelector('svg')
+          const rect = button?.getBoundingClientRect()
+          return icon && rect.width === 32 && rect.height === 32 &&
+            icon.getBoundingClientRect().width === 16 && icon.getBoundingClientRect().height === 16 &&
+            getComputedStyle(button).borderRadius === '10px'
+        })
+      })()`), 'All five Chat header buttons have matching 32px boxes, 16px glyphs and 10px corners')
       assert.ok(openHeader.height === 40 && openHeader.centers.every(delta => delta <= 0.5) && openHeader.send === 32, 'Chat header and send button have the compact scale: ' + JSON.stringify(openHeader))
       await click('Collapse sidebar')
       await until("!!document.querySelector('button[aria-label=\"Open sidebar\"]')", 'Sidebar closes')
@@ -883,6 +894,31 @@ app.whenReady().then(async () => {
           style.boxShadow === 'none' && style.borderTopWidth === '0px' ? trigger.getBoundingClientRect().width : 0
       })()`)
       assert.ok(manualWidth > 35 && manualWidth < 95, 'Manual is compact and flat with a paperclip to its left')
+      assert.ok(await js(`(() => {
+        const buttons = ['Approval mode', 'Model', 'Reasoning effort'].map(label => document.querySelector('button[aria-label="' + label + '"]'))
+        return buttons.every(button => button && getComputedStyle(button).boxShadow === 'none' && getComputedStyle(button).borderTopWidth === '0px') &&
+          buttons[0].getBoundingClientRect().left < buttons[1].getBoundingClientRect().left && buttons[1].getBoundingClientRect().left < buttons[2].getBoundingClientRect().left
+      })()`), 'Model and reasoning selectors follow approval mode with the same flat styling')
+      await click('Reasoning effort')
+      assert.ok(await js(`(() => { const menu = document.querySelector('[role=listbox][aria-label="Reasoning effort"]'); return menu && menu.getBoundingClientRect().width <= 110 && menu.getBoundingClientRect().width >= 100 })()`), 'Reasoning effort uses a compact menu width')
+      await clickText('[role=option]', 'High')
+      assert.ok(await js(`document.querySelector('button[aria-label="Reasoning effort"]').textContent.includes('High')`))
+      await click('Model')
+      assert.ok(await js(`(() => { const list = document.querySelector('[role=listbox][aria-label="Model"]'); return list && getComputedStyle(list).minWidth !== '150px' && [...list.querySelectorAll('[role=option] > span:first-child')].every(label => label.scrollWidth <= label.clientWidth + 1) })()`), 'Model menu fits its actual options without clipping')
+      const modelMenuWidth = await js(`document.querySelector('[role=listbox][aria-label="Model"]').getBoundingClientRect().width`)
+      await clickText('[role=option]', 'Claude Haiku 4.5')
+      assert.ok(await js(`!document.querySelector('button[aria-label="Reasoning effort"]')`), 'Non-reasoning model hides the selector')
+      await click('Model')
+      const secondModelMenuWidth = await js(`document.querySelector('[role=listbox][aria-label="Model"]').getBoundingClientRect().width`)
+      assert.ok(Math.abs(secondModelMenuWidth - modelMenuWidth) < 1, 'Model menu reserves longest option independent of selection: ' + modelMenuWidth + ' vs ' + secondModelMenuWidth)
+      await clickText('[role=option]', 'gpt-6.1-sol')
+      assert.ok(await js(`document.querySelector('button[aria-label="Reasoning effort"]').textContent.includes('Medium')`), 'Reasoning model restores supported default')
+      await click('Approval mode')
+      const approvalMenuWidth = await js(`document.querySelector('[role=listbox][aria-label="Approval mode"]').getBoundingClientRect().width`)
+      await clickText('[role=option]', 'Approve for me')
+      await click('Approval mode')
+      assert.ok(Math.abs(await js(`document.querySelector('[role=listbox][aria-label="Approval mode"]').getBoundingClientRect().width`) - approvalMenuWidth) < 1, 'Approval menu keeps longest-option width')
+      await clickText('[role=option]', 'Manual')
       await send('Review the sample actions')
       assert.ok(await js(`(() => {
         const row = document.querySelector('[aria-label="Conversation history"] [data-sidebar-item]')
