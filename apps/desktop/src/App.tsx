@@ -1,4 +1,5 @@
 import { Activity, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMessageEdit } from './hooks/useMessageEdit'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
 import { ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
@@ -52,8 +53,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   const composer = useRef<ChatComposerHandle>(null)
   const activeMessages = useRef<ChatMessagesHandle>(null)
   const [composerMenuOpen, setComposerMenuOpen] = useState(false)
-  const standaloneDraftKey = chat.draftVersion + ':' + (chat.active?.id ?? chat.currentProjectId)
-  const [standaloneDraft, setStandaloneDraft] = useState({ key: '', text: '' })
+  const editing = useMessageEdit(chat.active, editorView, chat.cancelThread)
+  useLayoutEffect(() => { if (chat.focusComposer) composer.current?.focus() }, [chat.focusComposer])
   const ai = useAiProvider()
   const sameAccount = !chat.active?.providerProfileId || chat.active.providerProfileId === ai.state.activeId
   const modelOptions = (sameAccount ? ai.state.models : []).filter(model => model.enabled).map(model => ({ value: model.id, label: model.name, efforts: model.efforts, defaultEffort: model.efforts.includes('medium') ? 'medium' : model.efforts[0] ?? '' }))
@@ -236,6 +237,21 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
     }
   })
 
+  const composerProps = {
+    models: modelOptions, historyLoading: chat.historyLoading, contextUsage, sendOnEnter: settings.sendMessageOnEnter,
+    projectId: chat.projects.find(project => project.id === chat.currentProjectId)?.id,
+    approvalMode: chat.approvalMode, onApprovalMode: chat.setApprovalMode, modelSelection, onModelSelection: setModelSelection,
+    onStop: () => { activeMessages.current?.pauseFollow(); chat.cancelActive() },
+  }
+  const editProps = {
+    onBranchMessage: chat.active && typeof window.tidecodeChatHistory?.branch === 'function' && !editing.edit?.busy
+      ? (turnId: string) => chat.branchChat(chat.active!.id,turnId) : undefined,
+    onEditMessage: chat.active && !chat.active.archived && !editing.edit?.busy ? editing.begin : undefined,
+    editingTurnId: editing.edit?.turnId,
+    editComposer: editing.edit ? <ChatComposer key={editing.edit.turnId} {...composerProps} running={false}
+      draft={{ ...editing.edit.draft, onChange: editing.change }} onSend={editing.request} onCancelEdit={editing.dismiss}
+      editingDialogOpen={editing.edit.confirming} historyLoading={chat.historyLoading || editing.edit.busy} /> : undefined,
+  }
   const history = (
     <ChatSidebar
       conversations={chat.conversations} projects={chat.projects} projectId={chat.projectId}
@@ -296,12 +312,14 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
             const thread = chat.conversations.find(item => item.id === id)
             return <Activity key={id} mode={selected ? 'visible' : 'hidden'}>
               <ChatMessages ref={selected ? activeMessages : undefined} messages={thread?.messages ?? []} loading={thread?.loaded === false} visible={selected} tabId={id}
+                {...(selected ? editProps : {})}
                 onDecision={chat.decideMockAction}
                 composerMenuOpen={selected && composerMenuOpen} scrollState={chat.editorTabs.scrollFor(id)} approvalState={chat.editorTabs.approvalFor(id)}
                 emptyStateFolderName={chat.projects.find(project => project.id === chat.editorTabs.projectFor(id))?.name ?? 'Chats'} />
             </Activity>
           })}
           {!editorView && <ChatMessages ref={activeMessages} key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []} loading={chat.historyLoading}
+            {...editProps}
             onDecision={chat.decideMockAction}
             composerMenuOpen={composerMenuOpen} approvalState={chat.active ? chat.editorTabs.approvalFor(chat.active.id) : undefined} />}
           <footer className={styles.footer}>
@@ -314,13 +332,9 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
             ) : (
               <>
                 <ChatComposer ref={composer} key={editorView ? chat.editorTabs.activeId : chat.draftVersion}
-                  onSend={text => chat.send(text, ai.state.activeId ?? '', modelSelection.model, modelSelection.effort || undefined)} models={modelOptions} running={running} historyLoading={chat.historyLoading} onStop={() => { activeMessages.current?.pauseFollow(); chat.cancelActive() }} contextUsage={contextUsage} sendOnEnter={settings.sendMessageOnEnter}
-                  draft={editorView ? { text: chat.editorTabs.draft.text, onChange: chat.editorTabs.setDraftText } : {
-                    text: standaloneDraft.key === standaloneDraftKey ? standaloneDraft.text : '',
-                    onChange: text => setStandaloneDraft({ key: standaloneDraftKey, text }),
-                  }}
-                  approvalMode={chat.approvalMode} onApprovalMode={chat.setApprovalMode}
-                  modelSelection={modelSelection} onModelSelection={setModelSelection} onMenuOpenChange={setComposerMenuOpen} />
+                  {...composerProps} running={running} historyLoading={chat.historyLoading || !!editing.edit}
+                  onSend={(text,draft) => chat.send(text,draft,ai.state.activeId ?? '',modelSelection.model,modelSelection.effort || undefined)}
+                  draft={chat.composerDraft} onMenuOpenChange={setComposerMenuOpen} />
               </>
             )}
           </footer>
@@ -357,6 +371,13 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
           onClose={() => setDialog(null)}
         />
       )}
+      {editing.edit?.confirming && <Dialog open role="alertdialog" title="Replace this message?"
+        description="TideCode will replace this message and remove its reply and any later messages from this chat. Your project files won't change." size="sm" hideClose
+        onOpenChange={open => { if (!open) editing.cancelConfirmation() }} actions={<>
+          <Button autoFocus variant="ghost" disabled={editing.edit.busy} onClick={editing.cancelConfirmation}>Cancel</Button>
+          <Button variant="destructive" disabled={editing.edit.busy} onClick={() => { void editing.confirm((text,draft,guard) =>
+            chat.replaceTurn(text,draft,ai.state.activeId ?? '',modelSelection.model,modelSelection.effort || undefined,guard)) }}>Replace and send</Button>
+        </>} />}
       {deletingThread && <Dialog open role="alertdialog" title="Permanently delete thread?" description="This chat and its messages will be permanently removed from TideCode. This cannot be undone." size="sm" hideClose
         onOpenChange={open => { if (!open && !deleteBusy) setDeletingThread(null) }} actions={<>
           <Button autoFocus variant="ghost" disabled={deleteBusy} onClick={() => setDeletingThread(null)}>Cancel</Button>

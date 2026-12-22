@@ -9,6 +9,7 @@ interface FloatingOptions {
   align?: Align;
   gap?: number;
   matchWidth?: boolean;
+  stableSide?: boolean;
 }
 
 const opposite: Record<Side, Side> = {
@@ -32,6 +33,7 @@ export function useFloatingLayer(
     align = "start",
     gap = 6,
     matchWidth = false,
+    stableSide = false,
   }: FloatingOptions = {},
 ) {
   useLayoutEffect(() => {
@@ -41,6 +43,7 @@ export function useFloatingLayer(
       return;
 
     let frame = 0;
+    let lockedPlacement: Side | undefined;
     const owner = anchor.closest("dialog");
     const position = () => {
       if (!panel.matches(":popover-open")) return;
@@ -81,14 +84,16 @@ export function useFloatingLayer(
         panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
         parseFloat(getComputedStyle(panel).maxHeight) || Infinity,
       );
-      let placement = side;
+      let placement = lockedPlacement ?? side;
       const required =
         side === "top" || side === "bottom" ? naturalHeight : width;
       if (
+        (!stableSide || lockedPlacement === undefined) &&
         available[side] < required &&
         available[opposite[side]] > available[side]
       )
         placement = opposite[side];
+      if (stableSide && lockedPlacement === undefined) lockedPlacement = placement;
       const vertical = placement === "top" || placement === "bottom";
       if (vertical)
         panel.style.setProperty(
@@ -196,5 +201,5 @@ export function useFloatingLayer(
       ])
         panel.style.removeProperty(property);
     };
-  }, [anchorRef, panelRef, open, side, align, gap, matchWidth]);
+  }, [anchorRef, panelRef, open, side, align, gap, matchWidth, stableSide]);
 }

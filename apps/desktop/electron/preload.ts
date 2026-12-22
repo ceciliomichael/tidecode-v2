@@ -22,6 +22,8 @@ const projects: ProjectWorkspaceBridge = {
   pickProject: () => ipcRenderer.invoke('tidecode:projects:pick'),
   saveProject: token => ipcRenderer.invoke('tidecode:projects:save', token),
   cancelProject: async token => { await ipcRenderer.invoke('tidecode:projects:cancel', token) },
+  findMentionFiles: (id, request, query) => ipcRenderer.invoke('tidecode:projects:mention-files', id, request, query),
+  cancelMentionFiles: request => ipcRenderer.invoke('tidecode:projects:cancel-mention', request),
   listDirectory: (id, relative, after) => ipcRenderer.invoke('tidecode:projects:directory', id, relative, after),
   readTextFile: (id, relative) => ipcRenderer.invoke('tidecode:projects:file', id, relative),
   watchDirectories: (id, subscription, directories) => ipcRenderer.invoke('tidecode:projects:watch', id, subscription, directories),
@@ -78,7 +80,7 @@ const ai: import('../src/shared/ai').AiBridge = {
   setModelEnabled: (id, enabled) => ipcRenderer.invoke('tidecode:ai:set-model-enabled', id, enabled),
   manageUsage: () => ipcRenderer.invoke('tidecode:ai:manage-usage'),
   start: request => ipcRenderer.invoke('tidecode:ai:start', request),
-  cancel: id => ipcRenderer.invoke('tidecode:ai:cancel', id),
+  cancel: (id, withdrawEmpty) => ipcRenderer.invoke('tidecode:ai:cancel', id, withdrawEmpty),
   onRunEvent: receive => {
     const handler = (_event: Electron.IpcRendererEvent, part: import('../src/shared/ai').AiRunEvent) => receive(part)
     ipcRenderer.on('tidecode:ai:run-event', handler)
@@ -90,6 +92,7 @@ contextBridge.exposeInMainWorld('tidecodeAi', ai)
 const chatHistory: import('../src/shared/chatHistory').ChatHistoryBridge = {
   list: () => ipcRenderer.invoke('tidecode:chat:list'),
   read: id => ipcRenderer.invoke('tidecode:chat:read',id),
+  branch: (id,turnId) => ipcRenderer.invoke('tidecode:chat:branch',id,turnId),
   update: (id,patch) => ipcRenderer.invoke('tidecode:chat:update',id,patch),
   deleteArchived: id => ipcRenderer.invoke('tidecode:chat:delete',id),
 }

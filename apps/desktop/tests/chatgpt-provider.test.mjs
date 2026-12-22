@@ -105,3 +105,25 @@ test('cached model reconciliation appends new IDs without replacing unchanged ro
   assert.deepEqual(result,[a,b,c]); assert.equal(result[0],a); assert.equal(result[1],b)
   assert.deepEqual(reconcileModels([a,b],[c,b]),[b,c])
 })
+test('separate reasoning summary parts retain paragraph boundaries without splitting deltas', async () => {
+  const req={id:'summary-run',profileId:'profile',model:'gpt-6.1-sol',effort:'medium',messages:[{role:'user',content:'Hello'}]}
+  const events=[
+    {type:'response.created',response:{id:'resp_test',created_at:1,model:req.model}},
+    {type:'response.output_item.added',output_index:0,item:{type:'reasoning',id:'rs_test',summary:[]}},
+    {type:'response.reasoning_summary_text.delta',item_id:'rs_test',output_index:0,summary_index:0,delta:'**Exploring '},
+    {type:'response.reasoning_summary_text.delta',item_id:'rs_test',output_index:0,summary_index:0,delta:'story ideas**'},
+    {type:'response.reasoning_summary_part.done',item_id:'rs_test',output_index:0,summary_index:0},
+    {type:'response.reasoning_summary_part.added',item_id:'rs_test',output_index:0,summary_index:1},
+    {type:'response.reasoning_summary_text.delta',item_id:'rs_test',output_index:0,summary_index:1,delta:'**Brainstorming story concepts**'},
+    {type:'response.reasoning_summary_part.done',item_id:'rs_test',output_index:0,summary_index:1},
+    {type:'response.output_item.done',output_index:0,item:{type:'reasoning',id:'rs_test',summary:[{type:'summary_text',text:'**Exploring story ideas**'},{type:'summary_text',text:'**Brainstorming story concepts**'}]}},
+    {type:'response.output_item.added',output_index:1,item:{type:'message',id:'msg_test',role:'assistant',status:'in_progress',content:[]}},
+    {type:'response.output_text.delta',item_id:'msg_test',output_index:1,delta:'Done'},
+    {type:'response.output_item.done',output_index:1,item:{type:'message',id:'msg_test',role:'assistant',status:'completed',content:[{type:'output_text',text:'Done',annotations:[]}]}},
+    {type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}
+  ]
+  const received=[]
+  await streamChat('test-token',req,new AbortController().signal,part=>received.push(part),async()=>new Response(events.map(e=>`data: ${JSON.stringify(e)}\n\n`).join(''),{headers:{'content-type':'text/event-stream'}}))
+  assert.equal(received.filter(p=>p.type==='reasoning').map(p=>p.delta).join(''),'**Exploring story ideas**\n\n**Brainstorming story concepts**')
+  assert.equal(received.filter(p=>p.type==='text').map(p=>p.delta).join(''),'Done')
+})

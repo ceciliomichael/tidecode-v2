@@ -20,5 +20,15 @@
 - [ChatGPT provider foundation](ai-provider-foundation.md): approved fresh V2 implementation, official local OAuth, protected credentials, live catalog/cache, Vercel AI SDK streaming, synthetic tests and pending real sign-in. Supersedes provider/model mock preview.
 
 - [Durable chat history](chat-history.md): SQLite, crash-safe streaming checkpoints, archive/restore and validated permanent deletion; compact symmetric command-menu action styling.
+- [Project mentions](composer-mentions.md): scoped native file/folder picker, caret anchoring, high-contrast bound references and exact path-only chat payloads in both views.
+- [Editing and early Stop](chat-message-editing.md): SQLite v2, saved mention highlights, trusted absolute path references, confirmed inline chat edits, and safe restoration of an unanswered draft.
 
 - Michael approved committing the verified AI-provider foundation, model capabilities, local tokenizer/context breakdown, durable SQLite history and final command-menu refinements together as a local checkpoint. No push; image attachments remain a future discussion.
+
+- Follow-up to local checkpoint 1c2025e: Michael wants the Source Control commit area's bottom divider restored even in clean repositories, while keeping the changes area empty (no illustration or status text). Removed the clean-only border suppression; the Windows real Git regression passed both views with a nonzero computed border at native DPI, and the Vite build passed. Uncommitted.
+
+- Assistant message width follow-up: 32px narrower than the full column in Chat View and 12px narrower in Editor, user width/font unchanged; final synthetic Windows integration passed. Uncommitted.
+
+- [Sent mentions, inline revert/edit, and immediate Stop](chat-message-editing.md): SQLite migration, validated absolute paths only, hover Undo, transactional replacement, cancel outside, early draft restoration; source check and 17 native tests plus Windows suites passed. Context Estimate uses canonical SSUI opt-in stableSide and configurable gap (registry regenerated locally, no publish), above first in main and below first in inline edit; final CSS anchors tooltip corner at ring center (gap -14, horizontal shift -13). Dedicated Windows geometry and edit/stop suite passed. Removed native tooltip from mention picker rows. Uncommitted.
+
+- Final session checkpoint: restored Source Control divider, narrowed assistant messages, robust file/folder mentions with absolute-path-only provider context, separated reasoning summaries, saved mention styling, inline Revert/Edit and early Stop, stable tooltip geometry, balanced composer matching user-message padding, hover-only V1-aligned completion time/Copy/Branch. Transactional branching passed native history tests and full synthetic Windows Chat/Editor verification. User approved local commit, no push. Restart dev Electron for new IPC.

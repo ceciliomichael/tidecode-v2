@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
+import { blankComposer, prependRecoveredDraft, type ComposerDraft } from '../shared/composerMentions'
 import type { ChatApprovalState } from '../components/chat/ChatMessages'
 import type { ChatScrollState } from '../components/chat/useChatFollowScroll'
 
@@ -7,12 +8,11 @@ interface EditorChatDeck {
   active: string
 }
 
-interface EditorChatDraft {
-  text: string
+interface EditorChatDraft extends ComposerDraft {
   title: string
 }
 
-const emptyDraft: EditorChatDraft = { text: '', title: '' }
+const emptyDraft: EditorChatDraft = { ...blankComposer, title: '' }
 
 function activate(deck: EditorChatDeck | undefined, id: string): EditorChatDeck {
   if (deck?.active === id) return deck
@@ -49,7 +49,7 @@ export function useEditorChatTabs() {
     setDecks(previous => ({ ...previous, [project]: next }))
     setDrafts(previous => {
       if (!previous[id]) return previous
-      const { [id]: removed, ...rest } = previous
+      const rest = { ...previous }; delete rest[id]
       return rest
     })
     scroll.current.delete(id)
@@ -60,10 +60,10 @@ export function useEditorChatTabs() {
   const updateDraft = useCallback((id: string, patch: Partial<EditorChatDraft>) => {
     setDrafts(previous => {
       const next = { ...(previous[id] ?? emptyDraft), ...patch }
-      if (next.text === previous[id]?.text && next.title === previous[id]?.title) return previous
+      if (next.text === previous[id]?.text && next.title === previous[id]?.title && next.mentions === previous[id]?.mentions) return previous
       if (!next.text && !next.title) {
         if (!previous[id]) return previous
-        const { [id]: removed, ...rest } = previous
+        const rest = { ...previous }; delete rest[id]
         return rest
       }
       return { ...previous, [id]: next }
@@ -79,6 +79,13 @@ export function useEditorChatTabs() {
     return saved
   }
 
+  const recoverDraft = useCallback((id: string, original: ComposerDraft, title: string) => {
+    setDrafts(previous => {
+      const current = previous[id] ?? emptyDraft
+      return { ...previous, [id]: { title: current.title || title, ...prependRecoveredDraft(original, current) } }
+    })
+  }, [])
+
   function approvalFor(id: string) {
     let saved = approvals.current.get(id)
     if (!saved) {
@@ -88,5 +95,5 @@ export function useEditorChatTabs() {
     return saved
   }
 
-  return { decks, open, close, draftFor: (id: string) => drafts[id] ?? emptyDraft, updateDraft, scrollFor, approvalFor }
+  return { decks, open, close, draftFor: (id: string) => drafts[id] ?? emptyDraft, updateDraft, recoverDraft, scrollFor, approvalFor }
 }

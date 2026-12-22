@@ -33,11 +33,24 @@ export async function streamChat(token: string, request: AiRunRequest, signal: A
     abortSignal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]), maxRetries: 0, includeRawChunks: true,
     experimental_transform: smoothStream({ delayInMs: 16, chunking: presentationChunk }) })
   let completed = false
+  const reasoningParts = new Set<string>()
+  let reasoningTail = ''
   for await (const part of result.fullStream) {
     signal.throwIfAborted()
     if (part.type === 'text-delta') emit({ id: request.id, type: 'text', delta: part.text })
     else if (part.type === 'reasoning-start') emit({ id: request.id, type: 'reasoning', delta: '' })
-    else if (part.type === 'reasoning-delta') emit({ id: request.id, type: 'reasoning', delta: part.text })
+    else if (part.type === 'reasoning-delta' && part.text) {
+      // OpenAI assigns each summary part its own SDK reasoning ID. Separate
+      // parts as Markdown paragraphs, but preserve ordinary deltas verbatim.
+      const newPart = !reasoningParts.has(part.id)
+      const trailing = reasoningTail.match(/\n*$/)?.[0].length ?? 0
+      const leading = part.text.match(/^\n*/)?.[0].length ?? 0
+      const separator = newPart && reasoningParts.size > 0 ? '\n'.repeat(Math.max(0, 2 - trailing - leading)) : ''
+      reasoningParts.add(part.id)
+      const delta = separator + part.text
+      reasoningTail = (reasoningTail + delta).slice(-2)
+      emit({ id: request.id, type: 'reasoning', delta })
+    }
     else if (part.type === 'raw') {
       const raw = part.rawValue as { type?: string } | null
       if (raw?.type === 'response.completed') completed = true

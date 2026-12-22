@@ -1,19 +1,24 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useImperativeHandle, type Ref, type MouseEvent } from 'react'
-import { ArrowDown } from 'lucide-react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useImperativeHandle, type Ref, type MouseEvent, type ReactNode } from 'react'
+import { ArrowDown, Check, Copy, GitBranch } from 'lucide-react'
 import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
-import { Button } from '../ui/components/button/Button'
+import { Button, IconButton } from '../ui/components/button/Button'
+import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { FileDiffPreview, type PreviewFileDiff } from './FileDiffPreview'
 import { ChatDiffTabHost, ChatFolderRevealHost } from './ChatDiffTab'
 import { Markdown } from '../ui/components/markdown/Markdown'
 import { ChatActivity, LiveChatActivity, mockTimeline, requiresMockApproval, useMockClock, type MockActivity } from './ChatActivity'
 import { ChatApprovalDock, type ApprovalChange, type ApprovalDecision, type ApprovalMode, type ChatApprovalPresentation, type ChatApprovalHandle } from './ChatApproval'
 import { useChatFollowScroll, type ChatScrollState } from './useChatFollowScroll'
+import type { ComposerDraft } from '../../shared/composerMentions'
+import { ChatUserMessage } from './ChatUserMessage'
 import compactMarkdown from '../../shared/CompactMarkdown.module.css'
 import styles from './ChatMessages.module.css'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
+  turnId?: string
+  draft?: ComposerDraft
   live?: { id: string; status: 'running' | 'completed' | 'cancelled' | 'error'; reasoning: string; startedAt: number; reasoningStartedAt?: number; firstTextAt?: number; finishedAt?: number; error?: string; usage?: { inputTokens: number; outputTokens: number }; model?: string }
   fileDiffs?: PreviewFileDiff[]
   activity?: MockActivity
@@ -40,6 +45,10 @@ interface ChatMessagesProps {
   approvalState?: ChatApprovalState
   visible?: boolean
   tabId?: string
+  onEditMessage?: (message: ChatMessage) => void
+  editingTurnId?: string
+  editComposer?: ReactNode
+  onBranchMessage?: (turnId: string) => Promise<void>
 }
 
 const streamedIntro = [
@@ -48,6 +57,35 @@ const streamedIntro = [
   'This is a mock conversation. No project files were read, changed, or deleted.',
 ].join('\n\n')
 
+const responseTimeFormat = new Intl.DateTimeFormat(undefined, {hour:'numeric', minute:'2-digit'})
+function ResponseCopy({ text, onBranch, finishedAt }: { text: string; onBranch?: () => Promise<void>; finishedAt?: number }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+  const [branching, setBranching] = useState(false)
+  useEffect(() => {
+    if (status === 'idle') return
+    const timer = window.setTimeout(() => setStatus('idle'), 1800)
+    return () => window.clearTimeout(timer)
+  }, [status])
+  const label = status === 'copied' ? 'Copied' : status === 'error' ? 'Copy unavailable' : 'Copy response'
+  return <div className={styles.responseActions}>
+    {finishedAt !== undefined && Number.isFinite(finishedAt) && <time className={styles.responseTime} dateTime={new Date(finishedAt).toISOString()}>{responseTimeFormat.format(finishedAt)}</time>}
+    <Tooltip content={status === 'idle' ? 'Copy' : label} feedback={status !== 'idle'} onDismiss={() => setStatus('idle')}>
+      <IconButton className={styles.responseCopy} size="sm" variant="ghost" label={label} type="button"
+        onClick={async () => {
+          try { await navigator.clipboard.writeText(text); setStatus('copied') }
+          catch { setStatus('error') }
+        }}>
+        {status === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+      </IconButton>
+    </Tooltip>
+    {onBranch && <Tooltip content="Branch">
+      <IconButton className={styles.responseCopy} size="sm" variant="ghost" label="Branch in new chat" type="button" disabled={branching}
+        onClick={async () => { setBranching(true); try { await onBranch() } finally { setBranching(false) } }}>
+        <GitBranch size={16} aria-hidden="true" />
+      </IconButton>
+    </Tooltip>}
+  </div>
+}
 function AssistantBody({ message, compact }: { message: ChatMessage; compact: boolean }) {
   return <div className={styles.responseBody} data-response-body><DiagramGallery>
     <Markdown content={message.text} size="md" variant={compact ? 'compact' : 'default'}
@@ -57,8 +95,8 @@ function AssistantBody({ message, compact }: { message: ChatMessage; compact: bo
   </DiagramGallery></div>
 }
 
-function MockAssistant({ message, demo, compact }: {
-  message: ChatMessage; demo: NonNullable<ChatMessage['demo']>; compact: boolean
+function MockAssistant({ message, demo, compact, lastInTurn }: {
+  message: ChatMessage; demo: NonNullable<ChatMessage['demo']>; compact: boolean; lastInTurn: boolean
 }) {
   const reviewAt = demo.startedAt + mockTimeline.streaming
   const waitsForApproval = demo.mode !== 'Full access'
@@ -77,10 +115,12 @@ function MockAssistant({ message, demo, compact }: {
     {message.activity && <ChatActivity activity={message.activity} activityId={demo.id} elapsed={elapsed} mode={demo.mode} decision={demo.decision} workDuration={workDuration} />}
     {text && <p className={styles.streamed} data-streaming={!settled} aria-live={settled ? undefined : 'off'}>{text}</p>}
     {settled && <AssistantBody message={demo.mode === 'Manual' && demo.decision === 'denied' ? { ...message, fileDiffs: undefined } : message} compact={compact} />}
+    {settled && lastInTurn && message.text.trim() && <ResponseCopy text={message.text} finishedAt={endAt} />}
   </>
 }
 
-export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onDecision, composerMenuOpen = false, scrollState, approvalState, visible = true, tabId }: ChatMessagesProps) {
+export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onDecision, composerMenuOpen = false, scrollState, approvalState,
+  visible = true, tabId, onEditMessage, editingTurnId, editComposer, onBranchMessage }: ChatMessagesProps) {
   const approvalDock = useRef<ChatApprovalHandle>(null)
   const collapseOnScroll = useCallback(() => approvalDock.current?.collapse(), [])
   const streaming = messages.some(message => message.live?.status === 'running' || (message.demo && mockRunEndAt(message.demo) > Date.now()))
@@ -134,6 +174,13 @@ export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onD
     area.scrollTop += offset - 16
   }
 
+  function positionRevertOverlay(article: HTMLElement) {
+    const paragraph = article.querySelector('p')
+    if (!paragraph) return
+    const lineHeight = parseFloat(getComputedStyle(paragraph).lineHeight)
+    article.dataset.multiline = String(paragraph.getBoundingClientRect().height > lineHeight * 1.5)
+  }
+
   return (
     <div className={styles.viewport} data-chat-tab-content={tabId}>
     <section ref={scrollArea} className={styles.scrollArea} data-workspace-edge-fade data-chat-following={following} aria-label={visible ? "Conversation" : undefined} onClick={navigateFragment}>
@@ -156,25 +203,41 @@ export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onD
         </div>
       ) : (
         <div ref={content} className={styles.messages} role="log" aria-label={visible ? "Messages" : undefined}>
-          {messages.map((message, index) => (
+          {messages.map((message, index) => {
+            const lastInTurn = message.role === 'assistant' && messages[index + 1]?.role !== 'assistant'
+            const editing = message.role === 'user' && !!message.turnId && message.turnId === editingTurnId
+            const edit = message.role === 'user' && !editing && visible && message.turnId && onEditMessage
+              ? () => onEditMessage(message) : undefined
+            return (
             <article
-              className={message.role === 'user' ? styles.userMessage : styles.assistantMessage + ' ' + compactMarkdown.container}
+              className={message.role === 'user' ? (editing ? styles.inlineEditor : styles.userMessage) : styles.assistantMessage + ' ' + compactMarkdown.container}
+              data-turn-id={message.turnId}
+              data-editable={edit ? 'true' : undefined}
+              onPointerEnter={edit ? event => positionRevertOverlay(event.currentTarget) : undefined}
+              onFocusCapture={edit ? event => positionRevertOverlay(event.currentTarget) : undefined}
+              onClick={edit ? event => {
+                if (!event.defaultPrevented && event.button === 0 && !window.getSelection()?.toString()) edit()
+              } : undefined}
               aria-label={message.role === 'user' ? 'You' : 'Assistant'}
-              key={message.demo?.id ?? index}
+              key={message.demo?.id ?? (message.turnId ? message.role + ':' + message.turnId : index)}
             >
               {message.role === 'assistant' ? (
-                message.demo ? <MockAssistant message={message} demo={message.demo} compact={compact} /> :
+                message.demo ? <MockAssistant message={message} demo={message.demo} compact={compact} lastInTurn={lastInTurn} /> :
                   <>
                     {message.live && <LiveChatActivity {...message.live} running={message.live.status === 'running'} hasText={!!message.text} />}
                     {message.text && <AssistantBody message={message} compact={compact} />}
                     {message.live?.status === 'error' && <p role="alert">{message.live.error}</p>}
                     {message.live?.status === 'cancelled' && <p role="status">Stopped</p>}
+                    {lastInTurn && message.live?.status !== 'running' && message.text.trim() && <ResponseCopy text={message.text} finishedAt={message.live?.finishedAt}
+                      onBranch={onBranchMessage && message.live?.status === 'completed' ? () => onBranchMessage(message.live!.id) : undefined} />}
                   </>
               ) : (
-                <p>{message.text}</p>
+                editing ? editComposer :
+                  <ChatUserMessage text={message.text} draft={message.draft}
+                    onEdit={edit} />
               )}
             </article>
-          ))}
+          )})}
         </div>
       )}
     </section>

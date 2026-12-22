@@ -23,6 +23,10 @@ export interface TooltipProps extends RootProps<"span", "content"> {
   align?: "start" | "center" | "end";
   /** Temporarily suppress feedback without unmounting the trigger. */
   disabled?: boolean;
+  /** Keep the initially selected placement until this open session ends. */
+  stableSide?: boolean;
+  /** Distance in pixels from the anchor, defaults to 8. */
+  gap?: number;
   /** Anchor directly to an existing DOM element (including SVG marks). */
   target?: Element | null;
   /** Keep transient action feedback visible even after the pointer leaves. */
@@ -41,6 +45,8 @@ function AttachedTooltip({
   content,
   side = "top",
   align = "center",
+  stableSide = false,
+  gap = 8,
   disabled,
   children: _children,
   feedback: _feedback,
@@ -52,7 +58,7 @@ function AttachedTooltip({
   const anchor = useMemo(() => ({ current: target ?? null }), [target]);
   const tip = useRef<HTMLSpanElement>(null);
   const visible = !!target && !disabled;
-  useFloatingLayer(anchor, tip, visible, { side, align, gap: 8 });
+  useFloatingLayer(anchor, tip, visible, { side, align, gap, stableSide });
   return (
     <span
       {...props}
@@ -78,6 +84,8 @@ function TriggerTooltip({
   children,
   side = "top",
   align = "center",
+  stableSide = false,
+  gap = 8,
   disabled = false,
   feedback = false,
   onDismiss,
@@ -121,7 +129,7 @@ function TriggerTooltip({
       onDismiss?.();
     });
   }, [open, onDismiss]);
-  useFloatingLayer(anchor, tip, open, { side, align, gap: 8 });
+  useFloatingLayer(anchor, tip, open, { side, align, gap, stableSide });
   const child =
     isValidElement<{ tabIndex?: number; "aria-describedby"?: string }>(
       children,

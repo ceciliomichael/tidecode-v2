@@ -1,7 +1,8 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
-import { ArrowUp, Ellipsis, Paperclip, Square } from 'lucide-react'
+import { ArrowUp, Ellipsis, Square } from 'lucide-react'
 import { Button, IconButton } from '../ui/components/button/Button'
-import { Textarea } from '../ui/components/input/Input'
+import { FileMentionInput } from './FileMentionInput'
+import { blankComposer, messageWithFilePaths, type ComposerDraft } from '../../shared/composerMentions'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { Popover } from '../ui/components/popover/Popover'
 import { Select, type SelectProps } from '../ui/components/select/Select'
@@ -14,13 +15,16 @@ import styles from './ChatComposer.module.css'
 
 export interface ChatComposerHandle {
   hasDraft: boolean
+  focus: () => void
 }
 
 type ComposerMenu = 'Approval mode' | 'Model' | 'Reasoning effort' | 'Chat settings'
 
 interface ChatComposerProps {
   ref?: Ref<ChatComposerHandle>
-  onSend: (text: string) => boolean
+  onSend: (text: string, draft: ComposerDraft) => boolean
+  onCancelEdit?: () => void
+  editingDialogOpen?: boolean
   models: { value: string; label: string; efforts: string[]; defaultEffort: string }[]
   running: boolean
   historyLoading?: boolean
@@ -32,7 +36,8 @@ interface ChatComposerProps {
   modelSelection: AiModelSelection
   onModelSelection: (selection: AiModelSelection) => void
   onMenuOpenChange?: (open: boolean) => void
-  draft?: { text: string; onChange: (text: string) => void }
+  projectId?: string
+  draft: ComposerDraft & { onChange: (draft: ComposerDraft) => void }
 }
 
 const approvalOptions = approvalModes.map(mode => ({ label: mode, value: mode }))
@@ -60,12 +65,11 @@ function ComposerSelect({ options, ...props }: SelectProps) {
   )
 }
 
-export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection, onMenuOpenChange, draft, models, running, historyLoading, onStop, contextUsage }: ChatComposerProps) {
-  const [localText, setLocalText] = useState('')
-  const text = draft?.text ?? localText
-  const setText = draft?.onChange ?? setLocalText
+export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection, onMenuOpenChange, draft, projectId, models, running, historyLoading, onStop, contextUsage, onCancelEdit, editingDialogOpen }: ChatComposerProps) {
+  const { text } = draft
   const [openMenu, setOpenMenu] = useState<ComposerMenu | null>(null)
-  useLayoutEffect(() => { onMenuOpenChange?.(openMenu !== null) }, [openMenu, onMenuOpenChange])
+  const [fileMenuOpen, setFileMenuOpen] = useState(false)
+  useLayoutEffect(() => { onMenuOpenChange?.(openMenu !== null || fileMenuOpen) }, [openMenu, fileMenuOpen, onMenuOpenChange])
   function menuState(menu: ComposerMenu) {
     return {
       open: openMenu === menu,
@@ -83,8 +87,7 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
     if (!node || !right || !sizer) return
     const update = () => {
       const widths = [...sizer.children].map(child => Math.ceil(child.getBoundingClientRect().width) + 2)
-      // Toolbar gap and paperclip, including the adjacent two-pixel gap.
-      const available = node.clientWidth - right.getBoundingClientRect().width - 8 - 30
+      const available = node.clientWidth - right.getBoundingClientRect().width - 8
       if (widths.reduce((sum, width) => sum + width, 0) <= available) {
         setVisibleCount(widths.length)
         return
@@ -118,9 +121,30 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
     })
   }, [visibleCount, labels.length, model.efforts.length])
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const form = useRef<HTMLFormElement>(null)
+  const insidePress = useRef<Event | null>(null)
+  useLayoutEffect(() => {
+    if (!onCancelEdit || editingDialogOpen) return
+    function leave(event: PointerEvent) {
+      const node = event.target
+      if (!(node instanceof Element) || node.closest('dialog[open]') || insidePress.current === event || form.current?.contains(node)) return
+      // React capture also follows portals belonging to this composer, so
+      // choosing a file or a model in a popup is an inside press.
+      onCancelEdit?.()
+    }
+    document.addEventListener('pointerdown', leave)
+    return () => document.removeEventListener('pointerdown', leave)
+  }, [onCancelEdit, editingDialogOpen])
   const hasDraft = text.trim().length > 0
   const canSend = hasDraft && !!model.value && !running && !historyLoading
-  useImperativeHandle(ref, () => ({ hasDraft }), [hasDraft])
+  useImperativeHandle(ref, () => ({ hasDraft, focus: () => textarea.current?.focus({ preventScroll: true }) }), [hasDraft])
+  const editing = !!onCancelEdit
+  useLayoutEffect(() => {
+    if (editing) {
+      const field = textarea.current
+      field?.focus({ preventScroll: true }); field?.setSelectionRange(field.value.length, field.value.length)
+    }
+  }, [editing])
 
   useLayoutEffect(() => {
     const field = textarea.current
@@ -145,12 +169,15 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSend) return
-    if (!onSend(text.trim())) return
-    setText('')
+    if (!onSend(messageWithFilePaths(draft).trim(), { text: draft.text, mentions: draft.mentions }) || editing) return
+    draft.onChange(blankComposer)
     textarea.current?.focus()
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && onCancelEdit) {
+      event.preventDefault(); onCancelEdit(); return
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
         (sendOnEnter ? !event.ctrlKey && !event.metaKey : event.ctrlKey || event.metaKey)) {
       event.preventDefault()
@@ -159,21 +186,11 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
   }
 
   return (
-    <form className={styles.composer} onSubmit={submit}>
-      <Textarea
-        ref={textarea}
-        className={styles.prompt}
-        variant="ghost"
-        rows={1}
-        aria-label="Message"
-        placeholder="Type a message..."
-        value={text}
-        onValueChange={setText}
-        onKeyDown={handleKeyDown}
-      />
+    <form ref={form} className={styles.composer} onSubmit={submit}
+      onPointerDownCapture={editing ? event => { insidePress.current = event.nativeEvent } : undefined}>
+      <FileMentionInput field={textarea} draft={draft} projectId={projectId} onChange={draft.onChange} onKeyDown={handleKeyDown} onOpenChange={setFileMenuOpen} label={editing ? 'Edit message' : 'Message'} inline={editing} />
       <div ref={toolbar} className={styles.toolbar}>
         <div className={styles.leftControls}>
-          <span className={styles.paperclip} aria-hidden="true"><Paperclip size={14} /></span>
           {visibleCount >= 1 && <ComposerSelect label="Approval mode" {...menuState('Approval mode')} value={approvalMode}
             options={approvalOptions}
             onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />}
@@ -210,16 +227,16 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
           <div ref={labelSizer} className={styles.toolbarSizer} aria-hidden="true">{labels.map((label, index) => <span key={index}>{label}</span>)}</div>
         </div>
         <div ref={rightControls} className={styles.rightControls}>
-          <ContextIndicator usage={contextUsage} maxTokens={getTideCodeContextWindow(model.value)} />
+          <ContextIndicator side={editing ? 'bottom' : 'top'} usage={contextUsage} maxTokens={getTideCodeContextWindow(model.value)} />
 
-          <Tooltip content={running ? 'Stop response' : 'Send message'}>
+          <Tooltip content={running ? 'Stop response' : editing ? 'Send edited message' : 'Send message'}>
             <IconButton
               className={styles.sendButton}
               shape="circle"
               size="md"
               variant="primary"
               type={running ? 'button' : 'submit'}
-              label={running ? 'Stop response' : 'Send message'}
+              label={running ? 'Stop response' : editing ? 'Send edited message' : 'Send message'}
               onClick={running ? onStop : undefined}
               disabled={!running && !canSend}
             >

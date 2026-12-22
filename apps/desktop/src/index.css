@@ -27,11 +27,14 @@
   --ss-dropdown-chevron-size: 1em;
   --ss-native-text-shift: 0px;
   --chat-width: 780px;
+  --chat-surface-padding: 13px 17px;
   --chat-floating-shadow: 0 1px 3px #00000014, 0 2px 4px #00000008;
   --workspace-motion: 300ms ease-out;
   --ss-primary-disabled: color-mix(in srgb, var(--ss-primary) 28%, var(--ss-panel));
   --ss-primary-disabled-text: color-mix(in srgb, var(--ss-accent) 62%, var(--ss-muted));
 }
+
+[data-editor-chat="true"] { --chat-surface-padding: 8px 11px; }
 
 :root[data-theme="light"] {
   --ss-bg: #f6f7f6;

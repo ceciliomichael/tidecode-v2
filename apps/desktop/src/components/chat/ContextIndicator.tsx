@@ -5,6 +5,7 @@ import styles from './ContextIndicator.module.css'
 interface ContextIndicatorProps {
   usage: ContextEstimate
   maxTokens?: number
+  side?: 'top' | 'bottom'
 }
 
 const segments = 8
@@ -14,7 +15,7 @@ function formatTokens(tokens: number) {
   return tokens < 1000 ? String(tokens) : new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(tokens / 1000) + 'k'
 }
 
-export function ContextIndicator({ usage, maxTokens }: ContextIndicatorProps) {
+export function ContextIndicator({ usage, maxTokens, side = 'top' }: ContextIndicatorProps) {
   const { usedTokens, conversationTokens, systemTokens } = usage
   const hasUsage = typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens >= 0
   const hasLimit = typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0
@@ -23,7 +24,7 @@ export function ContextIndicator({ usage, maxTokens }: ContextIndicatorProps) {
   const activeSegments = Math.min(segments, Math.ceil(ratio * segments))
   const pressure = ratio >= 0.9 ? 'critical' : ratio >= 0.75 ? 'warning' : 'normal'
   return (
-    <Tooltip side="top" align="end" content={(
+    <Tooltip className={styles.contextTooltip} side={side} align="end" stableSide gap={-14} content={(
       <span className={styles.details}>
         <span className={styles.heading}>Context estimate {hasUsage && hasLimit && <strong>{percent}</strong>}</span>
         <span className={styles.tokens}>{hasLimit ? `${hasUsage ? formatTokens(usedTokens) : '-'} / ${formatTokens(maxTokens)} tokens` : hasUsage ? `${formatTokens(usedTokens)} tokens` : 'Context usage unavailable'}</span>

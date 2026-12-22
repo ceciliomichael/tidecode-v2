@@ -198,7 +198,8 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
   return result
 })
 app.whenReady().then(async () => {
-  if (process.argv.includes('--chatgpt-integration-only')) {
+  const editingSmoke = process.argv.includes('--chat-edit-smoke-only')
+  if (process.argv.includes('--chatgpt-integration-only') || editingSmoke) {
     const { generateKeyPair, exportJWK, SignJWT } = await import('jose')
     const { publicKey, privateKey } = await generateKeyPair('RS256')
     const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256' }
@@ -231,13 +232,38 @@ app.whenReady().then(async () => {
       if (href === 'https://api.openai.com/v1/responses') {
         const body=JSON.parse(init.body)
         assert.equal(body.model,'gpt-6.1-sol'); assert.equal(body.reasoning.effort,'medium'); assert.equal(body.reasoning.summary,'auto'); assert.equal(body.store,false); assert.equal(body.stream,true)
-        assert.ok(JSON.stringify(body.input).includes('Hello from TideCode'))
+        const latest = JSON.stringify(body.input.filter(message => message.role === 'user').at(-1))
+        const boundFile = JSON.stringify('@' + path.join(alpha,'src','main.ts')).slice(1,-1)
+        const boundFolder = JSON.stringify('@' + path.join(alpha,'src')).slice(1,-1)
+        if (!editingSmoke) assert.ok(JSON.stringify(body.input).includes('Hello from TideCode'))
+        if (editingSmoke && latest.includes('EDIT original literal')) {
+          assert.ok(latest.includes('EDIT original literal @main.ts ' + boundFile + ' ' + boundFolder), 'Only the selected mentions expand to trusted absolute paths; identical typed @ text remains literal')
+        }
+        if (editingSmoke && latest.includes('EDIT replacement')) {
+          assert.ok(!JSON.stringify(body.input).includes('EDIT following turn'), 'Replacement must not send the discarded subsequent turn')
+          assert.ok(latest.includes(boundFile + ' ' + boundFolder), 'Replacement transmits canonical absolute bound paths')
+        }
+        if (JSON.stringify(body.input).includes('Hello from TideCode editor history')) {
+          assert.ok(JSON.stringify(body.input).includes(boundFile + ' ' + boundFolder) && !JSON.stringify(body.input).includes(boundFile + ' ' + boundFolder + '/'), 'Bound file and folder arrive as exact absolute paths with no trailing slash')
+          assert.ok(!JSON.stringify(body.input).includes('const answer = 42;') && !JSON.stringify(body.input).includes('src/cache-a.ts'), 'Mentioning a file or directory does not silently attach content or listings')
+        }
         const reply = 'Hello from ChatGPT. ' + 'This is a large streamed burst. '.repeat(JSON.stringify(body.input).includes('Stop scroll test') ? 350 : 20) + 'END OF RESPONSE'
         const events=[{type:'response.created',response:{id:'resp_test',created_at:1,model:body.model}},{type:'response.output_item.added',output_index:0,item:{type:'reasoning',id:'rs_test',summary:[]}},{type:'response.reasoning_summary_text.delta',item_id:'rs_test',output_index:0,summary_index:0,delta:'**Reviewing the request** and `context`'},{type:'response.output_item.done',output_index:0,item:{type:'reasoning',id:'rs_test',summary:[{type:'summary_text',text:'**Reviewing the request** and `context`'}]}},{type:'response.output_item.added',output_index:1,item:{type:'message',id:'msg_test',role:'assistant',status:'in_progress',content:[]}},{type:'response.output_text.delta',item_id:'msg_test',output_index:1,delta:reply},{type:'response.output_item.done',output_index:1,item:{type:'message',id:'msg_test',role:'assistant',status:'completed',content:[{type:'output_text',text:reply,annotations:[]}]}},{type:'response.completed',response:{usage:{input_tokens:2,output_tokens:3,total_tokens:5}}}]
         const noSummary = JSON.stringify(body.input).includes('No summary requested')
         if (noSummary) { events.splice(2, 1); events[2].item.summary = [] }
+        else { events[3].item.summary.push({type:'summary_text',text:'**Checking another idea**'}); events.splice(3,0,{type:'response.reasoning_summary_part.done',item_id:'rs_test',output_index:0,summary_index:0},{type:'response.reasoning_summary_part.added',item_id:'rs_test',output_index:0,summary_index:1},{type:'response.reasoning_summary_text.delta',item_id:'rs_test',output_index:0,summary_index:1,delta:'**Checking another idea**'},{type:'response.reasoning_summary_part.done',item_id:'rs_test',output_index:0,summary_index:1}) }
         const stream = new ReadableStream({async start(controller) {
           const emit = e => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`))
+          if (editingSmoke && latest.includes('EDIT hold')) {
+            events.slice(0,3).forEach(emit)
+            if (!latest.includes('EDIT hold early')) events.slice(3,-1).forEach(emit)
+            // Stay open until the app aborts. Never allow this fixture to send
+            // a completion between observing a phase and pressing Stop/Revert.
+            const abort = () => { try { controller.error(new DOMException('Aborted','AbortError')) } catch {} }
+            if (init.signal?.aborted) abort()
+            else init.signal?.addEventListener('abort',abort,{once:true})
+            return
+          }
           await new Promise(resolve => setTimeout(resolve, 700))
           events.slice(0,3).forEach(emit)
           await new Promise(resolve => setTimeout(resolve, 700))
@@ -1265,7 +1291,28 @@ app.whenReady().then(async () => {
       app.exit(0)
       return
     }
+    if (process.argv.includes('--chat-mentions-only')) {
+      await require('./chat-mentions-smoke.cjs')({ js, win, mouse, until, wait, click, clickText, pick, selectView, alpha, beta, errors })
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--command-menu-scale-only')) {
+      const contextTrigger = `document.querySelector('[data-context-indicator]').closest('[data-ss-tooltip-trigger]')`
+      const contextTip = `Array.from(document.querySelectorAll('[role=tooltip]')).find(el => el.textContent.includes('Context estimate'))`
+      await js(`(() => {const el=${contextTrigger}; const r=el.getBoundingClientRect(); el.style.transform='translateY('+(160-r.top)+'px)'})()`)
+      const anchor = await js(`${contextTrigger}.getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved',anchor.x+anchor.width/2,anchor.y+anchor.height/2)
+      await until(`${contextTip}?.matches(':popover-open') && ${contextTip}.dataset.ssPlacement==='top'`, 'Context tooltip initially opens above when room is available')
+      assert.ok(await js(`Math.abs(((${contextTrigger}.getBoundingClientRect().top+${contextTrigger}.getBoundingClientRect().bottom)/2)-${contextTip}.getBoundingClientRect().bottom)<1`), 'Context tooltip lower edge meets the ring center')
+      assert.ok(await js(`Math.abs(((${contextTrigger}.getBoundingClientRect().left+${contextTrigger}.getBoundingClientRect().right)/2)-${contextTip}.getBoundingClientRect().right)<1`), 'Context tooltip lower-right corner aligns horizontally with the ring center')
+      await js(`(() => {const t=${contextTip};t.style.paddingBlockEnd='180px';window.dispatchEvent(new Event('resize'))})()`)
+      await wait(150)
+      assert.equal(await js(`${contextTip}.dataset.ssPlacement`),'top','Growing tooltip retains its original side during this hover')
+      await mouse('mouseMoved',1,1); await until(`!${contextTip}?.matches(':popover-open')`, 'Context tooltip hides on leave')
+      await mouse('mouseMoved',anchor.x+anchor.width/2,anchor.y+anchor.height/2)
+      await until(`${contextTip}?.matches(':popover-open') && ${contextTip}.dataset.ssPlacement==='bottom'`, 'New hover chooses the available downward side')
+      await mouse('mouseMoved',1,1)
+      await js(`(() => {${contextTip}.style.removeProperty('padding-block-end');${contextTrigger}.style.removeProperty('transform')})()`)
       async function checkPalette(selector) {
         assert.deepEqual(await rowSize(selector), [36, '10px'])
         assert.ok(await js(`(() => { const panel = document.querySelector('dialog[open]'); const row = panel.querySelector(${JSON.stringify(selector)}); const search = panel.querySelector('[data-command-search] input'); return panel.getBoundingClientRect().width <= 640.5 && Math.abs(search.getBoundingClientRect().height - 40) < 1 && getComputedStyle(row).fontSize === '14px' })()`), 'Shared compact command palette geometry')
@@ -1294,6 +1341,11 @@ app.whenReady().then(async () => {
       return
     }
 
+    if (editingSmoke) {
+      await require('./chat-edit-smoke.cjs')({ js, win, mouse, until, wait, click, clickText, pick, selectView, alpha, errors })
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--chatgpt-integration-only')) {
       await click('Settings')
       const nav = name => js(`[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')].find(item => item.textContent.startsWith(${JSON.stringify(name)})).click()`)
@@ -1352,11 +1404,22 @@ app.whenReady().then(async () => {
       await until(`Number(document.querySelector('[data-context-indicator]')?.dataset.contextUsed) > ${promptTokens} && !!document.querySelector('button[aria-label="Stop response"]')`, 'Local estimate grows while output is streaming')
       await until(`document.querySelector('[aria-label="Assistant"]')?.textContent.includes('END OF RESPONSE')`, 'Actual AI SDK streams the entire reply into Chat')
       await until(`!!document.querySelector('button[aria-label="Send message"]')`, 'Successful terminal event releases running state')
+      await until(`document.querySelectorAll('button[aria-label="Copy response"]').length === 1`, 'One copy action follows the final reply')
+      assert.ok(await js(`(() => {const button=document.querySelector('button[aria-label="Copy response"]'), row=button.closest('[class*="responseActions"]'), article=button.closest('article'), a=article.getBoundingClientRect(), r=row.getBoundingClientRect();return Math.abs(a.right-r.right)<1 && Math.abs(a.bottom-r.bottom-6)<1 && getComputedStyle(article).paddingBottom === '24px' })()`), 'V1 action row is positioned at the right edge with matching bottom spacing')
+      assert.ok(await js(`(() => { const b=document.querySelector('button[aria-label="Copy response"]'), t=b.closest('[class*="responseActions"]').querySelector('time'); return !!t && Number.isFinite(Date.parse(t.dateTime)) && t.getBoundingClientRect().right < b.getBoundingClientRect().left })()`), 'Local completion time precedes the Copy action')
+      await mouse('mouseMoved', 1, 1)
+      assert.equal(await js(`getComputedStyle(document.querySelector('button[aria-label="Copy response"]').closest('[class*="responseActions"]')).opacity`), '0', 'Response copy is hidden until hover or focus')
+      await js(`window.responseCopyFixture = null; Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.responseCopyFixture=text}}); document.querySelector('button[aria-label="Copy response"]').focus(); document.querySelector('button[aria-label="Copy response"]').click()`)
+      await until(`!!document.querySelector('button[aria-label="Copied"]')`, 'Copy action shows confirmation')
+      assert.equal(await js('window.responseCopyFixture'), 'Hello from ChatGPT. ' + 'This is a large streamed burst. '.repeat(20) + 'END OF RESPONSE', 'Copy preserves exact answer without reasoning')
+      await js(`delete navigator.clipboard.writeText; document.activeElement.blur()`)
       assert.ok(await js(`(() => { const assistant = document.querySelector('[aria-label="Assistant"]'); const user = document.querySelector('[aria-label="You"]'); return assistant.getBoundingClientRect().width < user.getBoundingClientRect().width && getComputedStyle(assistant).fontSize === getComputedStyle(user).fontSize })()`), 'Assistant maximum width is smaller than a full-width user message')
       assert.ok(await js(`document.querySelector('[aria-label="Agent activity"] button').textContent.startsWith('Worked for ') && document.querySelector('[aria-label="Agent activity"] button').getAttribute('aria-expanded') === 'false'`), 'Reasoning collapses into completed Worked for')
       assert.ok(await js(`(() => { const assistant = document.querySelector('[aria-label="Assistant"]'); const worked = assistant.querySelector('[aria-label="Agent activity"] button'); const response = assistant.querySelector('[data-response-body]'); return Math.abs(response.getBoundingClientRect().left - worked.getBoundingClientRect().left) < 1 })()`), 'Final response stays aligned with Worked for')
       await js(`document.querySelector('[aria-label="Agent activity"] button').click()`)
       assert.ok(await js(`(() => { const assistant = document.querySelector('[aria-label="Assistant"]'); const thought = assistant.querySelector('[data-worked-steps] button'); const response = assistant.querySelector('[data-response-body]'); return Math.abs(thought.getBoundingClientRect().left - response.getBoundingClientRect().left - 6) < 1 })()`), 'Only expanded work history is indented')
+      await js(`document.querySelector('[data-worked-steps] button').click()`)
+      await until(`(() => { const strong = [...document.querySelectorAll('[aria-label="Agent activity"] strong')]; return strong.length>=2 && strong[0].textContent==='Reviewing the request' && strong[1].textContent==='Checking another idea' && strong[0].closest('p')!==strong[1].closest('p') })()`, 'Separate reasoning summary parts render as separate Markdown paragraphs')
       await js(`document.querySelector('[aria-label="Agent activity"] button').click()`)
       await until(`document.querySelector('[data-context-indicator]')?.dataset.contextUsed === '5' && document.querySelector('[data-context-indicator]')?.dataset.contextMax === '272000'`, 'Actual token usage uses the selected model TideCode default context window')
       await mouse('mouseMoved', contextRect.x + contextRect.width / 2, contextRect.y + contextRect.height / 2)
@@ -1366,6 +1429,7 @@ app.whenReady().then(async () => {
       await click('Send message')
       await until(`document.querySelectorAll('[aria-label="Agent activity"] button[data-activity-kind]') && [...document.querySelectorAll('[aria-label="Assistant"]')].at(-1)?.textContent.includes('Hello from ChatGPT')`, 'Second real response with no summary')
       await until(`!!document.querySelector('button[aria-label="Send message"]')`, 'Second response completes')
+      assert.equal(await js(`document.querySelectorAll('button[aria-label="Copy response"]').length`), 2, 'Each completed response has its own copy action')
       assert.ok(await js(`![...document.querySelectorAll('[aria-label="Assistant"]')].at(-1).querySelector('[aria-label="Agent activity"]')`), 'No empty completed reasoning or Worked for disclosure')
       await type('Message','Stop scroll test')
       await click('Send message')
@@ -1391,6 +1455,20 @@ app.whenReady().then(async () => {
       assert.equal(await js(`document.querySelectorAll('[aria-label="Assistant"]').length`),0,'Metadata loads without message bodies')
       await js(`Array.from(document.querySelectorAll('[data-sidebar-item]')).find(el => el.textContent.startsWith('Hello from TideCode')).click()`)
       await until(`document.querySelectorAll('[aria-label="Assistant"]').length === 3 && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Opening saved thread loads all message bodies')
+      await js(`document.querySelector('button[aria-label="Branch in new chat"]').click()`)
+      await until(`document.querySelectorAll('[aria-label="Assistant"]').length === 1 && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Branch opens only the selected conversation prefix')
+      const branchedThreads=await js('window.tidecodeChatHistory.list()')
+      const branched=branchedThreads.value.find(thread=>thread.id!==savedThread.id)
+      assert.ok(branched && branched.projectId===savedThread.projectId && branched.providerProfileId===savedThread.providerProfileId)
+      const branchMessages=await js(`window.tidecodeChatHistory.read(${JSON.stringify(branched.id)})`)
+      assert.equal(branchMessages.value.length,2); assert.equal(branchMessages.value[1].text,savedMessages.value[1].text)
+      assert.notEqual(branchMessages.value[1].live.id,savedMessages.value[1].live.id)
+      assert.deepEqual((await js(`window.tidecodeChatHistory.read(${JSON.stringify(savedThread.id)})`)).value,savedMessages.value,'Branch leaves original untouched')
+      await js(`Array.from(document.querySelectorAll('[data-sidebar-item]')).find(el => el.textContent.startsWith('Hello from TideCode')).click()`)
+      await until(`document.querySelectorAll('[aria-label="Assistant"]').length === 3`, 'Original history remains selectable')
+      await js(`window.tidecodeChatHistory.update(${JSON.stringify(branched.id)},{archived:true}).then(()=>window.tidecodeChatHistory.deleteArchived(${JSON.stringify(branched.id)}))`)
+      await win.webContents.reload()
+      await until(`document.querySelector('[aria-label="Conversation history"]')?.textContent.includes('Hello from TideCode') && !document.querySelector('[aria-label="Conversation history"]').textContent.includes('Branch of')`, 'Reload fixture history after direct branch cleanup')
       await js(`Array.from(document.querySelectorAll('button')).find(el => el.getAttribute('aria-label')?.startsWith('Archive thread Hello from TideCode')).click()`)
       await until(`!document.querySelector('[aria-label="Conversation history"]').textContent.includes('Hello from TideCode')`, 'Archived thread removed from recent history')
       await click('Filter threads'); await clickText('[role="menu"] [role="menuitem"]', 'Archived')
@@ -1404,10 +1482,28 @@ app.whenReady().then(async () => {
       await until(`!document.querySelector('[aria-label="Conversation history"]').textContent.includes('Hello from TideCode')`, 'Permanent deletion removes archived thread')
       assert.deepEqual((await js(`window.tidecodeChatHistory.list()`)).value,[])
       await selectView('Editor View','editor'); await click('Projects'); await pick(alpha)
-      await type('Message','Hello from TideCode editor history')
+      await js("document.querySelector('textarea[aria-label=Message]').focus()")
+      await type('Message','Hello from TideCode editor history @src/main')
+      await until("!!document.querySelector('[role=option][aria-label=\"File: src/main.ts\"]')", 'Find fixture file by path')
+      await js("document.querySelector('[role=option][aria-label=\"File: src/main.ts\"]').click()")
+      await win.webContents.insertText('@sr')
+      await until("!!document.querySelector('[role=option][aria-label=\"Folder: src\"]')", 'Find fixture directory by path')
+      await js("document.querySelector('[role=option][aria-label=\"Folder: src\"]').click()")
       await click('Send message')
       await until(`!!document.querySelector('button[aria-label="Stop response"]')`, 'Editor sends persisted chat')
       await until(`!!document.querySelector('button[aria-label="Send message"]') && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Editor chat completes')
+      const editorOriginal=(await js('window.tidecodeChatHistory.list()')).value[0]
+      await js(`document.querySelector('[aria-label="Conversation"] button[aria-label="Branch in new chat"]').click()`)
+      await until(`document.querySelector('[aria-label="Open chats"] [data-active=true]')?.textContent.includes('Branch of') && document.querySelector('[aria-label="Conversation"]')?.textContent.includes('END OF RESPONSE')`, 'Editor branch opens a separate active tab')
+      const editorBranched=(await js('window.tidecodeChatHistory.list()')).value.find(thread=>thread.id!==editorOriginal.id)
+      assert.equal(editorBranched.projectId,editorOriginal.projectId)
+      await click('Chat history')
+      await js(`document.querySelector('[data-command-id="archive-thread-${editorBranched.id}"]').click()`)
+      await clickText('[data-command-id]','Show archived threads')
+      await js(`document.querySelector('[data-command-id="delete-thread-${editorBranched.id}"]').click()`)
+      await clickText('[role="alertdialog"] button','Delete permanently')
+      await until(`!document.querySelector('[data-command-id="delete-thread-${editorBranched.id}"]')`, 'Editor branch can be deleted independently')
+      await closeDialog()
       await click('Chat history')
       await until(`!!document.querySelector('[data-command-id^="archive-thread-"]')`, 'Editor recent history has archive action')
       await until(`document.querySelector('[data-command-id^="thread-"]')?.getBoundingClientRect().height > 30`, 'Editor history row is visible')
@@ -3421,10 +3517,10 @@ app.whenReady().then(async () => {
       await until(`(() => {
         const list = document.querySelector('${cleanState}')
         return !!list && list.children.length === 0 &&
-          getComputedStyle(list.previousElementSibling).borderBottomWidth === '0px' &&
+          parseFloat(getComputedStyle(list.previousElementSibling).borderBottomWidth) > 0 &&
           !!document.querySelector('${panel} [aria-label="Commit message"]') &&
           !!document.querySelector('${panel} [data-source-commit][data-head]')
-      })()`, 'Clean repository leaves the changes area blank without a divider while controls and History remain')
+      })()`, 'Clean repository leaves the changes area blank with its commit divider and controls and History remain')
       const longPath = 'src/changed-file-with-a-long-name-' + 'preview-'.repeat(8) + 'example.ts'
       writeFileSync(path.join(repo, longPath), 'changed file tooltip fixture\n')
       await click('Refresh source control')

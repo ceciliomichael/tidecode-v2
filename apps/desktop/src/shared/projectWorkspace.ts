@@ -31,6 +31,8 @@ export interface WorkspaceEntry {
   kind: 'directory' | 'file'
 }
 
+export interface ProjectMentionEntry { path: string; kind: WorkspaceEntry['kind'] }
+
 const directoryCollator = new Intl.Collator()
 export function compareWorkspaceEntries(a: WorkspaceEntry, b: WorkspaceEntry) {
   if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
@@ -128,6 +130,8 @@ export interface ProjectWorkspaceBridge {
   pickProject: () => Promise<WorkspaceResult<ProjectSelection | null>>
   saveProject: (token: string) => Promise<WorkspaceResult<WorkspaceProject>>
   cancelProject: (token: string) => Promise<void>
+  findMentionFiles: (projectId: string, request: string, query: string) => Promise<WorkspaceResult<{ entries: ProjectMentionEntry[]; limited: boolean }>>
+  cancelMentionFiles: (request: string) => Promise<void>
   listDirectory: (projectId: string, relativePath: string, after?: WorkspaceEntry) => Promise<WorkspaceResult<DirectoryListing>>
   readTextFile: (projectId: string, relativePath: string) => Promise<WorkspaceResult<string>>
   watchDirectories: (projectId: string, subscription: string, directories: string[]) => Promise<WorkspaceResult<void>>

@@ -12,6 +12,7 @@ import { readProjectImage } from './projectImage'
 import { markdownWebUrl } from '../../src/shared/markdownLinks'
 import { searchProject, type ProjectSearchSnapshot } from './projectSearch'
 import { replaceProjectMatches } from './projectReplace'
+import { createMentionFileFinder } from './projectMentionFiles'
 import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
 import { gitBranch, gitCommitFiles, gitDiff, gitSnapshot, performGitAction, prepareGitDiscard } from './projectGit'
 
@@ -45,6 +46,8 @@ export function registerProjectIpc(rendererUrl: string) {
   const replacing = new WeakSet<WebContents>()
   const sources = new WeakMap<WebContents, Map<CaptureSlot, SourceSlot>>()
   const observed = new WeakSet<WebContents>()
+  const mentions = new WeakMap<WebContents, { request: string; controller: AbortController }>()
+  const findMentionFiles = createMentionFileFinder()
   const transferring = new WeakSet<WebContents>()
   const documentSaves = new Map<string, Promise<unknown>>()
   const fileMutations = new Set<string>()
@@ -74,6 +77,8 @@ export function registerProjectIpc(rendererUrl: string) {
     observed.add(owner)
     function reset() {
       stopWatching(owner)
+      mentions.get(owner)?.controller.abort()
+      mentions.delete(owner)
       searches.get(owner)?.controller.abort()
       searches.delete(owner)
       choices.delete(owner)
@@ -211,6 +216,19 @@ export function registerProjectIpc(rendererUrl: string) {
     }
   })
 
+  handle('mention-files', 'Could not find project files.', async (event, id, request, query) => {
+    if (typeof request !== 'string' || request.length > 64) throw new WorkspaceAccessError('Invalid file query.')
+    const owner = event.sender
+    mentions.get(owner)?.controller.abort()
+    const controller = new AbortController()
+    mentions.set(owner, { request, controller })
+    try { return await findMentionFiles(await store.rootFor(id), query, controller.signal) }
+    finally { if (mentions.get(owner)?.controller === controller) mentions.delete(owner) }
+  })
+  handle('cancel-mention', 'Could not close file search.', async (event, request) => {
+    const lookup = mentions.get(event.sender)
+    if (lookup && lookup.request === request) lookup.controller.abort()
+  })
   handle('directory', 'Could not list this folder.', async (_event, id, relative, after) =>
     readProjectDirectory(await store.rootFor(id), relative, after))
   handle('file', 'Could not preview this file.', async (_event, id, relative) =>
@@ -480,5 +498,5 @@ export function registerProjectIpc(rendererUrl: string) {
     rootFor: store.rootFor,
     isCurrentRenderer: owner => !owner.isDestroyed() && owner.mainFrame.url === appUrl,
   })
-  return { flushWorkspaceState: () => Promise.all([workspaceState.flush(), recycleUndo.dispose()]), closeTerminals: terminal.dispose }
+  return { flushWorkspaceState: () => Promise.all([workspaceState.flush(), recycleUndo.dispose()]), closeTerminals: terminal.dispose, rootForProject: store.rootFor }
 }

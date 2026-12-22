@@ -83,10 +83,10 @@ app.on('activate', () => {
 })
 
 void app.whenReady().then(() => {
-  const { flushWorkspaceState, closeTerminals } = registerProjectIpc(devServerUrl || pathToFileURL(rendererPath).href)
+  const { flushWorkspaceState, closeTerminals, rootForProject } = registerProjectIpc(devServerUrl || pathToFileURL(rendererPath).href)
   const history = new ChatStore(app.getPath('home'))
   registerChatIpc(devServerUrl || pathToFileURL(rendererPath).href, history)
-  const closeAi = registerAiIpc(devServerUrl || pathToFileURL(rendererPath).href, history)
+  const closeAi = registerAiIpc(devServerUrl || pathToFileURL(rendererPath).href, history, rootForProject)
   app.once('will-quit', event => {
     event.preventDefault()
     closeTerminals()

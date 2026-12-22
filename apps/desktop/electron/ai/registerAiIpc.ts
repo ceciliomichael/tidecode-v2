@@ -1,11 +1,12 @@
 import { app, BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import type { AiModel, AiProviderState, AiResult, AiRunEvent, AiRunRequest } from '../../src/shared/ai'
+import type { AiModel, AiProviderState, AiResult, AiRunEvent, AiRunRequest, AiTextMessage } from '../../src/shared/ai'
 import type { ChatStartRequest } from '../../src/shared/chatHistory'
 import type { ChatStore } from '../chat/chatStore'
 import { CredentialStore, type AccountData, type Profile } from './providers/chatgpt/credentials'
 import { authorize, OAuthError, planEnabled, refresh, revoke } from './providers/chatgpt/oauth'
 import { listModels, reconcileModels } from './providers/chatgpt/models'
+import { absoluteMentionText } from './absoluteMentionText'
 
 const invalidRefresh = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200
@@ -16,7 +17,20 @@ function safeError(error: unknown) {
   return /https?:\/\/|Bearer\s|token=|access_token|refresh_token|id_token_hint/i.test(message) ? 'ChatGPT connection could not complete.' : message.slice(0, 300)
 }
 
-export function registerAiIpc(rendererUrl: string, history: ChatStore) {
+// A Stop click must not wait for unrelated account refresh/rotation. Let the
+// serialized credential operation finish safely in the background; detach
+// this run from its result, while still observing any rejection.
+function untilCancelled<T>(operation: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    const detach = () => signal.removeEventListener('abort', abort)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    void operation.then(value => { detach(); resolve(value) }, error => { detach(); reject(error) })
+  })
+}
+
+export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForProject: (id: string) => Promise<string>) {
   const url = new URL(rendererUrl).href
   const store = new CredentialStore(app.getPath('home'))
   let data: AccountData | undefined
@@ -24,7 +38,8 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore) {
   let catalogProfile: string | undefined
   let pendingSignIn: AbortController | undefined
   let serial = Promise.resolve()
-  const runs = new Map<string, { controller: AbortController; owner: WebContents; profileId: string }>()
+  const runs = new Map<string, { controller: AbortController; owner: WebContents; profileId: string; threadId: string; withdrawEmpty: boolean }>()
+  const pendingStarts = new Set<Promise<AiTextMessage[]>>()
   const pendingRuns = new Set<Promise<void>>()
   const active = () => data?.profiles.find(p => p.id === data?.activeId)
   async function load() { if (!data) { data = await store.load(); restoreCatalog() }; return data }
@@ -121,22 +136,55 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore) {
   handle('manage-usage', async () => { await shell.openExternal('https://chatgpt.com/settings/usage') })
   handle('start', async (event, input) => {
     const start = input as ChatStartRequest
-    if (!start || !validId(start.id) || !validId(start.threadId) || !validId(start.projectId) || !validId(start.profileId) || !validId(start.model) || typeof start.title !== 'string' || !start.title.trim() || start.title.length > 500 || typeof start.text !== 'string' || !start.text.trim() || start.text.length > 2_000_000 || (start.effort !== undefined && typeof start.effort !== 'string') || runs.has(start.id)) throw new Error('Invalid chat request.')
-    // Commit the user turn and retrieve its authoritative saved history before making a provider request.
-    const messages = await history.begin(start)
-    const request: AiRunRequest = { id: start.id, profileId: start.profileId, model: start.model, effort: start.effort, messages }
+    if (!start || !validId(start.id) || !validId(start.threadId) || !validId(start.projectId) || !validId(start.profileId) || !validId(start.model) || typeof start.title !== 'string' || !start.title.trim() || start.title.length > 500 || typeof start.text !== 'string' || !start.text.trim() || start.text.length > 2_000_000 || (start.effort !== undefined && typeof start.effort !== 'string') || runs.has(start.id) || [...runs.values()].some(run => run.threadId === start.threadId)) throw new Error('Invalid chat request.')
+    // Reserve synchronously: a Stop click can arrive while SQLite is opening,
+    // and must be seen even before the user's turn has reached disk.
     const owner = event.sender, controller = new AbortController()
-    runs.set(request.id, { owner, controller, profileId: request.profileId })
+    const run = { owner, controller, profileId: start.profileId, threadId: start.threadId, withdrawEmpty: false }
+    runs.set(start.id, run)
     const cancel = () => controller.abort()
     const navigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => { if (isMainFrame && !isInPlace) cancel() }
     owner.once('destroyed', cancel); owner.once('render-process-gone', cancel); owner.on('did-start-navigation',navigation)
     if (owner.isDestroyed()) cancel()
+    function cleanup() {
+      runs.delete(start.id); owner.removeListener('destroyed', cancel); owner.removeListener('render-process-gone',cancel); owner.removeListener('did-start-navigation',navigation)
+    }
+    const getToken = () => exclusive(async () => {
+      await load(); const profile = active()
+      const model = snapshot().models.find(m => m.id === start.model && m.enabled)
+      if (!profile || profile.id !== start.profileId || !model || (start.effort && !model.efforts.includes(start.effort))) throw new Error('Choose a model from your connected account.')
+      return access(profile)
+    })
+    let tokenBeforeReplacement: string | undefined
+    let canonicalText = start.text
+    const prepare = (async () => {
+      const canonical = await absoluteMentionText(start, rootForProject)
+      canonicalText = canonical.text
+      // Check account/model access before committing destructive conversation
+      // replacement. Ordinary sends still persist immediately.
+      if (start.replace) {
+        tokenBeforeReplacement = await untilCancelled(getToken(), controller.signal)
+        controller.signal.throwIfAborted()
+      }
+      return history.begin({ ...start, draft: canonical.draft }, start.replace ? controller.signal : undefined, canonicalText)
+    })()
+    pendingStarts.add(prepare)
+    let messages: AiTextMessage[]
+    try { messages = await prepare }
+    catch (error) { cleanup(); throw error }
+    finally { pendingStarts.delete(prepare) }
+    const request: AiRunRequest = { id: start.id, profileId: start.profileId, model: start.model, effort: start.effort, messages }
     const deliver = (part: AiRunEvent) => { if (!owner.isDestroyed() && owner.mainFrame.url === url) owner.send('tidecode:ai:run-event', part) }
     let text = '', reasoning = '', textAt: number | null = null, thinkingAt: number | null = null
     let timer: ReturnType<typeof setTimeout> | undefined, checkpoint = Promise.resolve(), checkpointFailed = false
+    let withdrawal: { removed: boolean; threadRemoved: boolean } | undefined
     function save(terminal?: Extract<AiRunEvent,{ type: 'completed' | 'cancelled' | 'error' }>) {
       const snapshot = { text, reasoning, textAt, thinkingAt }
-      checkpoint = checkpoint.then(() => history.checkpoint(request.id,snapshot.text,snapshot.reasoning,snapshot.textAt,snapshot.thinkingAt,terminal)).catch(() => { checkpointFailed = true; controller.abort() })
+      checkpoint = checkpoint.then(async () => {
+        const result = await history.checkpoint(request.id,snapshot.text,snapshot.reasoning,snapshot.textAt,snapshot.thinkingAt,terminal,
+          !checkpointFailed && terminal?.type === 'cancelled' && run.withdrawEmpty && !start.replace && !snapshot.text)
+        if (result.removed) withdrawal = result
+      }).catch(() => { checkpointFailed = true; controller.abort() })
       return checkpoint
     }
     function emit(part: AiRunEvent) {
@@ -150,12 +198,8 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore) {
       let result: Extract<AiRunEvent,{ type: 'completed' | 'cancelled' | 'error' }>
       try {
         if (messages.length > 500 || messages.reduce((size,m) => size + m.content.length,0) > 2_000_000) throw new Error('Conversation is too large for the current request limit.')
-        const token = await exclusive(async () => {
-          await load(); const profile = active()
-          const model = snapshot().models.find(m => m.id === request.model && m.enabled)
-          if (!profile || profile.id !== request.profileId || !model || (request.effort && !model.efforts.includes(request.effort))) throw new Error('Choose a model from your connected account.')
-          return access(profile)
-        })
+        controller.signal.throwIfAborted()
+        const token = tokenBeforeReplacement ?? await untilCancelled(getToken(), controller.signal)
         controller.signal.throwIfAborted()
         const { streamChat } = await import('./providers/chatgpt/client')
         const usage = await streamChat(token, request, controller.signal, emit)
@@ -166,11 +210,20 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore) {
       if (checkpointFailed) result = { id: request.id, type: 'error', message: 'Chat history could not be saved.' }
       await save(result)
       if (checkpointFailed) result = { id: request.id, type: 'error', message: 'Chat history could not be saved.' }
-      deliver(result)
-      runs.delete(request.id); owner.removeListener('destroyed', cancel); owner.removeListener('render-process-gone',cancel); owner.removeListener('did-start-navigation',navigation)
+      try {
+        if (!checkpointFailed && withdrawal?.removed) deliver({ id: request.id, type: 'withdrawn', threadId: start.threadId, threadRemoved: withdrawal.threadRemoved })
+        else deliver(result)
+      } finally { cleanup() }
     })()
     pendingRuns.add(task); void task.finally(() => pendingRuns.delete(task)).catch(() => undefined)
+    return { text: canonicalText }
   })
-  handle('cancel', async (event, id) => { if (typeof id === 'string' && runs.get(id)?.owner === event.sender) runs.get(id)?.controller.abort() })
-  return async () => { pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingRuns]) }
+  handle('cancel', async (event, id, withdrawEmpty) => {
+    if (withdrawEmpty !== undefined && typeof withdrawEmpty !== 'boolean') throw new Error('Invalid cancellation.')
+    const run = typeof id === 'string' ? runs.get(id) : undefined
+    if (!run || run.owner !== event.sender || run.controller.signal.aborted) return
+    run.withdrawEmpty = withdrawEmpty !== false
+    run.controller.abort()
+  })
+  return async () => { pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingStarts]); await Promise.allSettled([...pendingRuns]) }
 }

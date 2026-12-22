@@ -20,3 +20,5 @@
 .breakdown { display: grid; gap: 3px; padding-block-start: 4px; margin-block-start: 1px; border-block-start: 1px solid var(--ss-line); }
 .breakdown > span { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ss-muted); }
 .breakdown strong { color: var(--ss-text); font-weight: var(--ss-weight-medium); font-variant-numeric: tabular-nums; }
+
+.contextTooltip :global([role="tooltip"][data-ss-floating]) { translate: -13px 0; }

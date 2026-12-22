@@ -10,6 +10,7 @@ export interface AiRunRequest { id: string; profileId: string; model: string; ef
 export type AiRunEvent = { id: string; type: 'text' | 'reasoning'; delta: string }
   | { id: string; type: 'completed'; usage?: { inputTokens: number; outputTokens: number } }
   | { id: string; type: 'cancelled' }
+  | { id: string; type: 'withdrawn'; threadId: string; threadRemoved: boolean }
   | { id: string; type: 'error'; message: string }
 export type AiResult<T> = { ok: true; value: T } | { ok: false; message: string }
 export interface AiBridge {
@@ -21,7 +22,7 @@ export interface AiBridge {
   refreshModels(): Promise<AiResult<AiProviderState>>
   setModelEnabled(modelId: string, enabled: boolean): Promise<AiResult<AiProviderState>>
   manageUsage(): Promise<AiResult<void>>
-  start(request: import('./chatHistory').ChatStartRequest): Promise<AiResult<void>>
-  cancel(id: string): Promise<AiResult<void>>
+  start(request: import('./chatHistory').ChatStartRequest): Promise<AiResult<{ text: string }>>
+  cancel(id: string, withdrawEmpty?: boolean): Promise<AiResult<void>>
   onRunEvent(receive: (event: AiRunEvent) => void): () => void
 }

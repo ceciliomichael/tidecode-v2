@@ -1,0 +1,278 @@
+const assert = require('node:assert/strict')
+const path = require('node:path')
+
+// The harness supplies a production Electron window and disposable project/home.
+// All provider traffic uses its synthetic OAuth and Responses fixtures.
+module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, selectView, alpha, errors }) => {
+  const field = label => 'Array.from(document.querySelectorAll(' + JSON.stringify('textarea[aria-label="' + label + '"]') + ')).find(e=>e.getClientRects().length)'
+  const main = field('Message'), edit = field('Edit message')
+  const users = 'Array.from(document.querySelectorAll(\'[aria-label="You"]\')).filter(e=>e.getClientRects().length)'
+  const assistants = 'Array.from(document.querySelectorAll(\'[aria-label="Assistant"]\')).filter(e=>e.getClientRects().length)'
+  const revert = user => user + '.querySelector(\'button[aria-label="Revert and edit this message"]\')'
+  const lastUser = users + '.at(-1)'
+  const firstUser = users + '[0]'
+  const visibleButton = label => 'Array.from(document.querySelectorAll(' + JSON.stringify('button[aria-label="' + label + '"]') + ')).find(e=>e.getClientRects().length)'
+  const savedThreads = async () => (await js('window.tidecodeChatHistory.list()')).value
+  const read = async id => (await js('window.tidecodeChatHistory.read(' + JSON.stringify(id) + ')')).value
+  const matches = (expression, expected, message) => until(expression + '===' + JSON.stringify(expected), message)
+  const marks = el => 'Array.from(' + el + '.querySelectorAll("mark[data-kind]")).map(m=>[m.textContent,m.dataset.kind])'
+  const mentionMarks = [['@main.ts', 'file'], ['@src', 'directory']]
+  const setText = async (target, value) => {
+    await js(`(() => { const field=${target}; field.focus(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(value)}); field.setSelectionRange(field.value.length,field.value.length); field.dispatchEvent(new Event('input',{bubbles:true})) })()`)
+    await wait(80)
+  }
+  const addMention = async (target, query, label) => {
+    await js(target + '.focus();' + target + '.setSelectionRange(' + target + '.value.length,' + target + '.value.length)')
+    let initialSide
+    if (target===edit) {
+      await win.webContents.insertText('@')
+      await until("document.querySelector('[data-mention-picker]')?.dataset.side", 'Inline mention picker establishes its opening side')
+      initialSide = await js("document.querySelector('[data-mention-picker]').dataset.side")
+      assert.equal(initialSide,'below','An inline edit near the top has room to prefer below')
+      await win.webContents.insertText(query.slice(1))
+    } else await win.webContents.insertText(query)
+    const option = 'document.querySelector(' + JSON.stringify('[role=option][aria-label="' + label + '"]') + ')'
+    await until('!!' + option, 'Scoped picker locates ' + label)
+    if (initialSide) assert.equal(await js("document.querySelector('[data-mention-picker]').dataset.side"), initialSide, 'Typing and changed result count keep the inline popup side')
+    await js(option + '.click()')
+    await wait(80)
+  }
+  const bindBoth = async (target, prefix) => {
+    await setText(target,prefix)
+    await addMention(target,'@src/main','File: src/main.ts')
+    await addMention(target,'@sr','Folder: src')
+  }
+  const send = async () => {
+    await click('Send message')
+    await until('!!' + visibleButton('Stop response'), 'Send starts a generation')
+  }
+  const awaitDone = () => until('!!' + visibleButton('Send message') + ' && !' + visibleButton('Stop response'),'Generation reaches terminal state',120)
+  const newThread = async () => {
+    await click('New chat')
+    await clickText('[data-command-id]','New thread')
+    await until('!!' + main + ' && ' + users + '.length===0','New thread has its own empty message list')
+  }
+  const hoverRevert = async target => {
+    await js(target + '.scrollIntoView({block:"center"})')
+    await wait(100)
+    await mouse('mouseMoved',1,1)
+    await until('!!' + revert(target),'User bubble contains a revert control')
+    const ancestors = await js(`(() => { let el=${revert(target)}, result=[]; while(el && el!==${target}){ result.push({className:el.className,opacity:getComputedStyle(el).opacity});el=el.parentElement } return result })()`)
+    assert.ok(ancestors.some(item=>item.opacity==='0'), 'Revert controls are visually hidden without hover: '+JSON.stringify(ancestors))
+    const rect = await js(target + '.getBoundingClientRect().toJSON()')
+    await mouse('mouseMoved',rect.left+rect.width/2,rect.top+rect.height/2)
+    try {
+      await until(`(() => { let el=${revert(target)}; while(el && el!==${target}) { if(getComputedStyle(el).opacity!=='1') return false; el=el.parentElement } return true })()`,'User bubble hover exposes revert')
+    } catch (error) {
+      const detail = await js(`(() => { let el=${revert(target)}, result=[]; while(el && el!==${target}){ result.push({className:el.className,opacity:getComputedStyle(el).opacity,pointerEvents:getComputedStyle(el).pointerEvents,animations:el.getAnimations().map(a=>[a.playState,a.currentTime])});el=el.parentElement }; const article=${target}, rect=article.getBoundingClientRect(); return {result,rect:rect.toJSON(),articleClass:article.className,hover:article.matches(':hover'),hit:document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)?.outerHTML.slice(0,300)} })()`)
+      throw new Error(error.message+' '+JSON.stringify(detail))
+    }
+    const button = await js(revert(target) + '.getBoundingClientRect().toJSON()')
+    const baseStyle = await js(`(() => { const s=getComputedStyle(${revert(target)}); return {color:s.color, background:s.backgroundColor, shadow:s.boxShadow, transform:s.transform} })()`)
+    await mouse('mouseMoved',button.left+button.width/2,button.top+button.height/2)
+    try { await until(`getComputedStyle(${revert(target)}).color!==${JSON.stringify(baseStyle.color)}`,'Undo icon changes foreground on direct hover') }
+    catch(error) { throw new Error(error.message+' '+JSON.stringify(await js(`(() => { const b=${revert(target)},r=b.getBoundingClientRect();return { hovered:b.matches(':hover'),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML.slice(0,300),color:getComputedStyle(b).color,base:${JSON.stringify(baseStyle)},animations:b.getAnimations().map(a=>[a.playState,a.currentTime])} })()`))) }
+    const hoverStyle = await js(`(() => { const s=getComputedStyle(${revert(target)}); return {background:s.backgroundColor,shadow:s.boxShadow,transform:s.transform} })()`)
+    assert.deepEqual(hoverStyle,{background:baseStyle.background,shadow:baseStyle.shadow,transform:baseStyle.transform},'Undo hover has no extra background, shadow or scale')
+    await mouse('mousePressed',button.left+button.width/2,button.top+button.height/2,true)
+    await mouse('mouseReleased',button.left+button.width/2,button.top+button.height/2)
+  }
+  const awaitReasoning = async () => {
+    const reasoning = assistants + '.at(-1)?.querySelector("[data-worked-steps] button")'
+    await until('!!' + reasoning,'Actual provider reasoning has arrived',100)
+    if (await js(reasoning+'.getAttribute("aria-expanded") === "false"')) await js(reasoning+'.click()')
+    await until(assistants + '.at(-1)?.textContent.includes("Reviewing the request") && !' + assistants + '.at(-1)?.querySelector("[data-response-body]")?.textContent?.trim()','Nonempty reasoning without assistant answer',100)
+  }
+
+  await click('Settings')
+  await js(`[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')].find(item=>item.textContent.startsWith('Providers')).click()`)
+  await clickText('[aria-label="Settings content"] button','Continue with ChatGPT')
+  await until("document.querySelector('[aria-label=\"Settings content\"]')?.innerText.includes('fixture@example.invalid')",'Synthetic OAuth completes')
+  await clickText('dialog[open] button','Got it')
+  await js(`[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')].find(item=>item.textContent.startsWith('General')).click()`)
+  await click('Back to app')
+  // Standalone Chat View allocates a new thread id on send (unlike a preexisting
+  // Editor tab); first-turn withdrawal must restore to the original draft key.
+  await setText(main,'EDIT hold early standalone')
+  await send()
+  await awaitReasoning()
+  await click('Stop response')
+  await awaitDone()
+  await matches(main+'.value','EDIT hold early standalone','Standalone first-turn Stop restores draft')
+  assert.equal((await savedThreads()).length,0,'Standalone first-turn Stop removes fresh thread')
+  assert.equal(await js(users+'.length'),0)
+  await setText(main,'')
+  await selectView('Editor View','editor')
+  await click('Projects')
+  await pick(alpha)
+
+  // A first-turn Stop during reasoning must remove the generated thread, not
+  // merely hide an empty assistant bubble, and put the exact selected draft back.
+  const pending = 'EDIT hold early literal @main.ts '
+  await bindBoth(main,pending)
+  const original = await js(main+'.value')
+  await send()
+  await awaitReasoning()
+  await click('Stop response')
+  await awaitDone()
+  await matches(main+'.value',original,'First-turn Stop restores original draft immediately')
+  assert.deepEqual(await js(marks(main+'.parentElement')),mentionMarks)
+  assert.equal((await savedThreads()).length,0,'No ghost fresh thread remains in SQLite')
+  assert.equal(await js(users+'.length'),0)
+
+  // First-turn Revert behaves the same as Stop, including after reasoning starts.
+  await send()
+  await awaitReasoning()
+  await hoverRevert(lastUser)
+  await awaitDone()
+  await matches(main+'.value',original,'Pending Revert restores original draft to main composer')
+  assert.equal(await js('!!'+edit),false,'Pending Revert must not open inline edit')
+  assert.equal((await savedThreads()).length,0)
+  assert.deepEqual(await js(marks(main+'.parentElement')),mentionMarks)
+
+  // Completed bound references remain distinguished from manually typed @text.
+  await bindBoth(main,'EDIT original literal @main.ts ')
+  await send()
+  await awaitDone()
+  assert.deepEqual(await js(marks(lastUser)),mentionMarks)
+  const [thread] = await savedThreads()
+  const originalMessages = await read(thread.id)
+  assert.equal(originalMessages.length,2)
+  const absoluteReferences = '@' + path.join(alpha,'src','main.ts') + ' @' + path.join(alpha,'src')
+  assert.equal(originalMessages[0].text,'EDIT original literal @main.ts ' + absoluteReferences)
+  assert.ok(!(await js(lastUser+'.innerText')).includes(alpha),'Rendered bubble uses compact labels rather than expanded absolute paths')
+  assert.deepEqual(originalMessages[0].draft.mentions.map(m=>[m.label,m.kind,m.path]),[
+    ['@main.ts','file','src/main.ts'],['@src','directory','src'],
+  ])
+  await setText(main,'EDIT following turn')
+  await send()
+  await awaitDone()
+  assert.equal((await read(thread.id)).length,4)
+
+  // Reload real saved chat and open from History to prove marks are durable.
+  await win.webContents.reload()
+  await until('!!'+visibleButton('Chat history'),'Editor restored after renderer reload')
+  await click('Chat history')
+  await until(`!!document.querySelector('[data-command-id^="thread-"]')`,'Persisted thread appears in History')
+  await js(`document.querySelector('[data-command-id^="thread-"]').click()`)
+  await until(users+'.length===2','Saved chat bodies restored')
+  assert.deepEqual(await js(marks(firstUser)),mentionMarks)
+  assert.ok(!(await js(firstUser+'.innerText')).includes(alpha),'Reload renders compact labels, never expanded paths')
+  const beforeCancel = await read(thread.id)
+  await hoverRevert(firstUser)
+  await until('!!'+edit,'Completed message opens inline editor')
+  assert.ok((await js(edit+'.value')).includes('literal @main.ts'))
+  assert.deepEqual(await js(marks(edit+'.parentElement')),mentionMarks)
+  const indicator = await js(edit+'.closest("form").querySelector("[data-context-indicator]").getBoundingClientRect().toJSON()')
+  await mouse('mouseMoved',indicator.x+indicator.width/2,indicator.y+indicator.height/2)
+  const contextTooltip = "Array.from(document.querySelectorAll('[role=tooltip]:popover-open')).find(t=>t.querySelector('[data-context-breakdown]'))"
+  await until(contextTooltip+"?.dataset.side==='bottom' && "+contextTooltip+"?.dataset.ssPlacement==='bottom'",'Inline context tooltip requests and uses bottom placement when it fits')
+  assert.equal(await js('!!'+visibleButton('Cancel edit')),false,'Inline editor has no Cancel button')
+  await mouse('mousePressed',5,5,true)
+  await mouse('mouseReleased',5,5)
+  await until('!'+edit,'Click outside cancels inline edit and restores original user bubble')
+  assert.deepEqual(await js(marks(firstUser)),mentionMarks)
+  assert.deepEqual(await read(thread.id),beforeCancel,'Cancel makes no durable changes')
+  await hoverRevert(firstUser)
+  await until('!!'+edit,'Inline editor can be reopened after outside cancellation')
+  await js(edit+'.focus()')
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'})
+  win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'})
+  await until('!'+edit,'Escape cancels inline edit')
+
+  // Submitting an edited turn first requests confirmation and does not mutate
+  // the stored transcript until accepted. Subsequent turns are then discarded.
+  await hoverRevert(firstUser)
+  await until('!!'+edit,'Open retained message again')
+  await bindBoth(edit,'EDIT replacement ')
+  await click('Send edited message')
+  await until('!!document.querySelector(\'[role=alertdialog]\')','Destructive replacement requires explicit confirmation')
+  assert.deepEqual(await read(thread.id),beforeCancel,'Confirmation precedes database truncation')
+  await clickText('[role=alertdialog] button','Cancel')
+  await until('!document.querySelector(\'[role=alertdialog]\') && !!'+edit,'Cancelling confirmation keeps inline edit')
+  assert.deepEqual(await read(thread.id),beforeCancel,'Cancelled confirmation leaves durable transcript unchanged')
+  await click('Send edited message')
+  await clickText('[role=alertdialog] button','Replace and send')
+  await until('!!'+visibleButton('Stop response'),'Confirmed edit begins replacement generation')
+  await awaitDone()
+  await until(users+'.length===1','Confirmed replacement removes subsequent turns')
+  const replaced = await read(thread.id)
+  assert.equal(replaced.length,2)
+  assert.equal(replaced[0].text,'EDIT replacement ' + absoluteReferences)
+  assert.deepEqual(await js(marks(firstUser)),mentionMarks)
+
+  // Existing-thread early Stop only withdraws the pending tail.
+  await bindBoth(main,pending)
+  await send()
+  await awaitReasoning()
+  await click('Stop response')
+  await awaitDone()
+  await matches(main+'.value',original,'Existing-thread Stop restores pending draft')
+  assert.deepEqual(await read(thread.id),replaced,'Existing messages remain intact after tail withdrawal')
+  await setText(main,'EDIT hold partial')
+  await send()
+  await until(assistants+'.at(-1)?.querySelector("[data-response-body]")?.textContent.includes("Hello from ChatGPT")','Actual assistant answer starts')
+  await click('Stop response')
+  await awaitDone()
+  const partial = await read(thread.id)
+  assert.equal(partial.length,4)
+  assert.equal(partial.at(-1).live.status,'cancelled')
+  assert.ok(partial.at(-1).text.includes('Hello from ChatGPT'))
+  assert.equal(await js(main+'.value'),'','Partial response Stop retains turn rather than restoring draft')
+
+  // The newest user message can be edited near the lower end of the viewport.
+  // Move that inline textarea close to the scroll viewport's bottom, then open
+  // @ while the small window cannot fit a full list below the trigger.
+  await hoverRevert(lastUser)
+  await until('!!'+edit,'A retained stopped partial turn can be edited normally')
+  await setText(edit,'Near bottom ')
+  win.setSize(1280,480)
+  await wait(250)
+  const conversation = "document.querySelector('[aria-label=Conversation]')"
+  await js(`(() => { const scroller=${conversation}, field=${edit}; field.focus(); field.setSelectionRange(field.value.length,field.value.length); scroller.scrollTop += field.getBoundingClientRect().top-(scroller.getBoundingClientRect().bottom-50) })()`)
+  await wait(120)
+  const anchorRoom = await js(`(() => { const field=${edit}, rect=field.getBoundingClientRect(); return {below:innerHeight-rect.bottom, above:rect.top, vh:innerHeight} })()`)
+  assert.ok(anchorRoom.above>anchorRoom.below && anchorRoom.below<Math.min(216,anchorRoom.vh*.33)+34,'Fixture positions inline edit near the bottom: '+JSON.stringify(anchorRoom))
+  await win.webContents.insertText('@')
+  await until("document.querySelector('[data-mention-picker]')?.dataset.side==='above'",'Inline picker flips above when viewport lacks space below')
+  await win.webContents.insertText('src/main')
+  await until("!!document.querySelector('[role=option][aria-label=\"File: src/main.ts\"]')",'Narrow above-open picker to one file')
+  assert.equal(await js("document.querySelector('[data-mention-picker]').dataset.side"),'above','Above-open picker does not flip below as the list shrinks')
+  await js("document.querySelector('[role=option][aria-label=\"File: src/main.ts\"]').click()")
+  await until('!!'+edit,'Selecting from portal does not cancel inline edit')
+  win.setSize(1280,800)
+  await wait(150)
+  await mouse('mousePressed',5,5,true)
+  await mouse('mouseReleased',5,5)
+  await until('!'+edit,'Discard near-bottom test edit')
+  assert.deepEqual(await read(thread.id),partial,'Popup placement and dismissal do not modify retained turn')
+  assert.ok(await js("!document.querySelector('form [class*=paperclip]') && !document.querySelector('form svg.lucide-paperclip')"),'Decorative paperclip removed from composer')
+
+  const currentTab = () => js(`document.querySelector('[aria-label="Open chats"] [data-active=true] [data-tab-id]').dataset.tabId`)
+  const selectTab = id => js(`document.querySelector('[data-tab-id=' + JSON.stringify(${JSON.stringify(id)}) + ']').click()`)
+  const originalTab = await currentTab()
+  await newThread()
+  assert.equal(await js(main+'.value'),'','New tab does not inherit the stopped thread')
+  const otherTab = await currentTab()
+  await setText(main,'Unrelated tab draft')
+  await selectTab(originalTab)
+  await until(users+'.length===2','Return to the existing chat')
+  await bindBoth(main,pending)
+  await send()
+  await awaitReasoning()
+  await setText(main,'Newer composer draft ')
+  await addMention(main,'@sr','Folder: src')
+  const newer = await js(main+'.value')
+  // Queue navigation immediately after Stop, before terminal IPC completion.
+  await js(visibleButton('Stop response')+'.click();document.querySelector('+JSON.stringify('[data-tab-id="'+otherTab+'"]')+').click()')
+  await matches(main+'.value','Unrelated tab draft','Withdrawal must not restore into another active tab')
+  await wait(300)
+  assert.equal(await currentTab(),otherTab,'Terminal withdrawal must not change selected tab')
+  await selectTab(originalTab)
+  await awaitDone()
+  await matches(main+'.value',original+'\n\n'+newer,'Withdrawal preserves both original and newly typed input')
+  assert.deepEqual(await js(marks(main+'.parentElement')),[...mentionMarks,['@src','directory']])
+  assert.deepEqual(await read(thread.id),partial,'Only the cancelled pending turn is withdrawn from the original tab')
+  assert.deepEqual(errors,[])
+  console.log('PASS: durable bound user mentions, confirmed inline replacement, cancelled edit, early Stop/Revert with reasoning, retained partial turn, and isolated Editor drafts in Windows Electron')
+}

@@ -15,6 +15,7 @@ export function registerChatIpc(rendererUrl: string, store: ChatStore) {
   }
   handle('list', () => store.list())
   handle('read', id => { if (!validId(id)) throw new Error('Invalid thread.'); return store.read(id) })
+  handle('branch', (id, turnId) => { if (!validId(id) || !validId(turnId)) throw new Error('Invalid branch.'); return store.branch(id,turnId) })
   handle('update', (id, input) => {
     if (!validId(id) || !input || typeof input !== 'object' || Object.keys(input).length !== 1) throw new Error('Invalid thread update.')
     const patch = input as ChatThreadPatch

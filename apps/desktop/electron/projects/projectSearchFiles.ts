@@ -1,7 +1,7 @@
 import { opendir } from 'node:fs/promises'
 import { inspectProjectTarget, maxPreviewBytes, parseProjectReference, readProjectBytes } from './projectFilesystem'
 
-const skipDirectories = new Set(['.git', '.hg', '.svn', 'node_modules', '.pnpm-store', 'dist', 'build', 'coverage', '.next'])
+import { excludedSearchDirectory } from './searchExclusions'
 const maxEntries = 12_000
 const maxBytes = 64 * 1024 * 1024
 const parallelReads = 4
@@ -45,7 +45,7 @@ export async function* projectSearchFiles(root: string, signal: AbortSignal, bud
         let ref: string[]
         try { ref = parseProjectReference(relative) } catch { continue }
         if (entry.isDirectory()) {
-          if (!skipDirectories.has(entry.name.toLowerCase())) folders.push(ref)
+          if (!excludedSearchDirectory(entry.name)) folders.push(ref)
         } else if (entry.isFile()) {
           pending.push(relative)
           if (pending.length === parallelReads) {
