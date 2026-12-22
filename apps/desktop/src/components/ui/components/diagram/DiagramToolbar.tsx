@@ -266,8 +266,8 @@ export function DiagramToolbar({
         disabled={disabled}
         triggerProps={{ size: "sm", variant: "ghost" }}
         triggerContent={
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            {[4, 8, 12].map((x) => <circle key={x} cx={x} cy="8" r="1" />)}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {[5, 12, 19].map((x) => <circle key={x} cx={x} cy="12" r="1" />)}
           </svg>
         }
         items={[

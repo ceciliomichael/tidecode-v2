@@ -1,4 +1,8 @@
-import { getScrollAdapter, type ScrollAxis } from "./scrollAdapter";
+import {
+  getScrollAdapter,
+  hasScrollOverflow,
+  type ScrollAxis,
+} from "./scrollAdapter";
 export type { ScrollAxis } from "./scrollAdapter";
 export type ScrollTargets = Record<ScrollAxis, HTMLElement | null>;
 
@@ -47,7 +51,7 @@ function scrollable(target: HTMLElement, axis: ScrollAxis) {
   const adapter = getScrollAdapter(target);
   if (adapter) {
     const { viewport, content } = adapter.read(axis);
-    return viewport > 0 && content > viewport + 1;
+    return hasScrollOverflow(viewport, content);
   }
   if (target instanceof HTMLSelectElement) return false;
   const style = getComputedStyle(target);
@@ -111,15 +115,27 @@ function clientBox(target: HTMLElement) {
     };
   }
   const rect = target.getBoundingClientRect();
-  const scaleX = target.offsetWidth ? rect.width / target.offsetWidth : 1;
-  const scaleY = target.offsetHeight ? rect.height / target.offsetHeight : 1;
-  const left = rect.left + target.clientLeft * scaleX;
-  const top = rect.top + target.clientTop * scaleY;
+  const style = getComputedStyle(target);
+  const leftBorder = px(style.borderLeftWidth);
+  const rightBorder = px(style.borderRightWidth);
+  const topBorder = px(style.borderTopWidth);
+  const bottomBorder = px(style.borderBottomWidth);
+  const contentBox = style.boxSizing === "content-box";
+  const width = px(style.width) + (contentBox
+    ? leftBorder + rightBorder + px(style.paddingLeft) + px(style.paddingRight)
+    : 0);
+  const height = px(style.height) + (contentBox
+    ? topBorder + bottomBorder + px(style.paddingTop) + px(style.paddingBottom)
+    : 0);
+  const scaleX = rect.width / (width || target.offsetWidth || rect.width || 1);
+  const scaleY = rect.height / (height || target.offsetHeight || rect.height || 1);
+  // The overlay hides native scrollbars. Keep fractional border geometry
+  // instead of rounding the client and layout measurements to whole CSS pixels.
   return {
-    left,
-    top,
-    right: left + target.clientWidth * scaleX,
-    bottom: top + target.clientHeight * scaleY,
+    left: rect.left + leftBorder * scaleX,
+    top: rect.top + topBorder * scaleY,
+    right: rect.right - rightBorder * scaleX,
+    bottom: rect.bottom - bottomBorder * scaleY,
     scaleX,
     scaleY,
   };
@@ -165,7 +181,8 @@ export function readThumb(
   const vertical = axis === "vertical";
   const adapter = getScrollAdapter(target);
   const metrics = adapter?.read(axis);
-  const box = clientBox(target);
+  const track = adapter?.trackElement ?? target;
+  const box = clientBox(track);
   const style = getComputedStyle(target);
   const thickness = px(style.getPropertyValue("--ss-scrollbar-size")) || 4;
   const { scaleX, scaleY } = box;
@@ -178,13 +195,13 @@ export function readThumb(
     right: Math.min(document.documentElement.clientWidth, box.right),
     bottom: Math.min(document.documentElement.clientHeight, box.bottom),
   };
-  const surfaces = isPage(target)
+  const surfaces = isPage(track)
     ? []
-    : [{ box, radii: cornerRadii(target, box) }];
-  const host = getLayerHost(target);
+    : [{ box, radii: cornerRadii(track, box) }];
+  const host = getLayerHost(track);
   for (
-    let parent = target.parentElement;
-    parent && target !== host && !isPage(target);
+    let parent = track.parentElement;
+    parent && track !== host && !isPage(track);
     parent = parent.parentElement
   ) {
     if (parent === document.body || parent === document.documentElement) break;
@@ -247,7 +264,10 @@ export function readThumb(
     Math.max(24 * scale, (viewport / content) * length),
   );
   const travel = length - size;
-  const offset = Math.min(1, Math.max(0, position / range)) * travel;
+  // The integer scroll dimensions can differ from the browser's fractional
+  // maximum scroll position by less than a CSS pixel.
+  const progress = position >= range - 1 ? 1 : Math.max(0, position / range);
+  const offset = progress * travel;
   return {
     left: vertical ? cross : start + offset,
     top: vertical ? start + offset : cross,

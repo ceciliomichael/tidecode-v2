@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
   GitCommitHorizontal, LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
@@ -74,7 +74,13 @@ export interface HistoryDiffLabel {
   beforeCommit?: string
 }
 
+export interface SourceControlViewState {
+  message?: string; changesOpen?: boolean; historyOpen?: boolean; stagedOpen?: boolean; unstagedOpen?: boolean
+  expanded?: string[]; selected?: string; split?: number; changesTop?: number; historyTop?: number
+}
+
 interface Props {
+  viewState?: SourceControlViewState
   reader?: ProjectGitReader
   quietInitialRead?: boolean
   alwaysShowChanges?: boolean
@@ -86,26 +92,51 @@ interface Props {
   onClose?: () => void
 }
 
-export function SourceControlPanel({ projectId, reader, quietInitialRead, alwaysShowChanges = false, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
+export function SourceControlPanel({ projectId, viewState, reader, quietInitialRead, alwaysShowChanges = false, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
   const baseId = useId()
-  const [changesExpanded, setChangesOpen] = useState(true)
+  const [changesExpanded, setChangesOpen] = useState(viewState?.changesOpen ?? true)
   const changesOpen = alwaysShowChanges || changesExpanded
-  const [historyOpen, setHistoryOpen] = useState(true)
-  const [stagedOpen, setStagedOpen] = useState(true)
-  const [unstagedOpen, setUnstagedOpen] = useState(true)
+  const [historyOpen, setHistoryOpen] = useState(viewState?.historyOpen ?? true)
+  const [stagedOpen, setStagedOpen] = useState(viewState?.stagedOpen ?? true)
+  const [unstagedOpen, setUnstagedOpen] = useState(viewState?.unstagedOpen ?? true)
   const { snapshot, error, busy, refresh, run } = useProjectGit(projectId, onBranchRead, reader)
   const repo = snapshot?.kind === 'repository' ? snapshot : undefined
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(viewState?.message ?? '')
   const [notice, setNotice] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [preview, setPreview] = useState<GitDiffRequest>()
   const [discard, setDiscard] = useState<GitDiscardReview>()
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const [selected, setSelected] = useState<string>()
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(viewState?.expanded ?? []))
+  const [selected, setSelected] = useState<string | undefined>(viewState?.selected)
   const [commitFiles, setCommitFiles] = useState<Record<string, WorkspaceResult<GitFile[]>>>({})
-  const [split, setSplit] = useState(50)
+  const [split, setSplit] = useState(viewState?.split ?? 50)
   const body = useRef<HTMLDivElement>(null)
   const head = useRef<HTMLButtonElement>(null)
+  const changesList = useRef<HTMLDivElement>(null)
+  const historyList = useRef<HTMLDivElement>(null)
+  const restoredScroll = useRef(false)
+  useLayoutEffect(() => {
+    if (!viewState) return
+    Object.assign(viewState, { message, changesOpen: changesExpanded, historyOpen, stagedOpen, unstagedOpen, expanded: [...expanded], selected, split })
+  }, [viewState, message, changesExpanded, historyOpen, stagedOpen, unstagedOpen, expanded, selected, split])
+  useLayoutEffect(() => {
+    if (restoredScroll.current || !repo || !viewState) return
+    if (changesList.current) changesList.current.scrollTop = viewState.changesTop ?? 0
+    if (historyList.current) historyList.current.scrollTop = viewState.historyTop ?? 0
+    restoredScroll.current = true
+  }, [repo, viewState])
+  const initialCommitFiles = useRef(commitFiles)
+  initialCommitFiles.current = commitFiles
+  useEffect(() => {
+    if (!projectId) return
+    let current = true
+    for (const id of expanded) if (!initialCommitFiles.current[id]?.ok) {
+      const remember = (result: WorkspaceResult<GitFile[]>) => { if (current) setCommitFiles(previous => ({ ...previous, [id]: result })) }
+      void window.tidecodeProjects?.gitCommitFiles(projectId, id).then(remember,
+        () => remember({ ok: false, message: 'Could not load the commit details.' }))
+    }
+    return () => { current = false }
+  }, [expanded, projectId])
   const rows = useMemo(() => graphRows(repo?.history ?? []), [repo?.history])
   const stagedFiles = repo?.staged ?? []
   const unstagedFiles = repo?.unstaged ?? []
@@ -128,7 +159,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, always
     const result = await run(action)
     setNotice(result.ok ? result.value.message : result.message)
     if (!result.ok) return
-    if (result.value.committed) { setMessage(''); setAdvancedOpen(false) }
+    if (result.value.committed) { if (viewState) viewState.message = ''; setMessage(''); setAdvancedOpen(false) }
     if (action.kind === 'pull' || action.kind === 'discard') onFilesChanged?.(affected)
   }
 
@@ -156,11 +187,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, always
       else next.add(id)
       return next
     })
-    if (!open && projectId && (!commitFiles[id] || !commitFiles[id].ok)) {
-      const remember = (result: WorkspaceResult<GitFile[]>) => setCommitFiles(previous => ({ ...previous, [id]: result }))
-      void window.tidecodeProjects?.gitCommitFiles(projectId, id).then(remember,
-        () => remember({ ok: false, message: 'Could not load the commit details.' }))
-    }
+
   }
 
   function fileSection(isStaged: boolean) {
@@ -233,7 +260,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, always
               <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
             </div>
           </div>
-          {repo && <div className={styles.files} data-workspace-edge-fade data-clean={clean}>
+          {repo && <div ref={changesList} onScroll={event => { if (viewState) viewState.changesTop = event.currentTarget.scrollTop }} className={styles.files} data-workspace-edge-fade data-clean={clean}>
             {fileSection(true)}
             {fileSection(false)}
             {clean && <EmptyState size="compact" className={styles.cleanState} role="status"
@@ -275,7 +302,7 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, always
             }}><LocateFixed size={13} /></Action>
           </div>
         </div>
-        <div id={baseId + '-history'} className={styles.historyList} data-workspace-edge-fade hidden={!historyOpen}>
+        <div ref={historyList} onScroll={event => { if (viewState) viewState.historyTop = event.currentTarget.scrollTop }} id={baseId + '-history'} className={styles.historyList} data-workspace-edge-fade hidden={!historyOpen}>
           {repo && !rows.length && <p className={styles.clean}>No commits yet.</p>}
           {rows.map(row => {
             const { commit, outgoing } = row

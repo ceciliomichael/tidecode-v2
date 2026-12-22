@@ -81,7 +81,7 @@ test('ordered capped matches, regex captures, exclusions and cancellation surviv
   await write('.tidecode-save-hidden', 'foo 808')
   const found = await search('foo (\\d+)', { regex: true })
   assert.deepEqual(found.results.matches.map(m => [m.path, m.line, m.column]), [['a.txt', 1, 1], ['a.txt', 2, 1]])
-  assert.deepEqual(found.regexDetails.get(found.results.matches[1]).captures, [[13, 16]])
+  assert.deepEqual(found.regexDetails.get(found.results.matches[1]).captures, [[12, 15]])
   await assert.rejects(() => search('[', { regex: true }), /Invalid regular expression/)
   await write('many.txt', 'foo\n'.repeat(510))
   const capped = await search('foo')
@@ -138,4 +138,23 @@ test('bounded parallel reads do not skip a fitting tail file or exceed the aggre
   const result = await search('hit')
   assert.equal(result.results.limited, true)
   assert.deepEqual(result.results.matches.map(m => m.path), [ordered[33]])
+})
+
+test('Mixed LF, CRLF and old CR keep Search coordinates and replacement captures aligned', async t => {
+  const { root, write, search } = await fixture(t)
+  const raw = '\uFEFFfoo 123\r\nfoo 456\rfoo 789\n'
+  await write('mixed.txt', raw)
+  const literal = await search('foo')
+  assert.deepEqual(literal.results.matches.map(m => [m.line, m.column, m.after]),
+    [[1, 1, ' 123'], [2, 1, ' 456'], [3, 1, ' 789']])
+  const pattern = await search('foo (?<number>\\d+)', { regex: true })
+  assert.deepEqual(pattern.results.matches.map(m => [m.line, m.column]), [[1, 1], [2, 1], [3, 1]])
+  assert.deepEqual(pattern.regexDetails.get(pattern.results.matches[2]).groups.number, [20, 23])
+  assert.equal(await readFile(path.join(root, 'mixed.txt'), 'utf8'), raw)
+  const { replaceProjectMatches } = await import('../electron/projects/projectReplace.ts')
+  const { saveProjectDocument } = await import('../electron/projects/projectDocuments.ts')
+  const outcome = await replaceProjectMatches(root, pattern.results.matches, pattern.versions, pattern.regexDetails,
+    'num=$<number>', false, (relative, version, text) => saveProjectDocument(root, relative, version, text))
+  assert.deepEqual(outcome, { changed: ['mixed.txt'], replaced: 3, skipped: [] })
+  assert.equal(await readFile(path.join(root, 'mixed.txt'), 'utf8'), '\uFEFFnum=123\r\nnum=456\r\nnum=789\r\n')
 })

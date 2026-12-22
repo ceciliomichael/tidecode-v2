@@ -50,6 +50,8 @@ export interface DiffViewerProps extends Omit<ElementProps<"div">, "children"> {
   hideUnchangedRegions?: boolean;
   /** Replace the loading placeholder; null keeps the canvas blank. */
   loadingFallback?: ReactNode;
+  /** Optional caller-owned view state for disposing and restoring the viewer. */
+  viewState?: { current?: Monaco.editor.IDiffEditorViewState | null };
 }
 
 export function DiffViewer({
@@ -73,6 +75,7 @@ export function DiffViewer({
   onExpandedChange,
   hideUnchangedRegions = true,
   loadingFallback,
+  viewState,
   className,
   ...props
 }: DiffViewerProps) {
@@ -129,6 +132,7 @@ export function DiffViewer({
               mode,
               hideUnchangedRegions,
               loadingFallback,
+              viewState,
             }}
           />
         )}
@@ -149,7 +153,7 @@ type DiffBodyProps = Required<
     | "hideUnchangedRegions"
   >
 > &
-  Pick<DiffViewerProps, "filename" | "language" | "loadingFallback">;
+  Pick<DiffViewerProps, "filename" | "language" | "loadingFallback" | "viewState">;
 
 function DiffBody({
   oldContent,
@@ -162,6 +166,7 @@ function DiffBody({
   mode,
   hideUnchangedRegions,
   loadingFallback,
+  viewState,
 }: DiffBodyProps) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<{
@@ -221,13 +226,16 @@ function DiffBody({
     // folding and the resulting layout before revealing the canvas.
     let revealFrame = 0;
     let revealScheduled = false;
+    let readyToSave = false;
     const finishInitialDiff = () => {
       resize();
       if (revealScheduled) return;
       revealScheduled = true;
       revealFrame = requestAnimationFrame(() => {
+        if (viewState?.current) editor.restoreViewState(viewState.current);
         revealFrame = requestAnimationFrame(() => {
           resize();
+          readyToSave = true;
           setInitialDiffReady(true);
         });
       });
@@ -247,8 +255,12 @@ function DiffBody({
       // In inline mode the original editor is only a line-number gutter.
       attachEditorScrollbars(a, a.getDomNode()!, () =>
         a.getDomNode()?.closest(".monaco-diff-editor.side-by-side") != null,
+        a.getDomNode()!.parentElement!,
+        true,
       ),
-      attachEditorScrollbars(b, b.getDomNode()!),
+      // Monaco rounds the modified editor width to a whole CSS pixel. Use
+      // the real viewer wall for paint, without changing its scroll metrics.
+      attachEditorScrollbars(b, b.getDomNode()!, undefined, element, true),
     ];
     resize();
     if (editor.getLineChanges() !== null) finishInitialDiff();
@@ -256,6 +268,10 @@ function DiffBody({
       models: [original, modified],
       dispose() {
         cancelAnimationFrame(revealFrame);
+        if (viewState && readyToSave) {
+          const saved = editor.saveViewState();
+          if (saved) viewState.current = saved;
+        }
         element.removeAttribute("data-diff-scrolled");
         element.removeAttribute("data-diff-scroll-ahead");
         subscriptions.forEach((subscription) => subscription.dispose());

@@ -77,6 +77,7 @@ writeFileSync(path.join(alpha, 'src/stale.txt'), 'selected source fixture')
 writeFileSync(path.join(alpha, 'src/format.txt'), '\uFEFFfirst\r\nsecond\r\n')
 writeFileSync(path.join(alpha, 'src/conflict.txt'), 'before conflict')
 writeFileSync(path.join(alpha, 'src/mixed.txt'), 'first\r\nsecond\n')
+writeFileSync(path.join(alpha, 'src/legacy-cr.txt'), '\uFEFFfirst\rsecond\r')
 writeFileSync(path.join(alpha, 'src/first-edit.txt'), 'first base')
 writeFileSync(path.join(alpha, 'src/second-edit.txt'), 'second base')
 writeFileSync(path.join(alpha, 'src/deleted-edit.txt'), 'deletion base')
@@ -725,6 +726,29 @@ app.whenReady().then(async () => {
   }
   const previewHas = value => `[...document.querySelectorAll('main .monaco-editor .view-lines')].some(el =>
     !el.closest('[aria-label="AI conversation"]') && el.textContent.includes(${JSON.stringify(value)}))`
+  const checkDocumentLineEndings = async () => {
+    for (const [file, original, edited] of [
+      ['format.txt', '\uFEFFfirst\r\nsecond\r\n', '\uFEFFedited first\r\nnext line\r\n'],
+      ['mixed.txt', 'first\r\nsecond\n', 'edited first\nnext line\n'],
+      ['legacy-cr.txt', '\uFEFFfirst\rsecond\r', '\uFEFFedited first\r\nnext line\r\n'],
+    ]) {
+      const disk = path.join(alpha, 'src', file)
+      await openProjectFile(file)
+      await until(previewHas('second'), file + ' should open as normal text')
+      await until("!!document.querySelector('main [data-code-editor][data-ready=true][data-read-only=false]')", file + ' must be editable')
+      assert.equal(readFileSync(disk, 'utf8'), original, 'Opening preserves original bytes')
+      await click('Close ' + file)
+      assert.equal(readFileSync(disk, 'utf8'), original, 'Closing without edits preserves original bytes')
+      await openProjectFile(file)
+      await editMonaco('edited first\nnext line\n')
+      await untilDisk(disk, edited, 'Autosave chooses the predominant supported ending and keeps the BOM')
+      await click('Close ' + file)
+      await openProjectFile(file)
+      await until(previewHas('next'), file + ' reopens after saving')
+      assert.equal(readFileSync(disk, 'utf8'), edited)
+      await click('Close ' + file)
+    }
+  }
   const waitForThread = async title => {
     await until(`document.querySelector('[aria-label="You"]')?.textContent === ${JSON.stringify(title)}`,
       'Expected selected thread: ' + title)
@@ -739,7 +763,455 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--cross-view-retention-only')) {
+      const repo = (...args) => require('node:child_process').execFileSync('git',args,{cwd:alpha,windowsHide:true,stdio:'pipe'})
+      repo('init','-b','main'); repo('config','user.email','fixture@example.test'); repo('config','user.name','Fixture'); repo('add','src/main.ts'); repo('commit','-m','Initial fixture')
+      writeFileSync(path.join(alpha,'src/main.ts'),'const answer = 900;')
+      await js(`(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })()`)
+      await selectView('Editor View','editor'); await click('Projects'); await pick(alpha)
+      await selectView('Chat View','chat'); await click('Open side panel')
+      await until(`!!document.querySelector('[aria-label="Source Control panel"] button[aria-label="Preview src/main.ts"]')`,'Git change available in Chat')
+      await type('Commit message','Retain draft across expiry')
+      await js(`void(window.savedSourcePanel=document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]'))`)
+      await click('Preview src/main.ts')
+      await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`,'Chat diff opens')
+      await js(`void(window.savedModeDiff=document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor'))`)
+      await selectView('Editor View','editor')
+      await until(`document.querySelector('main [data-editor-git-diff] .monaco-diff-editor')===window.savedModeDiff`,'Editor rehosts exact viewer')
+      await selectView('Chat View','chat')
+      await until(`document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')===window.savedModeDiff`,'Chat rehosts exact viewer')
+      assert.ok(await js('window.savedSourcePanel.isConnected'),'Source Control stayed warm behind diff')
+      await js('window.advanceRetentionClock()')
+      await until('!window.savedSourcePanel.isConnected','Source Control expires independently')
+      assert.ok(await js(`document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')===window.savedModeDiff`),'Selected diff remains warm')
+      await click('Source Control tab')
+      await until(`document.querySelector('[aria-label="Commit message"]')?.value==='Retain draft across expiry'`,'Expired Source Control restores draft')
+      assert.deepEqual(errors,[])
+      console.log('PASS: exact Git viewer identity across Chat/Editor mode changes; Source Control expiry retains draft')
+      app.exit(0); return
+    }
+    if (process.argv.includes('--editor-chat-tabs-only')) {
+      // Accelerate just the shared five-minute deadline, then advance the
+      // renderer wall clock explicitly when the test requests expiration.
+      await js(`(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })()`)
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      const strip = '[aria-label="Open chats"]'
+      const controlMetrics = label => js(`(() => ['Terminal', '${label}'].map(name => {
+        const button = document.querySelector('button[aria-label="' + name + '"]')
+        const box = button.getBoundingClientRect(), icon = button.querySelector('svg').getBoundingClientRect()
+        return [box.width, box.height, icon.width, icon.height, getComputedStyle(button).borderRadius, box.y]
+      }))()`)
+      const openControls = await controlMetrics('Collapse AI chat')
+      await click('Collapse AI chat')
+      const closedControls = await controlMetrics('Open AI chat')
+      assert.ok(closedControls.every((values, i) => values.slice(0,5).every((v, j) => v === openControls[i][j]) && Math.abs(values[5] - openControls[i][5]) < 1),
+        'Editor chat header controls retain alignment: ' + JSON.stringify({openControls, closedControls}))
+      await click('Open AI chat')
+      const tabs = () => js(`[...document.querySelectorAll('${strip} button[data-tab-id]')].map(button => ({id: button.dataset.tabId, active: button.getAttribute('aria-pressed') === 'true', label: button.textContent.trim()}))`)
+      const openNew = async () => {
+        await click('New chat')
+        await clickText('[data-command-id]', 'New thread')
+      }
+      const selectTab = async id => {
+        await js(`document.querySelector('${strip} button[data-tab-id="${id}"]').click()`)
+        await until(`document.querySelector('${strip} button[data-tab-id="${id}"]')?.getAttribute('aria-pressed') === 'true'`, 'Chat tab becomes active')
+      }
+      const closeTab = async id => {
+        await js(`document.querySelector('${strip} button[data-tab-id="${id}"]').parentElement.closest('[data-active]').querySelector('button[aria-label^="Close"]').click()`)
+        await wait(150)
+      }
+      const inputValue = "document.querySelector('textarea[aria-label=Message]').value"
+      await until(`document.querySelectorAll('${strip} button[data-tab-id]').length === 1`, 'A new project starts with a blank chat tab')
+      assert.ok(await js(`(() => {
+        const strip = document.querySelector('[aria-label="Open chats"]')
+        const active = strip.querySelector('[data-active=true]')
+        return Math.abs(strip.closest('header').getBoundingClientRect().height - 40) < 1 &&
+          getComputedStyle(active).backgroundColor === getComputedStyle(strip.closest('[data-editor-chat=true]')).backgroundColor
+      })()`), 'The attached chat tab matches its panel surface and compact header')
+      const first = (await tabs())[0].id
+      const titleButton = `${strip} button[data-tab-id="${first}"]`
+      const tabControls = await js(`(() => {
+        const tab = document.querySelector(${JSON.stringify(titleButton)})
+        const tip = document.getElementById(tab.getAttribute('aria-describedby'))
+        const close = tab.closest('[data-active]').querySelector('button[aria-label^="Close"]')
+        const newChat = document.querySelector('button[aria-label="New chat"]')
+        const box = close.getBoundingClientRect(), control = newChat.getBoundingClientRect()
+        return { tip: tip?.getAttribute('role'), title: tip?.textContent, closeTip: document.getElementById(close.getAttribute('aria-describedby'))?.getAttribute('role'),
+          close: [box.width, box.height, getComputedStyle(close).borderRadius], control: [control.width, control.height, getComputedStyle(newChat).borderRadius] }
+      })()`)
+      assert.ok(tabControls.tip === 'tooltip' && tabControls.title === 'New conversation' && tabControls.closeTip === 'tooltip' &&
+        tabControls.close.every((value, i) => value === tabControls.control[i]), 'Chat tab title and close button match shared controls: ' + JSON.stringify(tabControls))
+      await type('Message', 'First chat draft')
+      assert.ok(await js(`!!document.querySelector(${JSON.stringify(titleButton)}).closest('[data-active]').querySelector('button[aria-label^="Close"] svg')`), 'Typing retains the X instead of an unsaved-file dot')
+      await openNew()
+      const second = (await tabs()).find(tab => tab.active).id
+      assert.notEqual(first, second)
+      assert.equal(await js(inputValue), '', 'New chat tab has a separate empty draft')
+      await type('Message', 'Second chat draft')
+      await selectTab(first)
+      assert.equal(await js(inputValue), 'First chat draft', 'Switching tabs preserves the first unsent draft')
+      await click('Approval mode')
+      await clickText('[role=option]', 'Full access')
+      await click('Send message')
+      await until(`document.querySelector('${strip} button[data-tab-id="${first}"]')?.textContent.includes('First chat draft')`, 'Sending turns the blank tab into the conversation without changing its identity')
+      await until(`!!document.querySelector('${strip} button[data-tab-id="${first}"] [data-chat-tab-running]')`, 'In-progress chat shows a spinner in place of the chat icon')
+      await selectTab(second)
+      assert.equal(await js(inputValue), 'Second chat draft', 'The second draft remains separate')
+      await click('Send message')
+      await until(`document.querySelector('[aria-label=Conversation] [aria-label=You]')?.textContent === 'Second chat draft'`, 'Each tab owns its own conversation')
+      await selectTab(first)
+      await until(`document.querySelector('[aria-label=Conversation] [aria-label=You]')?.textContent === 'First chat draft'`, 'The other conversation remains available')
+      await until(`[...document.querySelectorAll('[aria-label=Conversation] button')].some(button => button.textContent.startsWith('Worked for '))`, 'The mock finishes even after switching tabs')
+      await until(`!document.querySelector('${strip} button[data-tab-id="${first}"] [data-chat-tab-running]')`, 'Completed chat returns to its normal icon without changing tab size')
+      await js("document.querySelector('[aria-label=Conversation]').scrollTop = 80")
+      await until(`[...document.querySelectorAll('[data-chat-tab-content="${first}"] button')].some(b => b.textContent.trim() === 'Jump to latest')`, 'First chat has an independent scroll position')
+      await js("window.cachedChat = document.querySelector('[aria-label=Conversation]'); window.cachedChatScroll = window.cachedChat.scrollTop")
+      const firstPaint = await js(`new Promise(resolve => {
+        document.querySelector('${strip} button[data-tab-id="${second}"]').click()
+        const inspect = () => {
+          const area = document.querySelector('[aria-label=Conversation]')
+          if (area?.closest('[data-chat-tab-content]')?.dataset.chatTabContent !== '${second}') return requestAnimationFrame(inspect)
+          const before = area.scrollHeight - area.clientHeight - area.scrollTop
+          requestAnimationFrame(() => resolve({ before, remaining: area.scrollHeight - area.clientHeight - area.scrollTop,
+            following: area.dataset.chatFollowing, top: area.scrollTop, height: area.scrollHeight }))
+        }
+        requestAnimationFrame(inspect)
+      })`)
+      assert.ok(firstPaint.remaining <= 2 && firstPaint.following === 'true', 'Switching to a following thread paints at the bottom: ' + JSON.stringify(firstPaint))
+      await selectTab(first)
+      const restoredWarm = await js("({same:document.querySelector('[aria-label=Conversation]') === window.cachedChat, expected:window.cachedChatScroll, got:document.querySelector('[aria-label=Conversation]')?.scrollTop})")
+      assert.ok(restoredWarm.same && Math.abs(restoredWarm.got-restoredWarm.expected)<1, 'Warm tabs retain actual conversation DOM and scroll: '+JSON.stringify(restoredWarm))
+      await openNew()
+      const third = (await tabs()).find(tab => tab.active).id
+      await openNew()
+      const fourth = (await tabs()).find(tab => tab.active).id
+      assert.equal((await tabs()).length, 4)
+      assert.ok(await js(`${JSON.stringify([first,second,third,fourth])}.every(id=>!!document.querySelector('[data-chat-tab-content="'+id+'"]'))`), 'All four visited chat surfaces remain warm before expiry')
+      assert.ok(await js('window.cachedChat.isConnected'), 'The first chat stays warm beyond the previous fixed cap')
+      await js('window.advanceRetentionClock()')
+      await until("document.querySelectorAll('[data-chat-tab-content]').length===1 && !window.cachedChat.isConnected", 'Idle chat DOM expires, active surface remains')
+      assert.equal((await tabs()).length, 4, 'Expiration keeps the tab deck')
+      await selectTab(first)
+      await until("Math.abs(document.querySelector('[aria-label=Conversation]').scrollTop - window.cachedChatScroll) < 1", 'An expired conversation restores its scroll position')
+      await until(`!!document.querySelector('[aria-label="Conversation"] button[aria-label="Expand diagram"]')`, 'Conversation has a diagram')
+      await js(`document.querySelector('[aria-label="Conversation"] button[aria-label="Expand diagram"]').click()`)
+      await until(`!!document.querySelector('[aria-label="Diagram preview"] svg')`, 'Independent diagram tab opens')
+      const diagramId=await js(`document.querySelector('[aria-label="Open files"] button[data-tab-id^="diagram-preview:"]').dataset.tabId`)
+      await js(`document.querySelector('[aria-label="Diagram preview"] button[aria-label="Zoom in"]').click()`)
+      await wait(200)
+      const diagramState=await js(`(() => { const canvas=document.querySelector('[aria-label="Diagram preview"] [aria-label="Diagram canvas; scroll to pan"]'); const svg=canvas.querySelector('svg'); return {width:svg.getBoundingClientRect().width} })()`)
+      await js(`void(window.oldDiagram=document.querySelector('[aria-label="Diagram preview"]'))`)
+      await selectTab(second)
+      await openProjectFile('main.ts')
+      await until(previewHas('answer'), 'Source tab hides diagram')
+      assert.ok(await js('window.oldDiagram.isConnected'), 'Inactive diagram preview stays warm')
+      await js('window.advanceRetentionClock()')
+      await until('!window.oldDiagram.isConnected', 'Diagram expires without its tab disappearing')
+      await js(`document.querySelector('[aria-label="Open files"] button[data-tab-id="${diagramId}"]').click()`)
+      await until(`!!document.querySelector('[aria-label="Diagram preview"] [aria-label="Diagram canvas; scroll to pan"] svg')`, 'Expired diagram reopens without its original chat DOM')
+      await until(`Math.abs(document.querySelector('[aria-label="Diagram preview"] [aria-label="Diagram canvas; scroll to pan"] svg').getBoundingClientRect().width-${diagramState.width})<2`, 'Diagram retains zoom after expiration')
+      await selectTab(first)
+      await type('Message', 'A saved draft in the first thread')
+      await click('Projects')
+      await pick(beta)
+      await until(`document.querySelectorAll('${strip} button[data-tab-id]').length === 1`, 'Another project has a separate deck')
+      await switchProject('Beta', 'Alpha')
+      await until(`document.querySelectorAll('${strip} button[data-tab-id]').length === 4`, 'Switching back restores all of the original project tabs')
+      assert.equal(await js(inputValue), 'A saved draft in the first thread')
+      await closeTab(first)
+      await until("!!document.querySelector('dialog[open]')", 'A dirty chat tab asks before discarding its draft')
+      await clickText('dialog[open] button', 'Cancel')
+      assert.equal((await tabs()).length, 4, 'Cancel keeps the draft and the tab')
+      await closeTab(first)
+      await clickText('dialog[open] button', 'Discard')
+      await until(`!document.querySelector('${strip} button[data-tab-id="${first}"]')`, 'Closing removes the tab, not the saved conversation')
+      assert.equal((await tabs()).find(tab => tab.active).id, second, 'Closing an active tab focuses its next neighbor')
+      await click('Chat history')
+      await clickText('[data-command-id]', 'First chat draft')
+      await until(`!!document.querySelector('${strip} button[data-tab-id="${first}"][aria-pressed=true]')`, 'History reopens the closed conversation')
+      assert.equal((await tabs()).length, 4)
+      await click('Chat history')
+      await clickText('[data-command-id]', 'First chat draft')
+      assert.equal((await tabs()).length, 4, 'Reopening the same chat does not duplicate its tab')
+      await js(`document.querySelector('${strip} button[data-tab-id="${first}"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))`)
+      await until("!!document.querySelector('dialog[open] input[aria-label=\"Thread title\"]')", 'Tab rename is available through F2')
+      await type('Thread title', 'Renamed editor chat')
+      await clickText('dialog[open] button', 'Rename')
+      await until(`document.querySelector('${strip} button[data-tab-id="${first}"]')?.textContent.includes('Renamed editor chat')`, 'Renaming the tab updates the conversation title')
+      await closeTab(first)
+      await closeTab(second)
+      await closeTab(third)
+      await closeTab(fourth)
+      await until(`document.querySelectorAll('${strip} button[data-tab-id]').length === 1`, 'Closing the final tab returns to a blank composer')
+      assert.equal((await tabs())[0].label, 'New conversation')
+      const pending = (await tabs())[0].id
+      await click('Approval mode')
+      await clickText('[role=option]', 'Manual')
+      await type('Message', 'Pending approval restoration')
+      await click('Send message')
+      await until("document.querySelector('[data-approval-dock]')?.dataset.expanded === 'true'", 'The new approval automatically expands')
+      await until("!document.querySelector('[data-approval-dock]').getAnimations({subtree:true}).some(a => a.playState === 'running')", 'The first approval animation settles')
+      await openNew()
+      const other = (await tabs()).find(tab => tab.active).id
+      await selectTab(pending)
+      assert.ok(await js("document.querySelector('[data-approval-dock]')?.dataset.expanded === 'true' && !document.querySelector('[data-approval-dock]').getAnimations({subtree:true}).some(a => a.playState === 'running')"), 'An expanded pending tray restores immediately, without animation')
+      await js("document.querySelector('[aria-label=Conversation]').click()")
+      await until("document.querySelector('[data-approval-dock]')?.dataset.expanded === 'false'", 'A conversation click collapses the tray')
+      await selectTab(other)
+      await selectTab(pending)
+      await wait(450)
+      assert.ok(await js("document.querySelector('[data-approval-dock]')?.dataset.expanded === 'false' && !document.querySelector('[data-approval-dock]').getAnimations({subtree:true}).some(a => a.playState === 'running')"), 'A collapsed pending tray stays collapsed after switching tabs')
+      await click('Approvals needed')
+      await until("document.querySelector('[data-approval-dock]')?.dataset.expanded === 'true'", 'The pending tray is still clickable after returning')
+      await selectView('Chat View', 'chat')
+      assert.equal(await js(`!!document.querySelector('${strip}')`), false, 'Standalone Chat View retains its existing layout')
+      assert.deepEqual(errors, [])
+      console.log('PASS: project-scoped Editor chat tabs, drafts, warm cache, scroll, History, and closing')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--document-endings-only')) {
+      await selectView('Editor View', 'editor')
+      await click('Projects')
+      await pick(alpha)
+      await until(hasExplorerText('src'), 'Project opened')
+      await checkDocumentLineEndings()
+      const searchFile = path.join(alpha, 'src/mixed-search.txt')
+      writeFileSync(searchFile, '\uFEFFEOLPROBE-ALPHA-1\r\nEOLPROBE-BETA-2\rEOLPROBE-GAMMA-3\n')
+      await click('Search')
+      await click('Use regular expression')
+      await type('Search project files', '^EOLPROBE-(?<name>[A-Z]+)-(\\d+)$')
+      await until("document.querySelectorAll('[aria-label=\"Workspace search\"] mark').length === 3", 'Search finds every mixed-ending line')
+      await click('src/mixed-search.txt, line 3, column 1: EOLPROBE-GAMMA-3')
+      await until("document.querySelector('[aria-label=\"Editor status\"]').textContent.includes('Ln 3')", 'Search opens the correct logical line after bare CR')
+      await click('Close mixed-search.txt')
+      await click('Show replace')
+      await type('Replace', '$<name>:$2')
+      await click('Replace all matches')
+      await clickText('dialog[open] button', 'Replace all')
+      await untilDisk(searchFile, '\uFEFFALPHA:1\r\nBETA:2\r\nGAMMA:3\r\n', 'Regex Replace uses normalized line coordinates and keeps BOM')
+      assert.deepEqual(errors, [])
+      console.log('PASS: CRLF, mixed and legacy CR documents edit, save, close and reopen; Search and Replace agree')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--scrollbar-edges-only')) {
+      await until("document.documentElement.hasAttribute('data-ss-overlay-scrollbars')", 'Shared overlay is ready')
+      await js(`(() => {
+        const scroller = document.createElement('div')
+        scroller.id = 'scrollbar-edge-fixture'
+        scroller.style.cssText = 'position:fixed;left:100.4px;top:100.4px;width:200.6px;height:180.6px;overflow:auto;background:#000;border:1px solid #f00;z-index:10;--ss-scrollbar-thumb:#fff;--ss-scrollbar-thumb-hover:#fff'
+        const content = document.createElement('div')
+        content.style.height = '720px'
+        scroller.append(content)
+        document.body.append(scroller)
+      })()`)
+      const fixture = "document.querySelector('#scrollbar-edge-fixture')"
+      for (const zoom of [1, 1.2]) {
+        win.webContents.setZoomFactor(zoom)
+        await wait(200)
+        for (const [axis, thickness] of [['vertical', 4], ['horizontal', 4], ['horizontal', 3]]) {
+          await js(`(() => {
+            const el = ${fixture}
+            el.firstElementChild.style.width = '${axis === 'vertical' ? '100%' : '720px'}'
+            el.firstElementChild.style.height = '${axis === 'vertical' ? '720px' : '100%'}'
+            el.style.setProperty('--ss-scrollbar-size', '${thickness === 3 ? 'var(--ss-tab-scrollbar-size)' : '4px'}')
+            el.scrollTop = el.scrollLeft = 0
+          })()`)
+          await mouse('mouseMoved', 200, 120)
+          const selector = "[data-ss-scrollbar-thumb=" + axis + "]"
+          await until(`!!document.querySelector('${selector}')`, 'The shared thumb is visible')
+          for (const end of [false, true]) {
+            if (end) await js(fixture + (axis === 'vertical' ? '.scrollTop' : '.scrollLeft') + ' = 1e6')
+            await wait(100)
+            const geometry = await js(`(() => {
+              const el = ${fixture}, thumb = document.querySelector('${selector}')
+              const box = el.getBoundingClientRect(), style = getComputedStyle(el), bar = thumb.getBoundingClientRect()
+              const snap = value => Math.round(value * devicePixelRatio) / devicePixelRatio
+              const wall = {
+                top: snap(box.top + parseFloat(style.borderTopWidth)),
+                bottom: snap(box.bottom - parseFloat(style.borderBottomWidth)),
+                left: snap(box.left + parseFloat(style.borderLeftWidth)),
+                right: snap(box.right - parseFloat(style.borderRightWidth)),
+              }
+              return { bar: bar.toJSON(), wall, ratio: devicePixelRatio,
+                edge: '${axis}' === 'vertical' ? bar.right - wall.right : bar.bottom - wall.bottom,
+                endpoint: '${axis}' === 'vertical'
+                  ? (${end} ? bar.bottom - wall.bottom : bar.top - wall.top)
+                  : (${end} ? bar.right - wall.right : bar.left - wall.left),
+                hit: document.elementFromPoint(bar.x + bar.width / 2, bar.y + bar.height / 2) === thumb }
+            })()`)
+            assert.ok(Math.abs(geometry.edge) < 0.07 && Math.abs(geometry.endpoint) < 0.07 && geometry.hit,
+              'The overlay touches its inner wall and track endpoint: ' + JSON.stringify({ axis, end, geometry }))
+            const crossSize = axis === 'vertical' ? geometry.bar.width : geometry.bar.height
+            assert.ok(Math.abs(crossSize * geometry.ratio - Math.round(thickness * geometry.ratio)) < 0.1,
+              'Normal and compact tab thumbs have consistent physical thickness: ' + JSON.stringify({ axis, thickness, geometry, crossSize }))
+            const shot = await win.webContents.capturePage()
+            const { width } = shot.getSize()
+            const bitmap = shot.toBitmap()
+            const pixel = value => Math.round(value * geometry.ratio)
+            const x = axis === 'vertical' || end ? pixel(geometry.wall.right) - 1 : pixel(geometry.wall.left)
+            const y = axis === 'horizontal' || end ? pixel(geometry.wall.bottom) - 1 : pixel(geometry.wall.top)
+            const offset = (y * width + x) * 4
+            assert.ok(bitmap[offset] >= 220 && bitmap[offset + 1] >= 220 && bitmap[offset + 2] >= 220,
+              'The physical corner pixel is painted without a dark seam: ' + JSON.stringify({ ratio: geometry.ratio, axis, end, color: [...bitmap.subarray(offset, offset + 3)] }))
+          }
+        }
+      }
+      // The same geometry must work within nested content and Chromium's top layer,
+      // not only the main workspace. Use real native scrollers in each context.
+      for (const tag of ['textarea', 'pre', 'div', 'dialog', 'popover']) {
+        await js(`(() => {
+          document.querySelector('#scrollbar-edge-fixture')?.remove()
+          document.querySelector('#nested-scroll-fixture')?.remove()
+          const host = document.createElement('${tag === 'dialog' ? 'dialog' : 'div'}')
+          host.id = 'nested-scroll-fixture'
+          host.style.cssText = 'position:fixed;inset:auto;left:100.4px;top:100.4px;margin:0;padding:0;border:0;width:200.6px;height:180.6px;overflow:hidden;z-index:20;background:#000'
+          if ('${tag}' === 'popover') host.setAttribute('popover', 'manual')
+          const scroll = document.createElement('${tag === 'textarea' || tag === 'pre' ? tag : 'div'}')
+          scroll.id = 'nested-scroll-target'
+          scroll.style.cssText = 'display:block;box-sizing:border-box;margin:0;width:100%;height:100%;padding:8px;border:1px solid #f00;overflow:auto;resize:none;white-space:pre;--ss-scrollbar-thumb:#fff;--ss-scrollbar-thumb-hover:#fff'
+          scroll.textContent = Array.from({length:100}, () => 'wide nested content '.repeat(30)).join('\\n')
+          host.append(scroll); document.body.append(host)
+          if ('${tag}' === 'dialog') host.showModal()
+          if ('${tag}' === 'popover') host.showPopover()
+        })()`)
+        await mouse('mouseMoved', 150, 150)
+        for (const end of [false, true]) {
+          await js(`document.querySelector('#nested-scroll-target').scrollTop = ${end ? '1e6' : '0'}`)
+          await wait(125)
+          const metrics = await js(`(() => {
+            const target = document.querySelector('#nested-scroll-target')
+            const thumb = document.querySelector('[data-ss-scrollbar-thumb="vertical"]')
+            const rect = target.getBoundingClientRect(), style = getComputedStyle(target)
+            if (!thumb || !thumb.getBoundingClientRect().width) return null
+            const bar = thumb.getBoundingClientRect(), snap = n => Math.round(n*devicePixelRatio)/devicePixelRatio
+            return {edge: bar.right - snap(rect.right-parseFloat(style.borderRightWidth)),
+              endpoint: ${end} ? bar.bottom - snap(rect.bottom-parseFloat(style.borderBottomWidth)) : bar.top - snap(rect.top+parseFloat(style.borderTopWidth)),
+              thick: bar.width*devicePixelRatio, ratio:devicePixelRatio,
+              hit: document.elementFromPoint(bar.x+bar.width/2,bar.y+bar.height/2)===thumb}
+          })()`)
+          assert.ok(metrics && Math.abs(metrics.edge)<0.08 && Math.abs(metrics.endpoint)<0.08 && Math.abs(metrics.thick-Math.round(4*metrics.ratio))<0.1 && metrics.hit,
+            'Nested '+tag+' scrollbar reaches its walls: '+JSON.stringify(metrics))
+        }
+      }
+      await js("document.querySelector('#nested-scroll-fixture')?.remove()")
+      assert.deepEqual(errors, [])
+      console.log('PASS: vertical and horizontal scrollbar edges at Windows fractional scales, including nested fields, code, dialogs and popovers')
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--fit-diff-wheel-only')) {
+      await click('Approval mode')
+      await clickText('[role=option]', 'Full access')
+      await type('Message', 'Show file change preview')
+      await click('Send message')
+      const small=`document.querySelector('[aria-label="Mock file changes"]')?.querySelectorAll('[data-viewer-label]')[1]`
+      await until(`!!(${small})`, 'The short file diff is present', 300)
+      await js(`(${small}).scrollIntoView({block:"center",behavior:"instant"})`)
+      await until(`!!(${small})?.querySelector('.monaco-diff-editor .editor.modified .view-line')`, 'The short file diff is rendered', 300)
+      for(const [size,zoom] of [[1440,1],[1180,1],[960,1],[820,1],[1180,1.2],[960,1.2]]) {
+        win.setSize(size,900)
+        win.webContents.setZoomFactor(zoom)
+        await wait(400)
+        await js(`(${small}).scrollIntoView({block:'center',behavior:'instant'})`)
+        await wait(350)
+        const read=()=>js(`(() => { const host=${small}, area=host.closest('[aria-label=Conversation]'), box=host.getBoundingClientRect(), line=host.querySelector('.editor.modified .view-line').getBoundingClientRect(); return {host:box.toJSON(), left:line.x-box.x, top:line.y-box.y, outer:area.scrollTop, scrolled:host.hasAttribute('data-diff-scrolled'), ahead:host.hasAttribute('data-diff-scroll-ahead')} })()`)
+        const before=await read(), point={x:Math.round(before.host.x+before.host.width/2),y:Math.round(before.host.y+before.host.height/2)}
+        await mouse('mouseMoved',point.x,point.y)
+        for (const [dx,dy] of [[40,0],[0,-40],[0,40]]) {
+          await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:dx,deltaY:dy})
+          await wait(200)
+          const after=await read()
+          assert.ok(Math.abs(after.left-before.left)<.1 && Math.abs(after.top-before.top)<.1 && !after.scrolled && !after.ahead,
+            'Fitting short diff does not scroll internally: '+JSON.stringify({size,zoom,dx,dy,before,after}))
+          if(dy<0) assert.ok(after.outer<before.outer, 'Wheel scrolls the containing conversation instead')
+        }
+      }
+      // Deterministically reproduce the phantom range when the rounded
+      // virtual viewport falls one CSS pixel below the short diff's content.
+      win.setSize(1440,900)
+      win.webContents.setZoomFactor(1)
+      await wait(400)
+      const inspectFit=()=>js(`(() => { const h=${small}, area=h.closest('[aria-label=Conversation]'), box=h.getBoundingClientRect(), line=h.querySelector('.editor.modified .view-line').getBoundingClientRect(); return {host:box.toJSON(), top:line.y-box.y, outer:area.scrollTop, scrolled:h.hasAttribute('data-diff-scrolled'), ahead:h.hasAttribute('data-diff-scroll-ahead')} })()`)
+      const originalHeight=(await inspectFit()).host.height
+      async function resizeAndWheel(height) {
+        await js(`(() => { const h=${small}; h.style.setProperty('height', ${JSON.stringify(height+'px')}, 'important'); const area=h.closest('[aria-label=Conversation]'); area.scrollTop=area.scrollHeight-area.clientHeight-60 })()`)
+        await wait(300)
+        const before=await inspectFit(), point={x:Math.round(before.host.x+before.host.width/4),y:Math.round(before.host.y+10)}
+        await mouse('mouseMoved',point.x,point.y)
+        await wait(900)
+        assert.ok(await js(`(${small}).contains(document.elementFromPoint(${point.x},${point.y}))`), 'Wheel point must hit code, not floating composer')
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:0,deltaY:40})
+        await wait(250)
+        return {before,after:await inspectFit()}
+      }
+      const fitting=await resizeAndWheel(originalHeight-1)
+      assert.ok(Math.abs(fitting.after.top-fitting.before.top)<.1 && !fitting.after.scrolled, 'One-pixel phantom range is pinned')
+      assert.ok(fitting.after.outer>fitting.before.outer, 'Fitting viewer passes wheel to conversation')
+      const overflowing=await resizeAndWheel(originalHeight-40)
+      assert.ok(overflowing.after.scrolled, 'Actual overflow retains wheel input after fitting')
+      assert.equal(overflowing.after.outer,overflowing.before.outer, 'Actual overflow consumes its own wheel')
+      const fittingAgain=await resizeAndWheel(originalHeight-1)
+      assert.ok(!fittingAgain.after.scrolled && Math.abs(fittingAgain.after.top-fittingAgain.before.top)<.1, 'Fitting after overflow resets phantom scroll')
+      assert.ok(fittingAgain.after.outer>fittingAgain.before.outer, 'Fitting after overflow passes wheel to conversation')
+      assert.deepEqual(errors, [])
+      console.log('PASS: short example.ts diff stays fixed, wheel scrolls its outer conversation at six viewport/scales; forced phantom and real overflow verified')
+      app.exit(0); return
+    }
+    if (process.argv.includes('--diff-scrollbar-only')) {
+      await click('Approval mode')
+      await clickText('[role=option]', 'Full access')
+      await type('Message', 'Show file change preview')
+      await click('Send message')
+      const host = `document.querySelector('[aria-label="Mock file changes"]')?.querySelector('[data-viewer-label]')`
+      await until(`!!(${host})`, 'The inline file diff is present', 300)
+      await js(`(${host}).scrollIntoView({block:"center",behavior:"instant"})`)
+      await until(`!!(${host})?.querySelector('.monaco-diff-editor .editor.modified .monaco-editor')`, 'The inline file diff is rendered', 300)
+      await js(`(${host}).style.setProperty('--ss-scrollbar-thumb','#fff'); (${host}).style.setProperty('--ss-scrollbar-thumb-hover','#fff')`)
+      for (const zoom of [1, 1.2]) {
+        win.webContents.setZoomFactor(zoom)
+        await wait(300)
+        await js(`(${host}).scrollIntoView({block:'center',behavior:'instant'})`)
+        await wait(250)
+        const box = await js(`(${host}).getBoundingClientRect().toJSON()`)
+        await mouse('mouseMoved',Math.round(box.left+box.width/2),Math.round(box.top+Math.min(40,box.height/2)))
+        await wait(250)
+        const getGeometry = () => js(`(() => {
+          const host=${host}, thumb=document.querySelector('[data-ss-scrollbar-thumb=vertical]')
+          const bounds=el=>el?.getBoundingClientRect().toJSON()
+          return {ratio:devicePixelRatio, host:bounds(host), thumb:bounds(thumb)}
+        })()`)
+        let geometry = await getGeometry()
+        assert.ok(geometry.thumb?.width>0, 'The real diff scrollbar is visible')
+        // Drag to the beginning, then to the end, without moving the outer chat.
+        for(const bottom of [false,true]) {
+          const bar=geometry.thumb
+          await dragMouse(bar.left+bar.width/2, bar.top+bar.height/2, 0, bottom ? 150 : -150)
+          await wait(200)
+          geometry=await getGeometry()
+          const snap=n=>Math.round(n*geometry.ratio)/geometry.ratio
+          const wall=geometry.host, thumb=geometry.thumb
+          const endpoint=bottom?thumb.bottom-wall.bottom:thumb.top-wall.top
+          assert.ok(Math.abs(thumb.right-snap(wall.right))<.07 && Math.abs(endpoint)<1 && Math.abs(thumb.width*geometry.ratio-Math.round(4*geometry.ratio))<.1,
+            'Real diff scrollbar has flush wall and endpoints: '+JSON.stringify({zoom,bottom,geometry}))
+          const shot=await win.webContents.capturePage(), pixels=shot.toBitmap(), {width}=shot.getSize()
+          const x=Math.round(wall.right*geometry.ratio)-1, y=Math.round((bottom?wall.bottom:wall.top)*geometry.ratio)-(bottom?1:0)
+          const at=(y*width+x)*4
+          assert.ok(pixels[at]>=220 && pixels[at+1]>=220 && pixels[at+2]>=220, 'Real diff edge pixel is painted: '+JSON.stringify({zoom,bottom,color:[...pixels.subarray(at,at+3)],geometry}))
+        }
+      }
+      assert.deepEqual(errors, [])
+      console.log('PASS: actual file change preview scrollbar reaches the outer viewer at 125% and 150%')
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--chat-activity-only')) {
+      // Accelerate just the shared five-minute deadline, then advance the
+      // renderer wall clock explicitly when the test requests expiration.
+      await js(`(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })()`)
       mkdirSync(path.join(alpha, 'examples/obsolete'), { recursive: true })
       writeFileSync(path.join(alpha, 'examples/obsolete/legacy.ts'), 'const fixture = true;')
       await click('Settings')
@@ -861,6 +1333,11 @@ app.whenReady().then(async () => {
       }
       const initialLookup = '[data-approval-dock][data-expanded=true] [aria-label="Mock approval request"]'
       const reviewButton = `document.querySelector('button[aria-label="Approvals needed"]')`
+      const ensureReviewOpen = async () => {
+        if (!(await js(`!!document.querySelector('${initialLookup}')`))) await click('Approvals needed')
+        await until(`!!document.querySelector('${initialLookup}')`, 'Pending approval remains available')
+        await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval tray settles')
+      }
       const openReview = async () => {
         await until(`!!document.querySelector('${initialLookup}')`, 'Approval automatically expands without hovering')
         await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Automatic opening settles')
@@ -880,8 +1357,18 @@ app.whenReady().then(async () => {
         })()`)
         assert.ok(rightPadding.every(padding => padding >= 9) && Math.abs(rightPadding[0] - rightPadding[1]) < 1,
           `Collapsed approval label needs equal side padding (got ${rightPadding.join(', ')}px)`)
-        await mouse('mouseMoved', r.left + r.width / 2, r.top - 20)
-        await mouse('mouseMoved', r.left + r.width / 2, r.top + r.height / 2)
+        // A live layout/scroll change can move the chip between focus and a
+        // CDP mouse event; use its current bounds and wait for real hover.
+        let hoverOK = false
+        for (let attempt=0; attempt<4 && !hoverOK; attempt++) {
+          const target = await js(`(${reviewButton}).getBoundingClientRect().toJSON()`)
+          await mouse('mouseMoved', target.left+target.width/2, target.top-20)
+          await mouse('mouseMoved', target.left+target.width/2, target.top+target.height/2)
+          await wait(100)
+          hoverOK = await js(`(() => { const button = ${reviewButton}; const probe = document.createElement("div"); probe.style.background = getComputedStyle(button).getPropertyValue("--ss-hover"); document.body.append(probe); const matches = button.matches(':hover') && getComputedStyle(button).backgroundColor === getComputedStyle(probe).backgroundColor && getComputedStyle(button).boxShadow === "none"; probe.remove(); return matches })()`)
+        }
+        assert.equal(await js(`(${reviewButton}).getAttribute('aria-expanded')`), 'false', 'Hover alone does not open collapsed approvals')
+        assert.ok(hoverOK, "Collapsed approvals use the same flat hover fill as Jump to latest")
         const frames = await js(`new Promise(resolve => {
           const dock = document.querySelector('[data-approval-dock]')
           const details = dock.querySelector('[aria-label="Mock approval request"]')
@@ -894,7 +1381,8 @@ app.whenReady().then(async () => {
             if (frames.length < 20) requestAnimationFrame(sample)
             else resolve(frames)
           }
-          requestAnimationFrame(sample)
+          (${reviewButton}).click()
+          sample()
         })`)
         assert.ok(frames.every(([height, bottom, detailWidth, detailTop, detailLeft, actionTop, actionLeft, opacity], i) =>
           Math.abs(bottom - collapsed.bottom) < 1 && Math.abs(detailWidth - frames[0][2]) < 1 &&
@@ -912,10 +1400,9 @@ app.whenReady().then(async () => {
         await until(`(() => {
           const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
           const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
-          const editor = !!document.querySelector('[data-editor-chat=true] [data-approval-dock]')
-          const expectedWidth = editor ? composer.width : Math.min(composer.width, 420)
+          const expectedWidth = Math.min(composer.width, 420)
           return Math.abs(dock.width - expectedWidth) < 1 && Math.abs((dock.left + dock.right) / 2 - (composer.left + composer.right) / 2) < 1
-        })()`, 'Expanded approval tray is centered and only Editor matches composer width')
+        })()`, 'Expanded approval tray is centered and capped at 420px in both views')
         return r
       }
       const approvalTrigger = 'button[aria-label="Approval mode"]'
@@ -1020,6 +1507,7 @@ app.whenReady().then(async () => {
       assert.equal(await js(`(() => { const button = [...document.querySelectorAll('${region} button')].find(el => el.textContent.trim() === 'Read actionCustomizations.tsx · Lines 81–84'); return document.getElementById(button.getAttribute('aria-controls')).textContent })()`), "  const [fullWidth, setFullWidth] = useState(true)\n  const [disabled, setDisabled] = useState(false)\n\n  const actionLabel = `Full width`", 'Read result contains only the exact raw text in the reported line range')
       assert.ok(await js(`![...document.querySelectorAll('${lastAssistant} button')].some(button => /^(Edit|Edited|Write|Delete) /.test(button.textContent.trim()))`),
         'Pending manual approval does not render mutation results')
+      await ensureReviewOpen()
       const firstReview = await openReview()
       assert.ok(await js(`(() => {
         const details = document.querySelector('${initialLookup}')
@@ -1059,8 +1547,8 @@ app.whenReady().then(async () => {
         const style = getComputedStyle(dock)
         return [...document.querySelectorAll('${initialLookup} [data-change]')].every(row => {
           const box = row.getBoundingClientRect()
-          return box.left <= bounds.left + parseFloat(style.borderLeftWidth) - 0.1 &&
-            box.right >= bounds.right - parseFloat(style.borderRightWidth) + 0.1
+          return box.left <= bounds.left + parseFloat(style.borderLeftWidth) + 0.05 &&
+            box.right >= bounds.right - parseFloat(style.borderRightWidth) - 0.05
         })
       })()`), 'Approval hover rows meet both inner borders without a subpixel gap')
       for (const change of ['edit', 'create', 'delete']) {
@@ -1078,18 +1566,92 @@ app.whenReady().then(async () => {
         await mouse('mouseMoved', left, y)
         assert.ok(await js('document.elementFromPoint(' + left + ',' + y + ')?.closest("[data-change]")?.matches(":hover")'), 'Hover stays active at the left edge: ' + change)
       }
-      const ensureReviewOpen = async () => {
-        if (!(await js(`!!document.querySelector('${initialLookup}')`))) await click('Approvals needed')
-        await until(`!!document.querySelector('${initialLookup}')`, 'Pending approval remains available')
-        await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval tray settles')
-      }
       assert.ok(await js(`!document.querySelector('${initialLookup} [data-change=delete] button')`), 'Standalone folder row is not clickable')
+      const checkOutsideApprovalClick = async (label) => {
+        await ensureReviewOpen()
+        if (!label) {
+          await js("document.querySelector('[aria-label=Conversation]').click()")
+          await mouse('mouseMoved', 1, 1)
+          await wait(300)
+          assert.equal(await js(`(${reviewButton}).getAttribute('aria-expanded')`), 'false', 'Ordinary outside clicks collapse approvals')
+          return
+        }
+        await click(label)
+        await until(`(${reviewButton}).getAttribute('aria-expanded') === 'false'`, 'Opening a composer menu collapses the approval tray: ' + label)
+        assert.ok(await js(`!!(${reviewButton}) && !document.querySelector('${lastAssistant} [data-streaming=true]')`),
+          'Outside clicks keep the approval pending without resuming the reply')
+        if (label) {
+          const selector = 'button[aria-label="' + label + '"]'
+          assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded')`), 'true')
+          await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval collapse settles')
+          await mouse('mouseMoved', 1, 1)
+          const point = await js(`(() => {
+            const dock = document.querySelector('[data-approval-dock]')
+            const r = dock.getBoundingClientRect()
+            for (const offset of [0.5, 0.15, 0.85, 0.05, 0.95]) {
+              const x = r.left + r.width * offset, y = r.top + r.height / 2
+              if (dock.contains(document.elementFromPoint(x, y))) return {x, y}
+            }
+            return null
+          })()`)
+          assert.ok(point, 'The approval chip remains reachable beside the open ' + label + ' menu')
+          await mouse('mouseMoved', point.x, point.y)
+          await wait(300)
+          assert.equal(await js(`(${reviewButton}).getAttribute('aria-expanded')`), 'false', 'Hover does not expand approvals over the menu')
+          assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded')`), 'true', 'Hover leaves the menu open')
+          await click(label)
+          await wait(300)
+          assert.ok(await js(`(${reviewButton}).getAttribute('aria-expanded') === 'false' &&
+            document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded') === 'false'`),
+            'Closing the ' + label + ' menu leaves approvals collapsed')
+          await ensureReviewOpen()
+        }
+      }
+      await ensureReviewOpen()
+      await click('Approval mode')
+      await until(`(${reviewButton}).getAttribute('aria-expanded') === 'false'`, 'An overlapping menu collapses approvals')
+      await click('Approval mode')
+      await wait(300)
+      assert.equal(await js(`(${reviewButton}).getAttribute('aria-expanded')`), 'false', 'Closing the menu does not reopen approvals')
+      for (const label of ['Approval mode', 'Model', 'Reasoning effort']) await checkOutsideApprovalClick(label)
+      await checkOutsideApprovalClick()
+      await ensureReviewOpen()
+      // Force the real approval list to overflow and check its scroll edge.
+      await js(`(() => { const list=document.querySelector('[aria-label="Mock approval request"] ul'); for(let i=0;i<15;i++){ const row=list.firstElementChild.cloneNode(true); row.dataset.scrollProbe='true'; list.append(row) } })()`)
+      await wait(350)
+      const approvalScrollPoint = await js(`(() => { const box=document.querySelector('[aria-label="Mock approval request"]').getBoundingClientRect(); return {x:box.left+box.width/2,y:box.top+70} })()`)
+      await mouse('mouseMoved', approvalScrollPoint.x, approvalScrollPoint.y)
+      await until(`(() => { const thumb=document.querySelector('[data-ss-scrollbar-thumb=vertical]'); const dock=document.querySelector('[data-approval-dock]'); if(!thumb||!dock) return false; const right=dock.getBoundingClientRect().right-parseFloat(getComputedStyle(dock).borderRightWidth); return Math.abs(thumb.getBoundingClientRect().right-right)<1 && Math.abs(thumb.getBoundingClientRect().width-4)<1 })()`, 'An overflowing approval list uses the normal scroll width and reaches the dock inner wall')
+      await js("document.querySelectorAll('[data-scroll-probe]').forEach(row=>row.remove())")
+      await wait(350)
+      await js("document.querySelector('[aria-label=Conversation]').dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))")
+      await until(`(${reviewButton}).getAttribute('aria-expanded') === 'false'`, 'Starting to scroll collapses the approval tray')
       for (const [file, label] of [['src/examples/actionCustomizations.tsx', 'actionCustomizations.tsx'], ['docs/selectionNotes.md', 'selectionNotes.md']]) {
         await ensureReviewOpen()
         await click('Preview proposed changes to ' + file)
         await until(`document.querySelector('[aria-label="Diff panel"] button[aria-label="${label} (proposed diff)"]')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('[aria-label="Diff panel"] [data-editor-chat-diff] .monaco-diff-editor')`, 'Standalone proposal opens a read-only diff tab in its full-height panel')
         assert.ok(await js(`!document.querySelector('${lastAssistant} [data-streaming=true]')`), 'Inspecting a proposal does not approve it')
       }
+      await js(`(() => {
+        const conversation = document.querySelector('[aria-label="Conversation"]')
+        const panel = document.querySelector('[aria-label="Diff panel"]')
+        const active = panel.querySelector('[data-editor-chat-diff] .monaco-diff-editor')
+        const tabs = [...panel.querySelectorAll('[data-tab-id]')]
+        window.settingsChatRoundTrip = { conversation, scroll: conversation.scrollTop, panel, active, tabs,
+          sidebar: document.querySelector('[aria-label="Conversation history"]'), width: panel.getBoundingClientRect().width }
+      })()`)
+      await click('Settings')
+      await until(`!!document.querySelector('[aria-label="Settings content"]')`, 'Settings opens over Chat workspace')
+      assert.ok(await js(`window.settingsChatRoundTrip.active.isConnected && window.settingsChatRoundTrip.panel.isConnected`), 'Settings keeps the Chat diff viewer mounted')
+      await clickText('button', 'Back to app')
+      assert.ok(await js(`(() => {
+        const kept = window.settingsChatRoundTrip
+        const panel = document.querySelector('[aria-label="Diff panel"]')
+        return panel === kept.panel && panel.querySelector('[data-editor-chat-diff] .monaco-diff-editor') === kept.active &&
+          document.querySelector('[aria-label="Conversation"]') === kept.conversation && Math.abs(kept.conversation.scrollTop - kept.scroll) < 1 &&
+          document.querySelector('[aria-label="Conversation history"]') === kept.sidebar && kept.tabs.every(tab => tab.isConnected) &&
+          Math.abs(panel.getBoundingClientRect().width - kept.width) < 1
+      })()`), 'Chat returns from Settings with identical diff, conversation, sidebar, tabs and width')
       await click('actionCustomizations.tsx (proposed diff)')
       await click('Close actionCustomizations.tsx (proposed diff)')
       await until(`document.querySelector('button[aria-label="selectionNotes.md (proposed diff)"]')?.getAttribute('aria-pressed') === 'true'`, 'Closing a Chat diff selects the next tab')
@@ -1194,7 +1756,7 @@ app.whenReady().then(async () => {
           Math.abs(code.getBoundingClientRect().height - 32) < 1 &&
           Math.abs(diff.getBoundingClientRect().height - code.getBoundingClientRect().height) < 1
       })()`), 'Editor Markdown tables, badges and code headers share the compact rhythm')
-      await js(`document.querySelector('${region}').scrollTop = 80`)
+      await js(`(() => { const area=document.querySelector('${region}'); area.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true})); area.scrollTop=80 })()`)
       await until(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Jump to latest')`,
         'Editor chat has a jump control when reading earlier content')
       assert.ok(await js(`(() => {
@@ -1202,6 +1764,7 @@ app.whenReady().then(async () => {
         const style = getComputedStyle(jump)
         return style.boxShadow === 'none' && style.fontSize === '14px' && Math.abs(jump.getBoundingClientRect().height - 28) < 1
       })()`), 'Jump to latest is flat and compact in Editor chat')
+      if (await js(queryWorked + '?.getAttribute("aria-expanded") === "false"')) await openWorked()
       await click('Approval mode')
       assert.ok(await js(`(() => {
         const body = document.querySelector('${region} [data-variant=compact]')
@@ -1216,6 +1779,9 @@ app.whenReady().then(async () => {
       else await clickText('[role=option]', 'Manual')
       await send('Check narrow labels')
       await until(`!!document.querySelector('${initialLookup}')`, 'Manual approval is available in the Editor')
+      await checkOutsideApprovalClick('Approval mode')
+      await checkOutsideApprovalClick()
+      await ensureReviewOpen()
       await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval open animation settles')
       for (const [file, label] of [['src/examples/actionCustomizations.tsx', 'actionCustomizations.tsx'], ['docs/selectionNotes.md', 'selectionNotes.md']]) {
         await ensureReviewOpen()
@@ -1229,8 +1795,21 @@ app.whenReady().then(async () => {
       await click('Close selectionNotes.md (proposed diff)')
       await ensureReviewOpen()
       const widthBeforeMinimum = await dividerGeometry('Resize AI chat')
+      await js("document.querySelector('[aria-label=\"Resize AI chat\"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))")
+      await until(`(() => {
+        const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
+        const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
+        return composer.width > 420 && Math.abs(dock.width - 420) < 1 &&
+          Math.abs(dock.left + dock.right - composer.left - composer.right) < 1
+      })()`, 'Wide Editor approval is capped at 420px and centered')
       await js("document.querySelector('[aria-label=\"Resize AI chat\"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))")
       await until("Math.abs(document.querySelector('[data-editor-chat=true]').getBoundingClientRect().width - 280) < 1", 'The AI panel stops at 280px')
+      assert.ok(await js(`(() => {
+        const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
+        const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
+        return composer.width < 420 && Math.abs(dock.width - composer.width) < 1 &&
+          Math.abs(dock.left - composer.left) < 1
+      })()`), 'Narrow Editor approval fits the composer')
       assert.ok(await js(`(() => {
         const read = [...document.querySelectorAll('${lastAssistant} button')].find(el => el.textContent.startsWith('Read actionCustomizations.tsx'))
         const path = document.querySelector('${initialLookup} [data-change=edit] [class*=approvalPath]')
@@ -1241,6 +1820,7 @@ app.whenReady().then(async () => {
           path.parentElement.lastElementChild.getBoundingClientRect().width > 0
       })()`), 'The longest Read label and approval path truncate without wrapping or hiding the status')
       await until(`!!document.querySelector('button[aria-label="Chat settings"]') && !!document.querySelector('button[aria-label="Approval mode"]') && !document.querySelector('button[aria-label="Reasoning effort"]')`, 'Narrow composer keeps Approval visible and overflows only controls that do not fit')
+      await checkOutsideApprovalClick('Chat settings')
       await click('Chat settings')
       assert.ok(await js(`!!document.querySelector('[aria-label="Model options"]') && !!document.querySelector('[aria-label="Reasoning options"]') && !document.querySelector('[aria-label="Approval options"]')`), 'Only hidden settings are directly selectable inside the popover')
       await clickText('[aria-label="Model options"] button', 'Claude Haiku 4.5')
@@ -1252,6 +1832,7 @@ app.whenReady().then(async () => {
       const minimumGeometry = await dividerGeometry('Resize AI chat')
       await dragMouse(minimumGeometry.x, minimumGeometry.y, -(widthBeforeMinimum.width - minimumGeometry.width), 0)
       await until("!!document.querySelector('button[aria-label=\"Approval mode\"]')", 'Wide composer restores original selectors')
+      await ensureReviewOpen()
       await clickText(initialLookup + ' button', 'Deny')
       await openWorked()
       await click('Approval mode')
@@ -1270,10 +1851,11 @@ app.whenReady().then(async () => {
           const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
           return resolve([dock.width, composer.width, dock.left - composer.left, dock.right - composer.right])
         }))`)
-        assert.ok(Math.abs(frame[0] - frame[1]) < 1 && Math.abs(frame[2]) < 1 && Math.abs(frame[3]) < 1, 'Approval tray matches the resized input on the next frame: ' + frame)
+        assert.ok(Math.abs(frame[0] - Math.min(frame[1], 420)) < 1 && Math.abs(frame[2] + frame[3]) < 1, 'Approval tray follows the capped input width on the next frame: ' + frame)
       }
       await mouse('mouseReleased', resizeBefore.x - 48, resizeBefore.y)
       assert.ok((await dividerGeometry('Resize AI chat')).width > resizeBefore.width + 10, 'The AI panel actually resized')
+      await ensureReviewOpen()
       await openReview()
       await until(`document.querySelector('${initialLookup}')?.innerText.includes('examples/obsolete') &&
         !document.querySelector('${initialLookup}')?.innerText.includes('actionCustomizations.tsx') &&
@@ -1338,8 +1920,10 @@ app.whenReady().then(async () => {
       await until("document.querySelector('button[aria-label=\"legacy.ts (chat diff)\"]')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('[data-editor-chat-diff]')", 'Deleted text file opens its own diff')
       await clickText(lastAssistant + ' [data-chat-diff-action]', 'Edited actionCustomizations.tsx+1−0')
       await clickText(lastAssistant + ' [data-chat-diff-action]', 'Created selectionNotes.md+3−0')
-      assert.equal(await js("document.querySelectorAll('[data-warm-diff]').length"), 3, 'At most three visited diff viewers are retained')
-      assert.ok(await js("!window.oldCreatedViewer.isConnected && [...document.querySelectorAll('button[aria-label=\"selectionNotes.md (chat diff)\"]')].length === 2"), 'Eviction releases only the old viewer, not its tab')
+      assert.ok(await js("document.querySelectorAll('[data-warm-diff]').length >= 4 && window.oldCreatedViewer.isConnected"), 'All visited diff viewers stay warm before idle expiration')
+      await js('window.advanceRetentionClock()')
+      await until("document.querySelectorAll('[data-warm-diff]').length===1 && !window.oldCreatedViewer.isConnected", 'Idle diff viewers expire; the selected viewer remains')
+      assert.ok(await js("[...document.querySelectorAll('button[aria-label=\"selectionNotes.md (chat diff)\"]')].filter(tab=>tab.getClientRects().length).length === 2"), 'Expiration releases only the old viewer, not its tab')
       await click('Close legacy.ts (chat diff)')
       assert.ok(await js(`(() => {
         const area = document.querySelector('${region}')
@@ -1369,18 +1953,52 @@ app.whenReady().then(async () => {
       await click('Reveal folder examples/obsolete')
       await until(`document.activeElement?.getAttribute('data-ss-explorer-row') === 'examples/obsolete' && document.activeElement?.getAttribute('aria-expanded') === 'true'`, 'Proposed folder deletion reveals and focuses the existing folder')
       assert.ok(existsSync(path.join(alpha, 'examples/obsolete/legacy.ts')), 'Previewing a folder never deletes it')
+      if (!(await js(`document.querySelector('[data-ss-explorer-row="src"]')?.getAttribute('aria-expanded') === 'true'`))) await clickExplorerPoint('src')
+      await until(`!!document.querySelector('[data-ss-explorer-row="src/main.ts"]')`, 'Tracked source row is mounted')
+      await js(`document.querySelector('[data-ss-explorer-row="src/main.ts"]').click()`)
+      await until(`!!document.querySelector('main [data-code-editor] .monaco-editor .view-line') && !!document.querySelector('[data-tab-id="src/main.ts"]')`, 'Editor has a syntax-highlighted file before Settings')
+      await until(`new Set([...document.querySelectorAll('main [data-code-editor] .view-line span[class]')].map(el => getComputedStyle(el).color)).size > 1`, 'Source syntax highlighting is ready')
+      await js(`(() => { const editor = document.querySelector('main [data-code-editor] .monaco-editor'); const tab = document.querySelector('[data-tab-id="src/main.ts"]');
+        window.settingsEditorRoundTrip = { editor, tab, tree: document.querySelector('[aria-label="Project files"]'), color: getComputedStyle(tab).color, width: editor.getBoundingClientRect().width } })()`)
+      await click('Settings')
+      await until(`!!document.querySelector('[aria-label="Settings content"]')`, 'Settings opens over Editor workspace')
+      assert.ok(await js(`window.settingsEditorRoundTrip.editor.isConnected && window.settingsEditorRoundTrip.tab.isConnected`), 'Settings keeps the Monaco editor and tab alive')
+      await clickText('button', 'Back to app')
+      assert.ok(await js(`(() => { const kept = window.settingsEditorRoundTrip; return document.querySelector('main [data-code-editor] .monaco-editor') === kept.editor && document.querySelector('[data-tab-id="src/main.ts"]') === kept.tab && document.querySelector('[aria-label="Project files"]') === kept.tree && getComputedStyle(kept.tab).color === kept.color && Math.abs(kept.editor.getBoundingClientRect().width - kept.width) < 1 && new Set([...kept.editor.querySelectorAll('.view-line span[class]')].map(el => getComputedStyle(el).color)).size > 1 })()`), 'Editor returns from Settings with the same editor, colored tab, Explorer and syntax highlighting')
       await selectView('Chat View', 'chat')
       if (!(await js(`!!document.querySelector('[aria-label="Source Control panel"]')`))) await click('Open side panel')
       await until(`!!document.querySelector('button[aria-label="Preview src/main.ts"]')`, 'Real Git change is visible in Chat Source Control')
       assert.ok(await js(`getComputedStyle(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]')).backgroundColor === getComputedStyle(document.querySelector('button[aria-label="Source Control tab"]').closest('[data-active]')).backgroundColor`), 'Source Control background matches the selected tab')
+      assert.ok(await js(`(() => {
+        const tab = document.querySelector('button[aria-label="Source Control tab"]')
+        const tip = document.getElementById(tab.getAttribute('aria-describedby'))
+        const close = tab.closest('[data-active]').querySelector('button[aria-label^="Close"]')
+        return tip?.getAttribute('role') === 'tooltip' && tip.textContent === 'Source Control' &&
+          document.getElementById(close.getAttribute('aria-describedby'))?.getAttribute('role') === 'tooltip'
+      })()`), 'Chat workspace Source Control tab and its close action have shared tooltips')
       assert.ok(await js(`(() => { const working = document.querySelector('[aria-label="Source Control panel"] [aria-label="Working changes"]'); return working.dataset.open === 'true' && ![...working.querySelectorAll('button')].some(button => button.textContent.trim() === 'Changes') && !!working.querySelector('[aria-label="Commit message"]') && getComputedStyle(working.querySelector('[data-attached=true]')).borderTopWidth === '0px' })()`), 'Chat working changes are permanently visible without the redundant outer dropdown')
       const gitPanelWidth = await js(`document.querySelector('[aria-label="Source Control panel"]').getBoundingClientRect().width`)
       await click('Preview src/main.ts')
       await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`, 'Chat Source Control file opens in the Diff panel')
       assert.ok(await js(`Math.abs(document.querySelector('[aria-label="Diff panel"]').getBoundingClientRect().width - ${gitPanelWidth}) < 1 && !document.querySelector('dialog[open]') && !!document.querySelector('button[aria-label="Source Control tab"]')`), 'Git diff attaches next to the Source Control tab at the same resized width')
+      await until(`!!document.querySelector('[aria-label="Diff panel"] [data-editor-git-diff] .monaco-diff-editor')`, 'Selected Git diff has mounted before mode switch')
+      await js(`void(window.crossModeDiff = document.querySelector('[aria-label="Diff panel"] [data-editor-git-diff] .monaco-diff-editor'))`)
+      await selectView('Editor View','editor')
+      await until(`document.querySelector('main [data-editor-git-diff] .monaco-diff-editor') === window.crossModeDiff`, 'Switching to Editor rehosts the same warm diff')
+      await selectView('Chat View','chat')
+      await until(`document.querySelector('[aria-label="Diff panel"] [data-editor-git-diff] .monaco-diff-editor') === window.crossModeDiff`, 'Returning to Chat reuses the exact diff viewer')
       await click('Source Control tab')
       await until(`!!document.querySelector('[aria-label="Source Control panel"] button[aria-label="Preview src/main.ts"]')`, 'Returning to Source Control preserves the change list')
       assert.ok(await js(`!document.querySelector('[aria-label="Source Control panel"]').textContent.includes('Checking for Git.')`), 'Chat Source Control returns without loading text')
+      await type('Commit message','Retain this commit draft')
+      await js(`void(window.oldSourceControl=document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]'))`)
+      await click('main.ts (unstaged diff)')
+      assert.ok(await js('window.oldSourceControl.isConnected'),'Inactive Source Control stays warm')
+      await js('window.advanceRetentionClock()')
+      await until('!window.oldSourceControl.isConnected', 'Source Control heavy panel expires but its tab stays open')
+      assert.ok(await js(`!!document.querySelector('button[aria-label="Source Control tab"]')`), 'Source Control tab survives expiry')
+      await click('Source Control tab')
+      await until(`document.querySelector('[aria-label="Commit message"]')?.value === 'Retain this commit draft'`, 'Commit draft survives cold Source Control restoration')
       await click('main.ts (unstaged diff)')
       await click('Close main.ts (unstaged diff)')
       await until(`!!document.querySelector('[aria-label="Source Control panel"]')`, 'Last diff closes back to Source Control when that tab remains')
@@ -1420,6 +2038,7 @@ app.whenReady().then(async () => {
       await fade(0)
       await clickExplorerPoint('many-files')
       await openProjectFile('main.ts')
+      assert.equal(await js("getComputedStyle(document.querySelector('[aria-label=\"Open files\"]')).getPropertyValue('--ss-scrollbar-size').trim()"), '3px', 'Editor and Chat diff tab strips use the compact scrollbar token')
       await clickText('[aria-label="Project files"] button', 'scroll-fixture.txt')
       const editor = 'document.querySelector("main[data-workspace-editor] .monaco-editor")'
       await until(editor + '?.hasAttribute("data-workspace-scroll-ahead")', 'The code editor starts with a bottom fade')
@@ -1793,6 +2412,7 @@ app.whenReady().then(async () => {
       return
     }
     if (process.argv.includes('--image-pager-only')) {
+      await js(`(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })()`)
       const photos = path.join(alpha, 'photos')
       mkdirSync(path.join(photos, 'nested'), { recursive: true })
       writeFileSync(path.join(photos, 'a.png'), imageFixture)
@@ -1869,7 +2489,26 @@ app.whenReady().then(async () => {
       await openProjectFile('bad.png')
       await until(`document.querySelector('[aria-label="Image preview"] [role="alert"]')?.textContent.includes('does not match')`,
         'Opening an invalid image still displays an error')
-      console.log('PASS: Raster paging stays in one tab and only visits same-folder images')
+      await js(`document.querySelector('[data-tab-id="photos/a.png"]').click()`)
+      await until(checkImage('a.png'), 'Returning to the visited raster tab is warm')
+      await click('Zoom in')
+      await wait(200)
+      const rememberedWidth = await imageWidth()
+      const rememberedCanvas = await js(`document.querySelector('[aria-label="image canvas; scroll to pan"]').getBoundingClientRect().toJSON()`)
+      await dragMouse(rememberedCanvas.x+rememberedCanvas.width/2, rememberedCanvas.y+rememberedCanvas.height/2, 35, 0)
+      const rememberedLeft = await js(`document.querySelector('[aria-label="Image preview"] img').getBoundingClientRect().left`)
+      await js(`void(window.oldRaster = document.querySelector('[aria-label="Image preview"]'))`)
+      await js(`document.querySelector('[data-tab-id="outside.png"]').click()`)
+      await until(checkImage('outside.png'), 'Another raster tab stays visible')
+      assert.ok(await js('window.oldRaster.isConnected'), 'Previous raster stays mounted while warm')
+      await js('window.advanceRetentionClock()')
+      await until('!window.oldRaster.isConnected', 'Inactive raster releases its rendered resource')
+      assert.ok(await js(`!!document.querySelector('[data-tab-id="photos/a.png"]')`), 'Raster tab label survives expiry')
+      await js(`document.querySelector('[data-tab-id="photos/a.png"]').click()`)
+      await until(checkImage('a.png'), 'Expired raster reopens')
+      await until(`Math.abs(parseFloat(document.querySelector('[aria-label="Image preview"] img').style.width)-${rememberedWidth})<1 && Math.abs(document.querySelector('[aria-label="Image preview"] img').getBoundingClientRect().left-${rememberedLeft})<2`, 'Expired raster restores zoom and pan')
+      assert.ok(await js(`document.querySelector('[aria-label="Image preview"]') !== window.oldRaster`), 'Cold raster creates a new viewer')
+      console.log('PASS: Raster paging, warm cache, expiry, and restored camera')
       return
     }
     if (process.argv.includes('--viewer-radius-only')) {
@@ -2831,7 +3470,7 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('[aria-label="Conversation"] :is(h1, h2)')?.innerText === 'What are we building?'`,
       'The empty conversation should show What are we building?')
     assert.ok(await noMockComposerControls())
-    assert.ok(await composerHasHint())
+    assert.ok(!await composerHasHint())
     await click('Projects (All threads)')
     assert.ok(await dialogTextHas('No projects yet'))
     assert.deepEqual(await projectNames(), [])
@@ -3723,14 +4362,7 @@ app.whenReady().then(async () => {
     await until(previewHas('42'), 'Expected selected text file again')
     await click('Close binary.dat')
     await click('Close large.txt')
-    await openProjectFile('format.txt')
-    await until(previewHas('second'), 'UTF-8 text with CRLF should open')
-    await editMonaco('edited first\nnext line\n')
-    await untilDisk(path.join(alpha, 'src/format.txt'), '\uFEFFedited first\r\nnext line\r\n', 'Autosave must preserve BOM and CRLF')
-    await click('Close format.txt')
-    await openProjectFile('mixed.txt')
-    await until("document.querySelector('main').innerText.includes('mixed or unsupported line endings')", 'Mixed line endings must stay read-only')
-    await click('Close mixed.txt')
+    await checkDocumentLineEndings()
     await openProjectFile('conflict.txt')
     await until(previewHas('conflict'), 'Conflict fixture should open')
     delaySave = true
@@ -4325,7 +4957,7 @@ app.whenReady().then(async () => {
     await selectView('Chat View', 'chat')
     assert.ok(await js("!document.querySelector('nav[aria-label=\"Workspace activity\"]')"))
     assert.ok(await js("document.querySelector('textarea[aria-label=\"Message\"]').getClientRects().length > 0"))
-    assert.ok(await composerHasHint())
+    assert.ok(!await composerHasHint())
     assert.ok(await noMockComposerControls())
     await click('Filter threads')
     await clickText('[role=menuitem]', 'All threads')

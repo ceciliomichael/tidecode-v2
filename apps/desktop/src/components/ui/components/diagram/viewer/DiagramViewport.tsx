@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import s from "../Diagram.module.css";
 import { DiagramCanvas, diagramDimensions } from "../DiagramCanvas";
 import type { DiagramData, DiagramLayout, DiagramTextMetrics } from "../types";
-import { useDiagramNavigation } from "./useDiagramNavigation";
+import { useDiagramNavigation, type DiagramCameraState } from "./useDiagramNavigation";
 import type { ZoomMode } from "./viewportGeometry";
 
 export function DiagramViewport({
@@ -19,6 +19,7 @@ export function DiagramViewport({
   active,
   onGalleryNavigate,
   hidden,
+  cameraState,
 }: {
   data: DiagramData;
   layout?: DiagramLayout;
@@ -32,6 +33,7 @@ export function DiagramViewport({
   active: boolean;
   onGalleryNavigate?: (direction: -1 | 1) => void;
   hidden?: boolean;
+  cameraState?: DiagramCameraState;
 }) {
   const natural = diagramDimensions(data, layout, metrics);
   const nav = useDiagramNavigation({
@@ -43,6 +45,7 @@ export function DiagramViewport({
     gantt: data.kind === "gantt",
     active,
     onGalleryNavigate,
+    cameraState,
   });
   return (
     <div

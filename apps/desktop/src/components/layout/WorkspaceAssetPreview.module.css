@@ -24,7 +24,6 @@
   max-width: calc(100% - 24px);
   padding: 4px;
   overflow-x: auto;
-  scrollbar-width: thin;
   color: var(--ss-text);
   background: var(--ss-panel);
   box-shadow: var(--ss-floating-shadow);

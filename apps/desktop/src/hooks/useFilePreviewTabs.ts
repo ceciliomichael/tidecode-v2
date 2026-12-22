@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { sourcePreviewType } from '../shared/projectPreview'
 
-interface FilePreviewTab {
+export interface FilePreviewTab {
   projectId: string
   source: string
   path: string
@@ -40,5 +40,5 @@ export function useFilePreviewTabs(projectId: string | null, sources: readonly s
     setPreviews(previous => previous.map(tab => tab === active ? { ...tab, path } : tab))
   }
 
-  return { tabs, active, show, close, page, deselect: () => setSelected(undefined) }
+  return { tabs, allTabs: previews, active, show, close, page, deselect: () => setSelected(undefined) }
 }

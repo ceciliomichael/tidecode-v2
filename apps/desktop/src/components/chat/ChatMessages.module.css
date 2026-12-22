@@ -202,38 +202,3 @@
 [data-editor-chat="true"] .wordmark { width: 184px; height: 64px; }
 [data-editor-chat="true"] .editorEmptyCopy h2 { font-size: 17px; line-height: 24px; }
 [data-editor-chat="true"] .editorEmptyCopy p { margin-top: 5px; font-size: var(--chat-message-font-size); line-height: 20px; }
-
-/* Shared conversation scale; the dedicated Markdown viewer does not use it. */
-.chatProse.chatProse {
-  --ss-font-size-control: var(--chat-message-font-size);
-  --ss-font-size-small: var(--chat-message-font-size);
-  --ss-line-control: 20px;
-  --ss-line-small: 20px;
-  --ss-line-body: 20px;
-  --ss-control-height-sm: 24px;
-  line-height: 20px;
-}
-.chatProse :is(table[data-density] th, table[data-density] td) {
-  font-size: var(--chat-message-font-size);
-  line-height: 20px;
-  padding: 5px 8px;
-}
-.chatProse span:is([data-variant="soft"], [data-variant="solid"], [data-variant="outline"], [data-variant="ghost"]) {
-  padding-block: 0;
-  padding-inline: 6px;
-}
-.chatProse :is(kbd, :not(pre) > code, figcaption) { font-size: 1em; }
-.chatProse li { margin-block: 2px; }
-.chatProse [role="note"] { padding: 8px 10px; gap: 4px; }
-.assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) {
-  box-sizing: border-box;
-  min-height: 32px;
-  padding-block: 2px;
-  font-size: var(--chat-message-font-size);
-}
-.assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) button:not([aria-expanded]) {
-  min-height: 24px;
-  height: 24px;
-  width: 24px;
-}
-.assistantMessage [data-diff-header] button[aria-expanded] { padding-block: 0; }

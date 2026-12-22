@@ -59,9 +59,9 @@ export async function replaceProjectMatches(
           throw new ProjectDocumentConflict('The match changed after the search.')
         }
         const detail = regexDetails?.get(match)
-        const rawLineStart = detail ? detail.offset - match.column + 1 : 0
+        // Search scans the same LF-normalized text as the editor and save path.
         const capture = (range?: [number, number]) => range
-          ? file.text.slice(offset + range[0] - rawLineStart, offset + range[1] - rawLineStart) : undefined
+          ? file.text.slice(range[0], range[1]) : undefined
         ranges.push({ start, end, text: value, captures: detail?.captures.map(capture) ?? [],
           groups: detail?.groups && Object.assign(Object.create(null), Object.fromEntries(Object.entries(detail.groups).map(([key, range]) => [key, capture(range)]))) })
       }

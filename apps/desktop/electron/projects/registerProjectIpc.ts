@@ -9,6 +9,7 @@ import { createProjectWatch, watchReferences } from './projectWatch'
 import { captureProjectFile, captureProjectFolder, createRecycleUndoStore, folderRenameDestination, importDroppedEntries, renameProjectFile, renameProjectFolder, transferProjectFile } from './projectTransfer'
 import { createProjectEntry, ProjectDocumentConflict, readProjectDocument, saveProjectDocument } from './projectDocuments'
 import { readProjectImage } from './projectImage'
+import { markdownWebUrl } from '../../src/shared/markdownLinks'
 import { searchProject, type ProjectSearchSnapshot } from './projectSearch'
 import { replaceProjectMatches } from './projectReplace'
 import { registerTerminalIpc } from '../terminal/registerTerminalIpc'
@@ -215,6 +216,12 @@ export function registerProjectIpc(rendererUrl: string) {
   handle('file', 'Could not preview this file.', async (_event, id, relative) =>
     readProjectText(await store.rootFor(id), relative))
 
+  handle('markdown-web-link', 'Could not open this web link.', async (_event, id, value) => {
+    await store.rootFor(id)
+    const url = markdownWebUrl(value)
+    if (!url) throw new WorkspaceAccessError('Only HTTP and HTTPS web links can be opened.')
+    await shell.openExternal(url)
+  })
   handle('image', 'Could not open this image.', async (_event, id, relative) =>
     readProjectImage(await store.rootFor(id), relative))
 

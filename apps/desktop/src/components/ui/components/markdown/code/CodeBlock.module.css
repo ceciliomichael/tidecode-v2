@@ -125,6 +125,24 @@
 .highlightedLine {
   background-color: var(--ss-selected);
 }
+/* Monaco splits whole-line highlights into separately composited gutter and
+   content rectangles. Their fractional-device-pixel join can show a seam.
+   Paint each highlight once underneath the transparent text canvas instead.
+   The outer engine clips the row to its actual viewport. */
+.engine :global(.monaco-editor .margin):has(:is(.addedLine, .removedLine, .highlightedLine)) {
+  contain: layout size style !important;
+  z-index: 0;
+}
+.engine:has(:is(.addedLine, .removedLine, .highlightedLine)) :global(.monaco-editor-background) {
+  background-color: transparent !important;
+}
+.engine :global(.margin .cmdr):is(.addedLine, .removedLine, .highlightedLine) {
+  width: 100vw;
+  pointer-events: none;
+}
+.engine :global(.view-overlays .cdr):is(.addedLine, .removedLine, .highlightedLine) {
+  background: none !important;
+}
 .viewerError {
   display: block;
   padding: 4px 12px;

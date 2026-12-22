@@ -23,6 +23,8 @@ import {
 
 const zero = { x: 0, y: 0 };
 const emptySize = { width: 0, height: 0 };
+/** Lightweight view state, independent of the rendered viewport. */
+export interface DiagramCameraState { current?: { center: Point; scale: number } }
 export function useDiagramNavigation({
   natural,
   zoom,
@@ -32,6 +34,7 @@ export function useDiagramNavigation({
   gantt,
   active,
   onGalleryNavigate,
+  cameraState,
 }: {
   natural: Size;
   zoom: ZoomMode;
@@ -41,6 +44,7 @@ export function useDiagramNavigation({
   gantt: boolean;
   active: boolean;
   onGalleryNavigate?: (direction: -1 | 1) => void;
+  cameraState?: DiagramCameraState;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -87,9 +91,10 @@ export function useDiagramNavigation({
 
   const place = useCallback((center: Point) => {
     camera.current = center;
+    if (cameraState && applied.current) cameraState.current = { center, scale: applied.current.scale };
     stage.current?.style.setProperty("--ss-diagram-pan-x", `${-center.x}px`);
     stage.current?.style.setProperty("--ss-diagram-pan-y", `${-center.y}px`);
-  }, []);
+  }, [cameraState]);
   const move = useCallback(
     (dx: number, dy: number) => {
       const delta = { x: dx, y: dy };
@@ -169,15 +174,16 @@ export function useDiagramNavigation({
     const previous = applied.current;
     const reset = !previous || previous.resetKey !== resetKey;
     const pending = pendingZoom.current;
+    const saved = !previous ? cameraState?.current : undefined;
     const center = reset
-      ? zero
+      ? saved ? zoomCamera(saved.center, zero, saved.scale, scale) : zero
       : pending
         ? zoomCamera(pending.center, zero, pending.scale, scale)
         : zoomCamera(camera.current, zero, previous.scale, scale);
     pendingZoom.current = null;
     applied.current = { scale, resetKey };
     place(center);
-  }, [active, size, scale, resetKey, natural.width, natural.height, place]);
+  }, [active, size, scale, resetKey, natural.width, natural.height, place, cameraState]);
 
   useEffect(() => {
     const element = viewport.current;

@@ -35,13 +35,30 @@
 .header > .toolbar {
   flex-wrap: nowrap;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 .inlineActions {
   display: contents;
 }
 .toolbar .overflowActions {
+  --ss-icon-size-sm: 16px;
   display: none;
+}
+/* A few toolbar commands need a compact action menu, not a full-size list. */
+.overflowActions > [role="menu"] {
+  --menu-padding: 4px;
+  width: max-content;
+  min-width: 0;
+  gap: 2px;
+}
+.overflowActions > [role="menu"] [role="presentation"] {
+  gap: 2px;
+}
+.overflowActions > [role="menu"] [role="menuitem"] {
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 3px 7px;
+  font-size: 14px;
+  line-height: 20px;
 }
 @container diagram-header (max-width: 354px) {
   .header .inlineActions {

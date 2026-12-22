@@ -6,7 +6,7 @@ import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatWorkspacePanels.module.css'
 import type { GitDiffRequest } from '../../shared/projectGit'
 import type { ProjectGitReader } from '../source-control/projectGitReader'
-import { SourceControlPanel, type HistoryDiffLabel } from '../source-control/SourceControlPanel'
+import { SourceControlPanel, type HistoryDiffLabel, type SourceControlViewState } from '../source-control/SourceControlPanel'
 
 const panels = {
   source: { title: 'Source Control', Icon: GitBranch },
@@ -27,26 +27,27 @@ export function ChatWorkspacePanelActions({ active, onToggle }: {
   </Tooltip>
 }
 
-export function ChatWorkspacePanel({ tool, sourceOpen, tabs, projectId, hasDraft, onFilesChanged, diffContent, onOpenDiff, reader }: {
-  tool: ChatWorkspaceTool; projectId?: string
+export function ChatWorkspacePanel({ tool, sourceOpen, sourceState, tabs, projectId, hasDraft, onFilesChanged, diffContent, onOpenDiff, reader }: {
+  tool: ChatWorkspaceTool | null; projectId?: string
   reader?: ProjectGitReader
   sourceOpen: boolean
+  sourceState?: SourceControlViewState
   tabs: ReactNode
   diffContent?: ReactNode
   onOpenDiff?: (request: GitDiffRequest, historyLabel?: HistoryDiffLabel) => void
   hasDraft?: (paths?: readonly string[]) => boolean; onFilesChanged?: (paths?: string[]) => void
 }) {
-  const { title } = panels[tool]
+  const { title } = panels[tool ?? 'source']
   const { message, Icon } = panels.diff
   return (
-    <aside className={styles.panel} aria-label={title + ' panel'} data-chat-workspace-panel="">
+    <aside className={styles.panel} aria-label={tool ? title + ' panel' : undefined} data-chat-workspace-panel={tool ? '' : undefined}>
       {tabs}
       {sourceOpen && <Activity mode={tool === 'source' ? 'visible' : 'hidden'}>
         <div className={styles.content}>
-          <SourceControlPanel key={projectId ?? 'none'} projectId={projectId} reader={reader} quietInitialRead alwaysShowChanges hasDraft={hasDraft} onFilesChanged={onFilesChanged} onOpenDiff={onOpenDiff} />
+          <SourceControlPanel key={projectId ?? 'none'} projectId={projectId} viewState={sourceState} reader={reader} quietInitialRead alwaysShowChanges hasDraft={hasDraft} onFilesChanged={onFilesChanged} onOpenDiff={onOpenDiff} />
         </div>
       </Activity>}
-      {tool === 'diff' && (diffContent ?? <div className={styles.empty}>
+      {diffContent ?? (tool === 'diff' && <div className={styles.empty}>
         <EmptyState size="compact" icon={<Icon size={24} />} title={title} description={message} />
       </div>)}
     </aside>

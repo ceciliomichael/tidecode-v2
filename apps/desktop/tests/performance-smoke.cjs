@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url')
 delete process.env.VITE_DEV_SERVER_URL
 const verify = process.argv.includes('--verify-warmup')
 const stress = process.argv.includes('--stress')
+const retention = process.argv.includes('--retention')
 const began = performance.now()
 const tempRoot = fs.realpathSync(os.tmpdir())
 const scratch = fs.mkdtempSync(path.join(tempRoot, 'tidecode-perf-'))
@@ -35,6 +36,12 @@ if (stress) {
       i === 2099 ? 'tidecode_probe_single_hit\n' : 'ordinary fixture\n')
   }
   for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(folder, 'stress' + i + '.ts'), typescript('stress' + i + 'Probe'))
+}
+if (retention) {
+  for (let group=0; group<3; group++) {
+    const dir=path.join(folder,'retention-'+group); fs.mkdirSync(dir)
+    for(let i=0;i<10;i++) fs.writeFileSync(path.join(dir,`warm-${group}-${i}.ts`),typescript(`warm${group}_${i}_`))
+  }
 }
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
 const reads = { documents: [], directories: [] }
@@ -166,9 +173,11 @@ async function run() {
     assert.deepEqual(reads.documents, [], 'Do not open documents in order to warm syntax')
     assert.ok(!reads.directories.includes('collapsed'), 'Do not scan collapsed folders in order to warm syntax')
   }
+  if (retention) await js(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })
   const firstTsMs = await openColored('alpha.ts', 'alphaProbe0')
   await wait(650)
   const oneTab = memory()
+  const firstModel = retention ? await js(() => document.querySelector('main .monaco-editor[data-uri]')?.dataset.uri) : undefined
   const secondTsMs = await openColored('beta.ts', 'betaProbe0')
   const cachedTabsMs = []
   for (let i = 0; i < 8; i++) {
@@ -192,6 +201,39 @@ async function run() {
     await openColored('newly-created.py', 'created_probe')
     assert.ok(!loadedGrammar('rust'), 'Collapsed folder remains cold after an outside create')
     console.log('PASS: Explorer warmed TypeScript, Dockerfile and later Python before opening those files')
+  }
+  if (retention) {
+    if (verify) await label('Close newly-created.py')
+    for (let group=0;group<3;group++) {
+      await entry('retention-'+group)
+      await click(explored,'retention-'+group)
+      for(let i=0;i<10;i++) { await entry(`warm-${group}-${i}.ts`); await openColored(`warm-${group}-${i}.ts`,`warm${group}_${i}_0`) }
+      await click(explored,'retention-'+group)
+    }
+    // Diagnostic GC only in this disposable benchmark: report live JS heap
+    // alongside private RSS, which allocators need not immediately return.
+    if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+    const sampleRetainedMemory=async()=>{
+      await win.webContents.debugger.sendCommand('HeapProfiler.collectGarbage')
+      const heap=await win.webContents.debugger.sendCommand('Runtime.getHeapUsage')
+      return {...memory(), liveHeapMiB:Math.round(heap.usedSize/1048576)}
+    }
+    const beforeExpiration = await sampleRetainedMemory()
+    await click('[aria-label="Open files"] button[data-tab-id="alpha.ts"]')
+    await until(()=>document.querySelector('main .monaco-editor .view-lines')?.textContent.includes('alphaProbe0'))
+    assert.equal(await js(()=>document.querySelector('main .monaco-editor[data-uri]')?.dataset.uri),firstModel,'First of 32 visited files stays warm before the deadline')
+    await click('[aria-label="Open files"] button[data-tab-id="beta.ts"]')
+    const betaModel=await until(()=>{const view=document.querySelector('main .monaco-editor'); return view?.textContent.includes('betaProbe0') && view.dataset.uri})
+    await js(()=>window.advanceRetentionClock())
+    await wait(1200)
+    const afterExpiration=await sampleRetainedMemory()
+    assert.equal(await js(()=>document.querySelector('main .monaco-editor[data-uri]')?.dataset.uri),betaModel,'Active editor never expires')
+    assert.equal(await js(()=>document.querySelectorAll('[aria-label="Open files"] button[data-tab-id]').length),32,'All tab labels survive expiration')
+    await click('[aria-label="Open files"] button[data-tab-id="alpha.ts"]')
+    await until(()=>document.querySelector('main .monaco-editor .view-lines')?.textContent.includes('alphaProbe0'))
+    assert.notEqual(await js(()=>document.querySelector('main .monaco-editor[data-uri]')?.dataset.uri),firstModel,'Expired editor model is recreated')
+    console.log(JSON.stringify({visitedTabs:32,beforeExpiration,afterExpiration,afterReopen:memory()}))
+    console.log('PASS: 32 visited tabs retain beyond prior count; idle model expires, active editor/tab labels survive')
   }
   if (stress) {
     for (let i = 0; i < 12; i++) await openColored('stress' + i + '.ts', 'stress' + i + 'Probe0')

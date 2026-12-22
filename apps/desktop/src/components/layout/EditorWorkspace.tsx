@@ -1,15 +1,19 @@
 import { Activity, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ChevronRight, Code, FileDiff, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
 import { useExplorerGrammarWarmup } from '../../hooks/useExplorerGrammarWarmup'
 import { useProjectDocument } from '../../hooks/useProjectDocument'
+import { useTabRetention } from '../../hooks/useTabRetention'
+import { tabImageBudget } from '../../shared/tabRetention'
+import { documentKey } from '../../shared/documentCache'
 import { useWorkspaceEditorModels } from '../../hooks/useWorkspaceEditorModels'
 import { filePreviewTabId, useFilePreviewTabs } from '../../hooks/useFilePreviewTabs'
 import { useTerminalDecks } from '../../hooks/useTerminalDecks'
 import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
 import { projectAbsolutePath, type DirectoryListing, type WorkspaceProject, type WorkspaceResult } from '../../shared/projectWorkspace'
-import { rasterMediaType, sourcePreviewType } from '../../shared/projectPreview'
+import { rasterMediaType, sourcePreviewType, type ProjectImage } from '../../shared/projectPreview'
 import type { ProjectTabs, WorkspaceLayout } from '../../shared/workspaceState'
 import { ActivityBar } from '../ui/components/activity-bar/ActivityBar'
 import { EditorTabs } from '../ui/components/editor-tabs/EditorTabs'
@@ -22,12 +26,14 @@ import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import { ExplorerFileActions } from './ExplorerFileActions'
 import { WorkspaceFilePreview } from './WorkspaceFilePreview'
-import { WorkspaceAssetPreview } from './WorkspaceAssetPreview'
+import { WorkspaceAssetPreview, type AssetViewState } from './WorkspaceAssetPreview'
 import { DiagramTabHost } from '../ui/components/diagram/Diagram'
+import type { GalleryDiagram } from '../ui/components/diagram/DiagramGallery'
+import { WorkspaceDiagramPreview, type DiagramTabViewState } from './WorkspaceDiagramPreview'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
 import { ProjectGitReader } from '../source-control/projectGitReader'
-import { SourceControlPanel, type HistoryDiffLabel } from '../source-control/SourceControlPanel'
+import { SourceControlPanel, type HistoryDiffLabel, type SourceControlViewState } from '../source-control/SourceControlPanel'
 import { GitFileDiff } from '../source-control/GitFileDiff'
 import { ChatDiffTab, ChatDiffTabHost, ChatFolderRevealHost } from '../chat/ChatDiffTab'
 import { ChatWorkspacePanel, type ChatWorkspaceTool } from './ChatWorkspacePanels'
@@ -140,7 +146,7 @@ interface EditorWorkspaceProps {
   onAddProject: () => void
   enabled: boolean
   wordWrap: boolean
-  hidden: boolean
+  covered: boolean
   onNewChat: () => void
   onSettings: () => void
   onHistory: () => void
@@ -188,12 +194,19 @@ function EditorDocumentStatus({ filename, editor, retained }: {
 }
 
 export function EditorWorkspace({
-  project, hasProjects, onProjects, onAddProject, enabled, wordWrap, hidden, onNewChat, onSettings, onHistory,
+  project, hasProjects, onProjects, onAddProject, enabled, wordWrap, covered, onNewChat, onSettings, onHistory,
   children, renderHeader, chatViewActions, chatTool, chatSourceOpen, onOpenChatSourcePanel, onCloseChatSourceTab, onOpenChatDiffPanel, onCloseChatDiffPanel,
   layout, onLayoutChange, projectTabs, onChangeProjectTabs,
 }: EditorWorkspaceProps) {
   const chatDiffOpen = chatTool === 'diff'
   const chatSideOpen = !enabled && chatTool !== null
+  const sourceKey = project?.id ?? 'none'
+  const retainedSource = useTabRetention(!enabled && chatTool === 'source' && chatSourceOpen ? { key: sourceKey, value: sourceKey, bytes: 256 * 1024 } : undefined,
+    chatSourceOpen ? new Set([sourceKey]) : new Set<string>())
+  const sourceStates = useRef(new Map<string, SourceControlViewState>())
+  let sourceState = sourceStates.current.get(sourceKey)
+  if (!sourceState) { sourceState = {}; sourceStates.current.set(sourceKey, sourceState) }
+
   const { editorSection: section, editorChatOpen: chatOpen } = layout
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
@@ -206,13 +219,24 @@ export function EditorWorkspace({
   const [chatSideWidth, setChatSideWidth] = useState<number>()
   const chatSideRef = useRef<HTMLDivElement>(null)
   const chatSideId = useId()
+  // One stable deck host moves between the Editor and Chat layout slots.
+  // Portals preserve the expensive child instances when the UI changes view.
+  const [visualHost] = useState(() => { const host = document.createElement('div'); host.className = styles.visualDeckHost; return host })
+  const editorVisualSlot = useRef<HTMLDivElement>(null)
+  const chatVisualSlot = useRef<HTMLDivElement>(null)
+  const visualParking = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const target = (enabled ? editorVisualSlot.current : chatVisualSlot.current) ?? visualParking.current
+    if (target && visualHost.parentElement !== target) target.append(visualHost)
+  })
   const sidebarWidth = sidebarDragWidth ?? layout.editorSidebarWidth
   const chatWidth = chatDragWidth ?? layout.editorChatWidth
   const [confirmReload, setConfirmReload] = useState<{ projectId: string; relative: string }>()
   const workspaceLayout = useRef<HTMLDivElement>(null)
   const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
   const renameLockRef = useRef(renameLock)
-  const editorModels = useWorkspaceEditorModels(projectTabs)
+  const selectedFile = enabled && project ? projectTabs.find(tab => tab.projectId === project.id)?.active : null
+  const editorModels = useWorkspaceEditorModels(projectTabs, selectedFile && project ? documentKey(project.id, selectedFile) : undefined)
   const terminals = useTerminalDecks(project)
   const terminalVisible = terminals.visible
   const terminalProject = project?.id
@@ -224,7 +248,7 @@ export function EditorWorkspace({
 
   useLayoutEffect(() => {
     const frame = workspaceLayout.current
-    if (!frame || !terminalVisible || hidden) return
+    if (!frame || !terminalVisible) return
     const stacked = window.matchMedia('(max-width: 820px)')
     const header = enabled ? null : frame.firstElementChild
     function measure() {
@@ -242,14 +266,14 @@ export function EditorWorkspace({
     if (header) observer.observe(header)
     stacked.addEventListener('change', measure)
     return () => { observer.disconnect(); stacked.removeEventListener('change', measure) }
-  }, [chatOpen, enabled, hidden, terminalVisible])
+  }, [chatOpen, enabled, terminalVisible])
 
   const resize = { ...terminalBounds, height: Math.min(terminalBounds.maximum, Math.max(terminalBounds.minimum, terminalHeight)),
     onHeight: setTerminalHeight }
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
-  const openProjectId = enabled && !hidden ? project?.id ?? null : null
+  const openProjectId = enabled ? project?.id ?? null : null
   const diffProjectId = project?.id ?? null
-  const gitReaderProjectId = !hidden ? diffProjectId : null
+  const gitReaderProjectId = diffProjectId
   const gitReader = useMemo(() => gitReaderProjectId ? new ProjectGitReader(gitReaderProjectId) : undefined, [gitReaderProjectId])
   const explorerGitSnapshot = useSyncExternalStore(
     gitReader?.subscribe ?? noGitSubscription, gitReader?.getSnapshot ?? noGitSnapshot,
@@ -262,7 +286,7 @@ export function EditorWorkspace({
   const branchFromPanel = section === 'source-control'
   useEffect(() => {
     const bridge = window.tidecodeProjects
-    if (!openProjectId || !bridge || branchFromPanel) return
+    if (!openProjectId || !bridge || branchFromPanel || covered) return
     let current = true
     let pending = false
     const update = () => {
@@ -277,7 +301,7 @@ export function EditorWorkspace({
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') update() }, 8_000)
     window.addEventListener('focus', update)
     return () => { current = false; clearInterval(timer); window.removeEventListener('focus', update) }
-  }, [openProjectId, branchFromPanel, acceptBranch])
+  }, [openProjectId, branchFromPanel, covered, acceptBranch])
   const branchName = branchInfo?.id === openProjectId ? branchInfo.name : null
   const [settledGitReader, setSettledGitReader] = useState<ProjectGitReader>()
   const gitPaintReady = !gitReader || !window.tidecodeProjects || Boolean(explorerGitSnapshot) ||
@@ -321,9 +345,36 @@ export function EditorWorkspace({
       setRenameLock(undefined)
     }
   }
+  const [allDiagramTabs, setDiagramTabs] = useState<{ id: string; label: string; projectId: string | null; entries: GalleryDiagram[]; state: DiagramTabViewState; bytes: number }[]>([])
+  const [activeDiagramId, setActiveDiagram] = useState<string>()
+  const diagramTabs = allDiagramTabs.filter(tab => tab.projectId === openProjectId)
+  const activeDiagram = diagramTabs.some(tab => tab.id === activeDiagramId) ? activeDiagramId : undefined
+  const selectedDiagram = enabled && !maximized ? diagramTabs.find(tab => tab.id === activeDiagram) : undefined
+  const retainedDiagrams = useTabRetention(selectedDiagram ? { key: selectedDiagram.id, value: selectedDiagram, bytes: selectedDiagram.bytes } : undefined,
+    new Set(allDiagramTabs.map(tab => tab.id)))
+  const [diffTabs, setDiffTabs] = useState<({ id: string; hideUnchanged?: boolean } & (
+    { kind: 'git'; projectId: string; request: GitDiffRequest; historyLabel?: HistoryDiffLabel } |
+    { kind: 'chat'; projectId: string | null; file: PreviewFileDiff; proposed?: boolean }
+  ))[]>([])
+  const [activeDiff, setActiveDiff] = useState<string>()
+  const visibleDiffTabs = diffTabs.filter(tab => tab.projectId === diffProjectId)
+  const activeDiffTab = visibleDiffTabs.find(tab => tab.id === activeDiff) ?? (!enabled && chatDiffOpen ? visibleDiffTabs.at(-1) : undefined)
+  const selectedDiff = (enabled && !maximized || !enabled && chatDiffOpen) ? activeDiffTab : undefined
+  const diffStates = useRef(new Map<string, { current?: Monaco.IDiffEditorViewState | null }>())
+  const [diffBytes, setDiffBytes] = useState<Record<string, number>>({})
+  const reportDiffBytes = useCallback((id: string, bytes: number) => setDiffBytes(previous => previous[id] === bytes ? previous : { ...previous, [id]: bytes }), [])
+  const retainedDiffs = useTabRetention(selectedDiff ? { key: selectedDiff.id, value: selectedDiff.id,
+    bytes: diffBytes[selectedDiff.id] ?? (selectedDiff.kind === 'chat' ? 512 * 1024 + (selectedDiff.file.oldContent.length + selectedDiff.file.newContent.length) * 16 : 512 * 1024) } : undefined,
+    new Set(diffTabs.map(tab => tab.id)), undefined, selectedDiff?.id, diffBytes)
+  function diffStateFor(id: string) {
+    let state = diffStates.current.get(id)
+    if (!state) { state = {}; diffStates.current.set(id, state) }
+    return state
+  }
+  const foldDiffContext = activeDiffTab?.hideUnchanged ?? true
   const { directories, expanded, loadMore, tabs, active, content, image, openFile, closeFile, toggleFolder, expandFolder, expandToEntry, root, treeReady, revealPath, retry, fileMoved,
     entryCreated, fileRecycled, fileRestored, documentSaved, reloadDocument, invalidateDocuments, invalidateDirectories } = useEditorProjectFiles(
-    openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs, refreshExplorerGit,
+    openProjectId, section === 'explorer', projectTabs, onChangeProjectTabs, refreshExplorerGit, !activeDiagram && !activeDiffTab && !maximized,
   )
   useExplorerGrammarWarmup(directories)
   const previews = useFilePreviewTabs(openProjectId, tabs, active)
@@ -340,28 +391,7 @@ export function EditorWorkspace({
       return updated
     })
   }
-  const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
-  const [activeDiagram, setActiveDiagram] = useState<string>()
-  const [diffTabs, setDiffTabs] = useState<({ id: string; hideUnchanged?: boolean } & (
-    { kind: 'git'; projectId: string; request: GitDiffRequest; historyLabel?: HistoryDiffLabel } |
-    { kind: 'chat'; projectId: string | null; file: PreviewFileDiff; proposed?: boolean }
-  ))[]>([])
-  const [activeDiff, setActiveDiff] = useState<string>()
-  const [warmDiffs, setWarmDiffs] = useState<{ projectId: string | null; ids: string[] }>({ projectId: diffProjectId, ids: [] })
-  if (warmDiffs.projectId !== diffProjectId) setWarmDiffs({ projectId: diffProjectId, ids: [] })
-
-  const visibleDiffTabs = diffTabs.filter(tab => tab.projectId === diffProjectId)
-  const activeDiffTab = visibleDiffTabs.find(tab => tab.id === activeDiff) ?? (!enabled && chatDiffOpen ? visibleDiffTabs.at(-1) : undefined)
-  const warmIds = warmDiffs.projectId === diffProjectId ? warmDiffs.ids : []
-  const retainedIds = [...new Set([...(activeDiffTab ? [activeDiffTab.id] : []), ...warmIds])].slice(0, 3)
-  const foldDiffContext = activeDiffTab?.hideUnchanged ?? true
-  function activateDiff(id: string) {
-    setActiveDiff(id)
-    setWarmDiffs(current => ({
-      projectId: diffProjectId,
-      ids: [id, ...(current.projectId === diffProjectId ? current.ids.filter(other => other !== id) : [])].slice(0, 3),
-    }))
-  }
+  function activateDiff(id: string) { setActiveDiff(id) }
   const diffPath = activeDiffTab?.kind === 'git' ? activeDiffTab.request.path : activeDiffTab?.file.filename
   const breadcrumbFile = diffPath ?? active
   function openGitDiff(request: GitDiffRequest, historyLabel?: HistoryDiffLabel) {
@@ -381,20 +411,20 @@ export function EditorWorkspace({
     activateDiff(id)
     if (!enabled) onOpenChatDiffPanel()
   }
-  const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
   const closeDiagram = useCallback((id: string) => {
     setDiagramTabs(current => current.some(tab => tab.id === id) ? current.filter(tab => tab.id !== id) : current)
     setActiveDiagram(current => current === id ? undefined : current)
   }, [])
-  const openDiagram = useCallback((id: string, label: string) => {
-    setDiagramTabs(current => current.some(tab => tab.id === id) ? current : [...current, { id, label }])
+  const openDiagram = useCallback((id: string, label: string, entries?: GalleryDiagram[]) => {
+    if (!entries?.length) return
+    const bytes = 512 * 1024 + JSON.stringify(entries.map(({ model, layout }) => [model, layout])).length * 12
+    setDiagramTabs(current => current.some(tab => tab.id === id) ? current : [...current, {
+      id, label, entries, projectId: openProjectId, bytes, state: { selected: id, zoom: 'fit', camera: {} },
+    }])
     setActiveDiagram(id)
     setActiveDiff(undefined)
-  }, [])
-  const diagramHost = useMemo(() => ({
-    activeId: maximized ? undefined : activeDiagram,
-    target: diagramTarget, open: openDiagram, close: closeDiagram,
-  }), [activeDiagram, closeDiagram, diagramTarget, maximized, openDiagram])
+  }, [openProjectId])
+  const diagramHost = useMemo(() => ({ detached: true, target: null, open: openDiagram, close: closeDiagram }), [closeDiagram, openDiagram])
   const explorerNavigation = useRef<FileExplorerHandle>(null)
   const [editorFocusRequest, setEditorFocusRequest] = useState<{ projectId: string; path: string }>()
   const revealEntry = (id: string, focus?: boolean) => explorerNavigation.current?.reveal(id, focus)
@@ -408,7 +438,7 @@ export function EditorWorkspace({
   const explorerStarting = Boolean(project && (!root || (root.ok && (!treeReady || !gitPaintReady))))
   const selection = useExplorerSelection({ projectId: openProjectId, tree, expanded, active, toggleFolder, revealEntry })
   useEffect(() => {
-    if (!tabHighlight) return
+    if (!tabHighlight || covered) return
     function clearAway(event: Event) {
       if (!(event.target instanceof Element) ||
           !event.target.closest('[data-workspace-editor]') || !workspaceLayout.current?.contains(event.target)) {
@@ -422,7 +452,7 @@ export function EditorWorkspace({
       document.removeEventListener('pointerdown', clearAway, true)
       document.removeEventListener('focusin', clearAway, true)
     }
-  }, [tabHighlight])
+  }, [tabHighlight, covered])
   useLayoutEffect(() => {
     const target = pendingTabReveal.current
     if (!target || target.projectId !== openProjectId || section !== 'explorer' || explorerStarting) return
@@ -541,7 +571,7 @@ export function EditorWorkspace({
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
-  const sourceVisible = !previews.active && !activeDiagram && !activeDiffTab && !maximized && !hidden
+  const sourceVisible = !previews.active && !activeDiagram && !activeDiffTab && !maximized
   useLayoutEffect(() => {
     if (!editorFocusRequest) return
     if (editorFocusRequest.projectId !== openProjectId || editorFocusRequest.path !== active || !sourceVisible || isRaster) {
@@ -557,6 +587,55 @@ export function EditorWorkspace({
   const largePreview = Boolean(content?.ok && content.value.largePreview && file.readOnlyReason)
   const previewKind = !largePreview && active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
+  type PreviewSurface = { projectId: string; source: string; path: string; kind: 'raster' | 'svg' | 'markdown'; text?: string; image?: WorkspaceResult<ProjectImage> }
+  const previewKey = (id: string, type: string, source: string) => JSON.stringify([id, type, source])
+  const previewKeys = new Set([
+    ...projectTabs.flatMap(tab => tab.tabs.filter(path => rasterMediaType(path)).map(path => previewKey(tab.projectId, 'raster', path))),
+    ...previews.allTabs.filter(tab => projectTabs.some(project => project.projectId === tab.projectId && project.tabs.includes(tab.source))).map(tab => previewKey(tab.projectId, tab.kind, tab.source)),
+  ])
+  const [previewWeights, setPreviewWeights] = useState<Record<string, number>>({})
+  const assetStates = useRef(new Map<string, AssetViewState>())
+  const markdownStates = useRef(new Map<string, { top: number }>())
+  const [anchors, setAnchors] = useState<Record<string, { anchor: string; request: number }>>({})
+  const previewError = previews.active && content && !content.ok ? content.message : undefined
+  if (previewError && previews.active) previewKeys.delete(previewKey(previews.active.projectId, previews.active.kind, previews.active.source))
+  const activePreview = enabled && !maximized && !activeDiagram && !activeDiffTab && !largePreview && !previewError && openProjectId && active
+    ? previews.active ? { projectId: openProjectId, source: previews.active.source, path: previews.active.path, kind: previews.active.kind, text: file.text } as PreviewSurface
+      : isRaster ? { projectId: openProjectId, source: active, path: rasterPath(active), kind: 'raster', image: root && !root.ok ? root : image } as PreviewSurface : undefined
+    : undefined
+  const activePreviewKey = activePreview ? previewKey(activePreview.projectId, activePreview.kind, activePreview.source) : undefined
+  const readyPreview = activePreview && activePreviewKey && (activePreview.kind !== 'markdown' || activePreview.text !== undefined)
+    ? { key: activePreviewKey, value: activePreview, bytes: previewWeights[activePreviewKey] ?? (64 * 1024 + (activePreview.text?.length ?? 0) * 16 + (activePreview.image?.ok ? activePreview.image.value.bytes.byteLength : 0)) } : undefined
+  const retainedPreviews = useTabRetention<PreviewSurface>(readyPreview, previewKeys, tabImageBudget, activePreviewKey, previewWeights,
+    (oldValue, nextValue) => ({ ...nextValue, image: nextValue.image ?? oldValue.image, text: nextValue.text ?? oldValue.text }))
+  function assetStateFor(key: string) {
+    let state = assetStates.current.get(key)
+    if (!state) { state = { camera: {} }; assetStates.current.set(key, state) }
+    return state
+  }
+  function markdownStateFor(key: string) {
+    let state = markdownStates.current.get(key)
+    if (!state) { state = { top: 0 }; markdownStates.current.set(key, state) }
+    return state
+  }
+  useLayoutEffect(() => {
+    for (const key of assetStates.current.keys()) if (!previewKeys.has(key)) assetStates.current.delete(key)
+    for (const key of markdownStates.current.keys()) if (!previewKeys.has(key)) markdownStates.current.delete(key)
+    const closedWeights = Object.keys(previewWeights).filter(key => !previewKeys.has(key))
+    if (closedWeights.length) setPreviewWeights(previous => {
+      const next = { ...previous }; for (const key of closedWeights) delete next[key]; return next
+    })
+    const closedAnchors = Object.keys(anchors).filter(key => !previewKeys.has(key))
+    if (closedAnchors.length) setAnchors(previous => { const next = { ...previous }; for (const key of closedAnchors) delete next[key]; return next })
+  })
+  function openMarkdownPath(path: string, anchor?: string) {
+    selectFile(path)
+    if (sourcePreviewType(path) === 'markdown' && openProjectId) {
+      previews.show(path)
+      if (anchor) setAnchors(previous => { const key = previewKey(openProjectId, 'markdown', path); return { ...previous, [key]: { anchor, request: (previous[key]?.request ?? 0) + 1 } } })
+    }
+  }
+
   const knownSourceLanguage = active && resolveCodeLanguage(undefined, active) !== 'text'
   const statusFile = !isRaster && !previews.active && !activeDiagram && !activeDiffTab && !maximized &&
     (file.text !== undefined || (!content && knownSourceLanguage && (!root || root.ok))) ? active : undefined
@@ -568,9 +647,8 @@ export function EditorWorkspace({
     event.preventDefault()
     event.stopPropagation()
     if (previews.active?.kind === 'markdown') {
-      const pane = event.currentTarget
       previews.deselect()
-      requestAnimationFrame(() => pane.querySelector<HTMLButtonElement>(
+      requestAnimationFrame(() => workspaceLayout.current?.querySelector<HTMLButtonElement>(
         '[aria-label="Open files"] [data-tab-id][aria-pressed="true"]',
       )?.focus({ preventScroll: true }))
     } else if (!previews.active) {
@@ -628,7 +706,8 @@ export function EditorWorkspace({
   function closeEditorTab(id: string) {
     if ((id.startsWith('git-diff:') || id.startsWith('chat-diff:'))) {
       setDiffTabs(current => current.filter(tab => tab.id !== id))
-      setWarmDiffs(current => ({ ...current, ids: current.ids.filter(other => other !== id) }))
+      diffStates.current.delete(id)
+      setDiffBytes(current => { const next = { ...current }; delete next[id]; return next })
       setActiveDiff(current => current === id ? undefined : current)
       selectNextAfterClose([id])
       if (!enabled && chatDiffOpen && visibleDiffTabs.length === 1) onCloseChatDiffPanel()
@@ -657,8 +736,8 @@ export function EditorWorkspace({
     <IconButton label="Collapse AI chat" title="Collapse AI chat" size="sm" variant="ghost" onClick={() => onLayoutChange({ editorChatOpen: false })}><PanelRight size={17} /></IconButton>
   </>
 
-  return (<div className={enabled ? styles.editorFrame : styles.chatFrame} hidden={hidden}>
-    <div ref={workspaceLayout} className={enabled ? styles.editorLayout : styles.chatLayout} hidden={hidden}
+  return (<div className={enabled ? styles.editorFrame : styles.chatFrame}>
+    <div ref={workspaceLayout} className={enabled ? styles.editorLayout : styles.chatLayout}
       data-chat-open={chatOpen} data-navigation-open={Boolean(section)}
       data-terminal-open={terminalVisible} data-terminal-maximized={maximized} data-chat-side-open={chatSideOpen}
       style={{ '--editor-sidebar-width': sidebarWidth + 'px', '--editor-chat-width': chatWidth === null ? '36%' : chatWidth + 'px',
@@ -672,7 +751,7 @@ export function EditorWorkspace({
             { id: 'settings', label: 'Settings', icon: <Settings size={20} />, onClick: onSettings },
           ]} />
         <div key={openProjectId} ref={sidebar} id={sidebarId} className={styles.navigation} hidden={!section}>
-          <SidebarTab active={!hidden && section === 'explorer'}>
+          <SidebarTab active={section === 'explorer'}>
             <ExplorerFileActions key={project?.id} projectId={root?.ok ? project?.id : undefined} projectName={project?.name}
               gitStatus={gitLabels}
               expandFolder={expandFolder} onOpen={selectFile} onSelect={selection.select}
@@ -731,10 +810,10 @@ export function EditorWorkspace({
             />}
             </ExplorerFileActions>
           </SidebarTab>
-          <SidebarTab active={!hidden && section === 'search'}>
+          <SidebarTab active={section === 'search'}>
             <WorkspaceSearchPanel projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />
           </SidebarTab>
-          <SidebarTab active={!hidden && section === 'source-control'}>
+          <SidebarTab active={section === 'source-control'}>
             <SourceControlPanel projectId={openProjectId ?? undefined} reader={gitReader} quietInitialRead
               hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff}
               onBranchRead={acceptBranch} />
@@ -796,18 +875,14 @@ export function EditorWorkspace({
                 {foldDiffContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
               </button>}
             </div>}
-          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram || activeDiffTab)}>
+          {active ? <div className={styles.fileBody} hidden={Boolean(isRaster || previews.active || activeDiagram || activeDiffTab)}>
             {file.error && <div className={styles.documentIssue} role="alert">
               <span>{file.error}</span>
               {!file.conflict && <Button size="sm" variant="ghost" onClick={file.retrySave}>Retry save</Button>}
               <Button size="sm" variant="ghost" onClick={() => { if (openProjectId) setConfirmReload({ projectId: openProjectId, relative: active }) }}>Reload from disk</Button>
             </div>}
             {!file.error && file.readOnlyReason && <p className={styles.documentIssue} role="status">{file.readOnlyReason}</p>}
-            {isRaster && openProjectId
-              ? <WorkspaceAssetPreview key={openProjectId + ':' + active} kind="raster" projectId={openProjectId}
-                source={active} path={rasterPath(active)} onSelect={path => setRasterPage(active, path)}
-                image={root && !root.ok ? root : image} />
-              : file.text !== undefined ? <>
+            {isRaster ? null              : sourceVisible && file.text !== undefined ? <>
                 <div className={styles.sourcePane}>
                   <WorkspaceCodeEditor key={project?.id + ':' + active + (largePreview ? ':large-preview' : '')} value={file.text} filename={active}
                     onEditorMount={editor => {
@@ -821,27 +896,13 @@ export function EditorWorkspace({
                     showStatusBar={false}
                     background="var(--workspace-document-surface)" height="100%" className={styles.codeEditor} />
                 </div>
-              </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
+              </> : !sourceVisible ? null : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
                 !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
           </div> : !activeDiagram && !activeDiffTab && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
-          {!hidden && visibleDiffTabs.filter(tab => retainedIds.includes(tab.id)).map(tab => {
-            const selected = tab.id === activeDiffTab?.id && !maximized
-            return <div key={tab.id} className={styles.warmDiffPane} data-warm-diff={tab.id} hidden={!selected}>
-              {tab.kind === 'git'
-                ? <GitFileDiff projectId={tab.projectId} request={tab.request} inTab selected={selected}
-                    hideUnchanged={tab.hideUnchanged ?? true} />
-                : <ChatDiffTab file={tab.file} selected={selected} hideUnchanged={tab.hideUnchanged ?? true} />}
-            </div>
-          })}
           {previews.active && largePreview && !activeDiagram && !activeDiffTab && !maximized && <div className={styles.editorEmpty}>Large files are available in the source tab as plain text.</div>}
-          {previews.active?.kind === 'svg' && !largePreview && !activeDiagram && !activeDiffTab && !maximized && <WorkspaceAssetPreview
-            key={previews.active.projectId + ':' + previews.active.source} kind="svg"
-            projectId={previews.active.projectId} source={previews.active.source} path={previews.active.path}
-            sourceText={file.text} onSelect={previews.page} />}
-          {previews.active?.kind === 'markdown' && !largePreview && !activeDiagram && !activeDiffTab && !maximized && file.text !== undefined &&
-            <WorkspaceFilePreview key={filePreviewTabId(previews.active)} text={file.text} />}
-          {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
+          {previewError && !activeDiagram && !activeDiffTab && <div className={styles.editorEmpty} role="alert">{previewError}</div>}
+          <div ref={editorVisualSlot} className={styles.visualDeckSlot} hidden={!selectedDiff && !activePreviewKey && !selectedDiagram} />
         </main>
         <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"
           onResizePreview={setChatDragWidth} onResize={width => {
@@ -859,49 +920,71 @@ export function EditorWorkspace({
           </ChatDiffTabHost.Provider>
         </DiagramTabHost.Provider>
       </section>
-      {chatSideOpen && chatTool && <>
-        <SidebarResizeHandle panel={chatSideRef} controlsId={chatSideId} minWidth={260} disabled={false} reverse label="Resize Chat side panel"
+      {(chatSideOpen || retainedDiffs.length > 0 || chatSourceOpen) && <>
+        <SidebarResizeHandle panel={chatSideRef} controlsId={chatSideId} minWidth={260} disabled={!chatSideOpen} reverse label="Resize Chat side panel"
           onResizePreview={setChatSideWidth} onResize={width => setChatSideWidth(Math.round(width))} />
-        <div className={styles.chatSidePane} ref={chatSideRef} id={chatSideId}>
-          <ChatWorkspacePanel tool={chatTool} sourceOpen={chatSourceOpen} projectId={diffProjectId ?? undefined}
+        <div className={styles.chatSidePane} ref={chatSideRef} id={chatSideId} hidden={!chatSideOpen}>
+          <ChatWorkspacePanel tool={!enabled ? chatTool : null} sourceOpen={retainedSource.some(entry => entry.key === sourceKey)} sourceState={sourceState} projectId={diffProjectId ?? undefined}
             hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff} reader={gitReader}
-            tabs={<div className={styles.editorHeader + ' ' + styles.chatDiffTabs}>
-              <EditorTabs tabs={[...(chatSourceOpen ? [{ id: 'chat-source-control', label: 'Source Control', accessibleLabel: 'Source Control tab', icon: <GitBranch size={14} aria-hidden="true" /> }] : []), ...diffTabItems]}
+            tabs={!enabled && chatSideOpen && <div className={styles.editorHeader + ' ' + styles.chatDiffTabs}>
+              <EditorTabs tabs={[...(chatSourceOpen ? [{ id: 'chat-source-control', label: 'Source Control', accessibleLabel: 'Source Control tab', tooltip: 'Source Control', icon: <GitBranch size={14} aria-hidden="true" /> }] : []), ...diffTabItems]}
                 value={chatTool === 'source' ? 'chat-source-control' : activeDiffTab?.id}
                 onValueChange={id => id === 'chat-source-control' ? onOpenChatSourcePanel() : selectEditorTab(id)}
-                onClose={id => id === 'chat-source-control' ? onCloseChatSourceTab(visibleDiffTabs.length > 0) : closeEditorTab(id)} />
+                onClose={id => { if (id === 'chat-source-control') { sourceStates.current.delete(sourceKey); onCloseChatSourceTab(visibleDiffTabs.length > 0) } else closeEditorTab(id) }} />
               <div className={styles.chatSideActions} data-compact-hover>{terminalToggle}{chatViewActions}</div>
             </div>}
-            diffContent={chatDiffOpen && visibleDiffTabs.length > 0 ? <>
-        {activeDiffTab && <div className={styles.chatDiffPath}>
+            diffContent={retainedDiffs.length > 0 ? <>
+        {chatDiffOpen && activeDiffTab && <div className={styles.chatDiffPath}>
           <span title={diffPath}>{diffPath}</span>
           <button type="button" className={styles.gitFoldToggle} onClick={() => setDiffTabs(tabs => tabs.map(tab =>
             tab.id === activeDiffTab.id ? { ...tab, hideUnchanged: !foldDiffContext } : tab))}>
             {foldDiffContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
           </button>
         </div>}
-        {!hidden && visibleDiffTabs.filter(tab => retainedIds.includes(tab.id)).map(tab => {
-          const selected = tab.id === activeDiffTab?.id
-          return <div key={tab.id} className={styles.warmDiffPane} data-warm-diff={tab.id} hidden={!selected}>
-            {tab.kind === 'git' ? <GitFileDiff projectId={tab.projectId} request={tab.request} inTab selected={selected}
-              hideUnchanged={tab.hideUnchanged ?? true} /> : <ChatDiffTab file={tab.file} selected={selected} hideUnchanged={tab.hideUnchanged ?? true} />}
-          </div>
-        })}
+        <div ref={chatVisualSlot} className={styles.visualDeckSlot} hidden={!selectedDiff || enabled} />
       </> : undefined} />
         </div>
       </>}
       {terminals.decks.map(deck => {
         const current = terminalProject === deck.project.id && deck.visible
         return <div key={deck.project.id} className={styles.terminalSlot} hidden={!current}>
-          <TerminalPanel deck={deck} terminals={terminals} visible={current && !hidden} maximized={current && maximized}
+          <TerminalPanel deck={deck} terminals={terminals} visible={current} maximized={current && maximized}
             resize={resize} hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
         </div>
       })}
       {terminals.promptOpen && <div className={styles.terminalSlot} hidden={!terminalVisible}>
-        <TerminalPanel terminals={terminals} visible={terminalVisible && !hidden} maximized={false} resize={resize}
+        <TerminalPanel terminals={terminals} visible={terminalVisible} maximized={false} resize={resize}
           hasProjects={hasProjects} onChoose={onProjects} onAdd={onAddProject} onToggleMaximize={toggleMaximize} />
       </div>}
     </div>
+    <div ref={visualParking} hidden />
+    {createPortal(<div className={styles.visualDeckHost} onKeyDownCapture={toggleFilePreview}>
+          {diffTabs.filter(tab => retainedDiffs.some(entry => entry.key === tab.id)).map(tab => {
+            const selected = tab.id === selectedDiff?.id
+            return <div key={tab.id} className={styles.warmDiffPane} data-warm-diff={tab.id} hidden={!selected}>
+              {tab.kind === 'git'
+                ? <GitFileDiff projectId={tab.projectId} request={tab.request} inTab selected={selected}
+                    hideUnchanged={tab.hideUnchanged ?? true} viewState={diffStateFor(tab.id)} onCacheBytes={bytes => reportDiffBytes(tab.id, bytes)} />
+                : <ChatDiffTab file={tab.file} selected={selected} hideUnchanged={tab.hideUnchanged ?? true} viewState={diffStateFor(tab.id)} onCacheBytes={bytes => reportDiffBytes(tab.id, bytes)} />}
+            </div>
+          })}
+          {retainedPreviews.map(({ key, value }) => {
+            const selected = key === activePreviewKey
+            return <div key={key} className={styles.warmDiffPane} hidden={!selected} data-warm-preview={key}>
+              {value.kind === 'markdown' ? <DiagramTabHost.Provider value={diagramHost}><WorkspaceFilePreview text={value.text ?? ''} projectId={value.projectId} source={value.source}
+                active={selected} scrollState={markdownStateFor(key)} onOpenPath={openMarkdownPath} anchor={anchors[key]?.anchor} anchorRequest={anchors[key]?.request} onCacheBytes={bytes => { const total=64 * 1024 + (value.text?.length ?? 0) * 16 + bytes; setPreviewWeights(previous => previous[key] === total ? previous : { ...previous, [key]: total }) }} /></DiagramTabHost.Provider>
+                : value.kind === 'svg' ? <WorkspaceAssetPreview kind="svg" projectId={value.projectId} source={value.source} path={value.path}
+                    sourceText={value.text} active={selected} viewState={assetStateFor(key)} onSelect={previews.page}
+                    onCacheBytes={bytes => setPreviewWeights(previous => previous[key] === bytes ? previous : { ...previous, [key]: bytes })} />
+                : <WorkspaceAssetPreview kind="raster" projectId={value.projectId} source={value.source} path={value.path}
+                    image={value.image} active={selected} viewState={assetStateFor(key)} onSelect={path => setRasterPage(value.source, path)}
+                    onCacheBytes={bytes => setPreviewWeights(previous => previous[key] === bytes ? previous : { ...previous, [key]: bytes })} />}
+            </div>
+          })}
+          {retainedDiagrams.map(({ key, value }) => <div key={key} className={styles.warmDiffPane} hidden={key !== selectedDiagram?.id} data-warm-diagram={key}>
+            <WorkspaceDiagramPreview entries={value.entries} state={value.state} active={key === selectedDiagram?.id} />
+          </div>)}
+    </div>, visualHost)}
     {enabled && <footer className={styles.workspaceStatus} aria-label="Editor status">
       {branchName && <span className={styles.gitBranch} title={branchName} aria-label={'Git branch: ' + branchName}>
         <GitBranch size={13} aria-hidden="true" /><span>{branchName}</span>

@@ -14,7 +14,7 @@ import {
 import { Dialog } from "../dialog/Dialog";
 import { CodeBlock } from "../markdown/code/CodeBlock";
 import s from "./Diagram.module.css";
-import { DiagramGalleryNavigation, useDiagramGallery } from "./DiagramGallery";
+import { DiagramGalleryNavigation, useDiagramGallery, type GalleryDiagram } from "./DiagramGallery";
 import galleryStyles from "./DiagramGallery.module.css";
 import {
   type DiagramImageFilename,
@@ -36,7 +36,9 @@ import type { ZoomMode } from "./viewer/viewportGeometry";
 export const DiagramTabHost = createContext<{
   activeId?: string;
   target: HTMLElement | null;
-  open: (id: string, title: string) => void;
+  open: (id: string, title: string, entries?: GalleryDiagram[]) => void;
+  /** Host owns an independent diagram snapshot and its lifetime. */
+  detached?: boolean;
   close: (id: string) => void;
 } | null>(null);
 
@@ -143,7 +145,7 @@ export function Diagram({
   const tabHost = useContext(DiagramTabHost);
   const closeTab = tabHost?.close;
   const inTab = tabHost?.activeId === galleryId && !!tabHost.target;
-  useEffect(() => () => closeTab?.(galleryId), [closeTab, galleryId]);
+  useEffect(() => () => { if (!tabHost?.detached) closeTab?.(galleryId); }, [closeTab, galleryId, tabHost?.detached]);
   const [selectedDiagramId, setSelectedDiagramId] = useState<string | null>(
     null,
   );
@@ -339,7 +341,13 @@ export function Diagram({
             : () => {
                 setSourceView(false);
                 selectExpandedDiagram(galleryId);
-                if (tabHost) tabHost.open(galleryId, effectiveTitle); else changeExpanded(true);
+                if (tabHost) {
+                  const entries = (galleryEntries?.length ? galleryEntries : galleryEntry ? [galleryEntry] : []).map(entry => ({
+                    id: entry.id, model: entry.model, layout: entry.layout, metrics: entry.metrics, title: entry.title,
+                    imageFilename: entry.imageFilename ?? gallery?.imageFilename,
+                  }));
+                  tabHost.open(galleryId, effectiveTitle, entries);
+                } else changeExpanded(true);
               }
         }
         onSource={

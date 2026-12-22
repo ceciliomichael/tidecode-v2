@@ -307,6 +307,7 @@ export function CodeEditor({
       if (model.getValue() !== initial.value) model.setValue(initial.value);
       if (model.getLanguageId() !== language)
         monaco.editor.setModelLanguage(model, language);
+      const scrollbarSize = parseFloat(getComputedStyle(host.current).getPropertyValue("--ss-scrollbar-size")) || 4;
       const editor = monaco.editor.create(host.current, {
         model,
         theme: editorTheme(),
@@ -333,8 +334,8 @@ export function CodeEditor({
         guides: { indentation: false, bracketPairs: false },
         fontLigatures: false,
         scrollbar: {
-          verticalScrollbarSize: 6,
-          horizontalScrollbarSize: 6,
+          verticalScrollbarSize: scrollbarSize,
+          horizontalScrollbarSize: scrollbarSize,
           useShadows: false,
           alwaysConsumeMouseWheel: false,
         },

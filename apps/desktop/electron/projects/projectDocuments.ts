@@ -3,7 +3,7 @@ import type { Stats } from 'node:fs'
 import { link, mkdir, open, rename, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { ProjectDocument } from '../../src/shared/projectWorkspace'
-import { decodeProjectText, hideActiveSaveStage, inspectProjectTarget, maxPreviewBytes, parseProjectReference,
+import { decodeProjectText, hideActiveSaveStage, inspectProjectTarget, maxPreviewBytes, normalizeProjectLineEndings, parseProjectReference,
   readProjectBytes, sameEntry, WorkspaceAccessError } from './projectFilesystem'
 
 const bom = Buffer.from([0xef, 0xbb, 0xbf])
@@ -23,16 +23,23 @@ export function projectDocumentVersion({ bytes, info }: Awaited<ReturnType<typeo
 
 function describeDocument({ bytes, info }: Awaited<ReturnType<typeof readProjectBytes>>) {
   const content = decodeProjectText(bytes)
-  const crlf = content.includes('\r\n')
-  const plain = content.replaceAll('\r\n', '\n')
-  const mixed = plain.includes('\r') || (crlf && content.replaceAll('\r\n', '').includes('\n'))
+  const plain = normalizeProjectLineEndings(content)
+  // Match Monaco's preference: CRLF when more than half of the line
+  // endings contain CR, otherwise LF. This also accepts legacy CR files.
+  let crlf = false
+  if (content.includes('\r')) {
+    let crCount = 0
+    let lineCount = 0
+    for (let i = content.indexOf('\r'); i >= 0; i = content.indexOf('\r', i + 1)) crCount++
+    for (let i = plain.indexOf('\n'); i >= 0; i = plain.indexOf('\n', i + 1)) lineCount++
+    crlf = crCount > lineCount / 2
+  }
   const version = projectDocumentVersion({ bytes, info })
   let readOnlyReason: string | undefined
-  if (mixed) readOnlyReason = 'This file has mixed or unsupported line endings and can only be previewed.'
-  else if (!info.ino || info.nlink !== 1) readOnlyReason = 'Linked files can only be previewed.'
+  if (!info.ino || info.nlink !== 1) readOnlyReason = 'Linked files can only be previewed.'
   else if (!(info.mode & 0o200)) readOnlyReason = 'This file is read-only.'
   return {
-    document: { text: mixed ? content : plain, version, readOnlyReason } satisfies ProjectDocument,
+    document: { text: plain, version, readOnlyReason } satisfies ProjectDocument,
     crlf, hasBom: bytes.subarray(0, bom.length).equals(bom),
   }
 }
@@ -57,7 +64,7 @@ export async function readProjectDocument(root: string, relative: unknown, edito
   await verifyNoRecovery(root, parts.slice(0, -1), name)
   const stored = await readProjectBytes(root, relative, editorPreview ? maxEditorPreviewBytes : maxPreviewBytes)
   if (stored.bytes.length > maxPreviewBytes) {
-    return { text: decodeProjectText(stored.bytes), version: projectDocumentVersion(stored), largePreview: true,
+    return { text: normalizeProjectLineEndings(decodeProjectText(stored.bytes)), version: projectDocumentVersion(stored), largePreview: true,
       readOnlyReason: 'Large text preview is read-only. Syntax highlighting and word wrap are off.' }
   }
   return describeDocument(stored).document
@@ -134,13 +141,13 @@ export async function saveProjectDocument(root: string, reference: unknown, expe
   const { stored, format } = await readExpected(root, relative, expected)
   const parent = await inspectProjectTarget(root, parentParts)
   const newline = format.crlf ? '\r\n' : '\n'
-  const normalized = draft.replaceAll('\r\n', '\n')
-  if (normalized.includes('\r')) throw new WorkspaceAccessError('Unsupported line endings. Your edits were kept.')
+  const normalized = normalizeProjectLineEndings(draft)
+  // A no-op must never rewrite mixed endings or alter file identity.
+  if (normalized === format.document.text) return format.document
   const body = format.crlf ? normalized.replaceAll('\n', newline) : normalized
   if (Buffer.byteLength(body) + (format.hasBom ? bom.length : 0) > maxPreviewBytes) {
     throw new WorkspaceAccessError('This edit exceeds the 2 MiB limit.')
   }
-  if (normalized === format.document.text) return format.document
   const bytes = Buffer.from((format.hasBom ? '\uFEFF' : '') + body, 'utf8')
   const stageParts = [...parentParts, recoveryName(filename)]
   const stagePath = path.join(parent.target, stageParts.at(-1)!)

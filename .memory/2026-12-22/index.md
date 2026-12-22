@@ -9,5 +9,9 @@
 - Windows production build and focused Source Control, Explorer, Search, workspace fades, restart and terminal coverage passed across the batch; the full workspace suite passed before the final incremental dialog/empty-state checks. Both product commits were local only, no push. `test.md` was included at the user’s “everything” request and later appeared deleted in the working tree; do not stage or restore that separate deletion unless requested.
 - Next: reference TideCode V1 for AI chat. Build reviewable UI components first, then exercise them through V2 mock message data. Do not silently connect a live provider, execute commands, edit files, or change persistence as part of the mock.
 - [V1 AI chat component review](v1-ai-chat-review.md): Thinking, waiting indicator, tool rows and groups; first V2 mock slice.
+- [Shared scrollbar alignment and thickness](scrollbar-geometry.md): fractional Windows scaling, flush track edges and unified widths.
+- [Mixed line endings](document-line-endings.md): editable UTF-8 files, guarded saves and normalized Search/Replace coordinates.
+
+- [Editor AI conversation tabs](editor-chat-tabs.md): warm chat surfaces, retained approval presentation, tab controls and verification.
 
 [Timeline](../index.md) · [Desktop architecture](../../docs/architecture/desktop.md)

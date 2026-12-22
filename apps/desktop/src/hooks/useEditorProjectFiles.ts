@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useId, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { compareWorkspaceEntries, directoryPageSize, type DirectoryListing, type ProjectDocument, type ProjectWatchUpdate, type WorkspaceEntry, type WorkspaceResult } from '../shared/projectWorkspace'
 import { rasterMediaType, type ProjectImage } from '../shared/projectPreview'
-import { documentKey, retainDocument } from '../shared/documentCache'
+import { documentKey, recentDocumentBytes, retainDocument, sourceBytes } from '../shared/documentCache'
+import { TabRetentionScope } from '../shared/tabRetention'
 import { maxExpandedFolders, maxWorkspaceTabs, type ProjectTabs } from '../shared/workspaceState'
 import type { UpdateProjectTabs } from './useWorkspaceState'
 
@@ -112,7 +113,7 @@ function nextDirectory(
 
 export function useEditorProjectFiles(
   projectId: string | null, explorerVisible: boolean, projectTabs: ProjectTabs[], onChangeProjectTabs: UpdateProjectTabs,
-  onWorkspaceChange?: () => void,
+  onWorkspaceChange?: () => void, readActive = true,
 ) {
   const bridge = window.tidecodeProjects
   const current = projectTabs.find(project => project.projectId === projectId)
@@ -127,8 +128,10 @@ export function useEditorProjectFiles(
   if (snapshot !== currentSnapshot) setSnapshot(currentSnapshot)
 
   const root = directories['']
-  const previewKey = projectId && active && root?.ok ? `${projectId}:${revision}:${previewRevision}:${active}` : undefined
+  const previewKey = readActive && projectId && active && root?.ok ? `${projectId}:${revision}:${previewRevision}:${active}` : undefined
   const [documents, setDocuments] = useState<Parameters<typeof retainDocument>[0]>([])
+  const [documentRetention] = useState(() => new TabRetentionScope(recentDocumentBytes))
+  const cachedKeys = useRef(new Set<string>())
   const [preview, setPreview] = useState<Preview>({ key: previewKey })
   const [watchFailure, setWatchFailure] = useState<{ subscription: string; message: string }>()
   const subscription = projectId ? `${watchId}:${projectId}:${revision}` : undefined
@@ -192,8 +195,23 @@ export function useEditorProjectFiles(
   }, [bridge, projectId, explorerVisible, restorePlan])
 
   // Keep the same file painted during a live reload, but never carry a preview into another file or project.
-  const previewIdentity = projectId && active && root?.ok ? documentKey(projectId, active) : undefined
+  const previewIdentity = readActive && projectId && active && root?.ok ? documentKey(projectId, active) : undefined
   const [lastIdentity, setLastIdentity] = useState(previewIdentity)
+  useLayoutEffect(() => {
+    const open = new Set(projectTabs.flatMap(project => project.tabs.map(path => documentKey(project.projectId, path))))
+    const current = new Set(documents.filter(entry => open.has(entry.key)).map(entry => entry.key))
+    for (const key of cachedKeys.current) if (!current.has(key)) documentRetention.cancel(key)
+    cachedKeys.current = current
+    if (documents.length !== current.size) setDocuments(previous => previous.filter(entry => open.has(entry.key)))
+    for (const entry of documents) {
+      if (!current.has(entry.key)) continue
+      if (entry.key === previewIdentity) documentRetention.cancel(entry.key)
+      else documentRetention.idle(entry.key, sourceBytes(entry.document.text), () => {
+        setDocuments(previous => previous.filter(item => item.key !== entry.key))
+      })
+    }
+  }, [documents, previewIdentity, projectTabs, documentRetention])
+  useLayoutEffect(() => () => documentRetention.clear(), [documentRetention])
   if (previewIdentity !== lastIdentity) {
     setLastIdentity(previewIdentity)
     const cached = documents.find(entry => entry.key === previewIdentity)
@@ -490,7 +508,7 @@ export function useEditorProjectFiles(
 
   function documentSaved(id: string, relative: string, document: ProjectDocument) {
     setDocuments(previous => retainDocument(previous, documentKey(id, relative), document))
-    if (projectId !== id || active !== relative) return
+    if (projectId !== id || active !== relative || !previewKey) return
     setPreview(previous => previous.key !== previewKey ? previous : { key: previewKey, result: { ok: true, value: document } })
     setSnapshot(previous => previous.projectId !== id ? previous : { ...previous, previewRevision: previous.previewRevision + 1 })
   }

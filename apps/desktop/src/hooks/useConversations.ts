@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
+import { useEditorChatTabs } from './useEditorChatTabs'
 import type { ChatMessage } from '../components/chat/ChatMessages'
 import type { ApprovalDecision, ApprovalMode } from '../components/chat/ChatApproval'
 
@@ -200,14 +201,15 @@ const mockResponse: ChatMessage = {
   ].join('\n'),
 }
 
-export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null) {
+export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null, editorView = false) {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [projects, setProjects] = useState(initialProjects)
   const [projectId, setProjectId] = useState(() =>
     initialProjectId && initialProjects.some(project => project.id === initialProjectId) ? initialProjectId : ALL_PROJECTS)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState(0)
-  const [draftTitle, setDraftTitle] = useState('')
+  const [chatDraftTitle, setChatDraftTitle] = useState('')
+  const editorTabs = useEditorChatTabs()
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('Manual')
 
   const active = conversations.find((conversation) => conversation.id === activeId)
@@ -217,8 +219,49 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     projectId === ALL_PROJECTS || projectId === ARCHIVED_PROJECT ? UNASSIGNED_PROJECT : projectId
   )
 
+  const deck = editorTabs.decks[currentProjectId]
+  const editorDraft = activeId ? editorTabs.draftFor(activeId) : { text: '', title: '' }
+  const draftTitle = editorView ? editorDraft.title : chatDraftTitle
+
+  // Entering Editor from Chat opens the selected conversation, or restores
+  // the project's last tab. Exiting with a blank tab keeps it in its deck.
+  useLayoutEffect(() => {
+    if (!editorView) {
+      if (activeId && !active) setActiveId(null)
+      return
+    }
+    if (activeId && (active || deck?.tabs.includes(activeId))) {
+      editorTabs.open(currentProjectId, activeId)
+      return
+    }
+    const id = deck?.active ?? crypto.randomUUID()
+    editorTabs.open(currentProjectId, id)
+    setActiveId(id)
+  }, [editorView, activeId, active, currentProjectId, deck, editorTabs.open])
+
+  function setDraftTitle(title: string) {
+    if (editorView && activeId) editorTabs.updateDraft(activeId, { title })
+    else setChatDraftTitle(title)
+  }
+
+  function activateEditorTab(id: string, targetProjectId = currentProjectId) {
+    editorTabs.open(targetProjectId, id)
+    setProjectId(targetProjectId === UNASSIGNED_PROJECT ? ALL_PROJECTS : targetProjectId)
+    setActiveId(id)
+  }
+
+  function closeEditorTab(id: string) {
+    const next = editorTabs.close(currentProjectId, id)
+    if (activeId === id && next) setActiveId(next)
+  }
+
   function switchProject(id: string) {
     if (id === currentProjectId) return
+    const previous = editorTabs.decks[id]
+    if (editorView && previous) {
+      activateEditorTab(previous.active, id)
+      return
+    }
     const latest = conversations
       .filter(conversation => conversation.projectId === id && !conversation.archived)
       .sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -231,16 +274,26 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   }
 
   function newChat(targetProjectId: string) {
+    if (editorView) {
+      activateEditorTab(crypto.randomUUID(), targetProjectId)
+      return
+    }
     setProjectId(targetProjectId === UNASSIGNED_PROJECT ? ALL_PROJECTS : targetProjectId)
     setActiveId(null)
-    setDraftTitle('')
+    setChatDraftTitle('')
     setDraftVersion((version) => version + 1)
   }
 
   function selectChat(id: string) {
     if (id === activeId) return
+    if (editorView) {
+      const conversation = conversations.find(item => item.id === id)
+      if (conversation) activateEditorTab(id, conversation.projectId)
+      else if (deck?.tabs.includes(id)) activateEditorTab(id)
+      return
+    }
     setActiveId(id)
-    setDraftTitle('')
+    setChatDraftTitle('')
     setDraftVersion((version) => version + 1)
   }
 
@@ -273,9 +326,10 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
         ? { ...conversation, archived: !conversation.archived, pinned: false }
         : conversation,
     ))
-    if (activeId === id) {
+    if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
+    else if (activeId === id) {
       setActiveId(null)
-      setDraftTitle('')
+      setChatDraftTitle('')
       setDraftVersion((version) => version + 1)
     }
   }
@@ -287,7 +341,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       ...mockResponse, demo: { id: crypto.randomUUID(), startedAt: updatedAt, mode: approvalMode },
     }]
 
-    if (activeId) {
+    if (active) {
       setConversations((previous) =>
         previous.map((conversation) => {
           if (conversation.id !== activeId) return conversation
@@ -301,7 +355,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       return
     }
 
-    const id = crypto.randomUUID()
+    const id = editorView && activeId ? activeId : crypto.randomUUID()
     const title = draftTitle.trim() || text.replace(/\s+/g, ' ').slice(0, 100)
     const conversation: Conversation = {
       id,
@@ -313,6 +367,10 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       archived: false,
     }
     setConversations((previous) => [conversation, ...previous])
+    if (editorView) {
+      editorTabs.open(currentProjectId, id)
+      editorTabs.updateDraft(id, { title: '' })
+    }
     setActiveId(id)
     if (projectId === ARCHIVED_PROJECT) setProjectId(ALL_PROJECTS)
   }
@@ -334,6 +392,20 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     switchProject,
     setProjectId,
     active,
+    editorTabs: {
+      ids: deck?.tabs ?? [],
+      activeId: editorView ? activeId ?? undefined : undefined,
+      allIds: Object.values(editorTabs.decks).flatMap(deck => deck.tabs),
+      projectFor: (id: string) => Object.entries(editorTabs.decks).find(([, deck]) => deck.tabs.includes(id))?.[0],
+      draft: editorDraft,
+      draftFor: editorTabs.draftFor,
+      scrollFor: editorTabs.scrollFor,
+      approvalFor: editorTabs.approvalFor,
+      setDraftText: (text: string) => { if (activeId) editorTabs.updateDraft(activeId, { text }) },
+      renameDraft: (id: string, title: string) => editorTabs.updateDraft(id, { title }),
+      select: (id: string) => { if (deck?.tabs.includes(id)) activateEditorTab(id) },
+      close: closeEditorTab,
+    },
     draftVersion,
     draftTitle,
     setDraftTitle,

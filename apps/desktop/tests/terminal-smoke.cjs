@@ -129,6 +129,16 @@ async function run() {
   const closeTo = (actual, expected, why) => assert.ok(Math.abs(actual - expected) < 1, why + ' [' + actual + ', ' + expected + ']')
 
   async function checkTabGeometry() {
+    const widths = await js(q => {
+      const strip = document.querySelector(q + ' [aria-label="Terminal tabs"]')
+      const terminal = document.querySelector(q + ' [role=tabpanel]:not([hidden]) .xterm-scrollable-element > .scrollbar.vertical')
+      return { strip: getComputedStyle(strip).getPropertyValue('--ss-scrollbar-size').trim(),
+        bar: terminal?.getBoundingClientRect().width,
+        slider: terminal?.querySelector('.slider')?.getBoundingClientRect().width }
+    }, selector)
+    assert.equal(widths.strip, '3px', 'Terminal tabs use the compact scrollbar token')
+    closeTo(widths.bar, 4, 'Terminal scrollbar uses shared normal thickness')
+    closeTo(widths.slider, 4, 'Terminal slider matches the shared normal thickness')
     for (const width of [1280, 860, 760]) {
       win.setSize(width, 800)
       await waitFor(() => js(value => Math.abs(innerWidth - value) < 3, width), 'Tab fixture window did not resize')
@@ -170,12 +180,12 @@ async function run() {
             cell: close.closest('[data-terminal-close-cell]').getBoundingClientRect().width,
             glyphInset: Math.min(glyph.left - button.left, button.right - glyph.right) }
         }, selector, number)
-        closeTo(layout.width, 24, 'Close hit width')
-        closeTo(layout.height, 24, 'Close hit height')
+        closeTo(layout.width, 26, 'Close hit width')
+        closeTo(layout.height, 26, 'Close hit height')
         closeTo(layout.cell, 36, 'Dedicated close cell')
         closeTo(layout.glyph, 14, 'Close glyph')
         closeTo(layout.center, 0, 'Close button vertically centered')
-        assert.ok(layout.inset > 5 && layout.glyphInset > 4 && layout.titleClear && layout.hit, JSON.stringify(layout))
+        assert.ok(layout.inset >= 4.5 && layout.glyphInset > 4 && layout.titleClear && layout.hit, JSON.stringify(layout))
         await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: layout.x, y: layout.y })
         const paint = await win.webContents.capturePage({ x: Math.floor(layout.x - 9), y: Math.floor(layout.y - 9), width: 18, height: 18 }, { stayHidden: true })
         assert.ok(paint.toBitmap().length > 18 * 18, 'Native capture must include the hovered X')
@@ -199,6 +209,12 @@ async function run() {
           return Boolean(viewport && rows && surface && getComputedStyle(viewport).backgroundColor === expected &&
             getComputedStyle(rows).backgroundColor === expected && getComputedStyle(surface).backgroundColor === expected)
         }, activePane, rgb), view + ' xterm’s unused viewport must match its ' + theme + ' pane')
+        await waitFor(() => js(pane => {
+          const ruler = document.querySelector(pane + ' .xterm-decoration-overview-ruler')
+          if (!ruler?.width || !ruler.height) return false
+          const pixels = ruler.getContext('2d').getImageData(0, 0, 1, ruler.height).data
+          return pixels.every((value, index) => index % 4 !== 3 || value === 0)
+        }, activePane), view + ' ' + theme + ' terminal has no visible overview ruler border')
         const patch = await js(pane => {
           const viewport = document.querySelector(pane + ' .xterm-viewport').getBoundingClientRect()
           const rows = document.querySelector(pane + ' .xterm-scrollable-element').getBoundingClientRect()

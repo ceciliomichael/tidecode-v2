@@ -74,7 +74,7 @@ export function EditorTabs({
       {...props}
       ref={mergedRef}
       role="group"
-      aria-label="Open files"
+      aria-label={props["aria-label"] ?? "Open files"}
       onWheel={(event) => {
         if (Math.abs(event.deltaY) > Math.abs(event.deltaX))
           event.currentTarget.scrollLeft += event.deltaY;
@@ -140,6 +140,7 @@ export function EditorTabs({
               size="sm"
               variant="ghost"
               label={"Close " + (tab.accessibleLabel ?? tab.label)}
+              title={"Close " + (tab.accessibleLabel ?? tab.label)}
               onClick={() => onClose(tab.id)}
             >
               {tab.dirty ? (

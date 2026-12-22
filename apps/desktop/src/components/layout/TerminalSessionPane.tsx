@@ -25,6 +25,8 @@ function terminalTheme() {
     foreground: dark ? '#e9e9ea' : '#202221',
     cursor: dark ? '#e9e9ea' : '#202221',
     selectionBackground: dark ? '#35504a' : '#d6e9df',
+    // xterm enables its overview ruler when a custom scrollbar width is set.
+    overviewRulerBorder: '#00000000',
   }
 }
 
@@ -65,7 +67,9 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
     async function connect() {
       const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')])
       if (!bridge || !projectId || !live) return
+      const scrollbarSize = parseFloat(getComputedStyle(element).getPropertyValue('--ss-scrollbar-size')) || 4
       const emulator = new Terminal({
+        overviewRuler: { width: scrollbarSize, showTopBorder: false, showBottomBorder: false },
         scrollback: 1000,
         fontFamily: 'Cascadia Mono, Consolas, monospace',
         fontSize: 13,

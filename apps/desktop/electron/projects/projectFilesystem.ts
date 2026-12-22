@@ -183,6 +183,11 @@ export function decodeProjectText(contents: Buffer) {
   throw new WorkspaceAccessError('This file is not supported as a text preview.')
 }
 
+/** The editor, Search and Replace use the same logical LF-delimited text. */
+export function normalizeProjectLineEndings(text: string) {
+  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
+}
+
 export async function readProjectText(root: string, relativePath: unknown) {
   return decodeProjectText((await readProjectBytes(root, relativePath)).bytes)
 }

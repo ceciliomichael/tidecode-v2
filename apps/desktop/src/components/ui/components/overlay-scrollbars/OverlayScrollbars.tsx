@@ -63,18 +63,23 @@ function paint(bar: Bar, target: HTMLElement | null, axis: ScrollAxis) {
   const host = getLayerHost(target);
   if (bar.layer.parentElement !== host) host.append(bar.layer);
   const rect = bar.layer.getBoundingClientRect();
-  const sx = bar.layer.offsetWidth ? rect.width / bar.layer.offsetWidth : 1;
-  const sy = bar.layer.offsetHeight ? rect.height / bar.layer.offsetHeight : 1;
+  const layerStyle = getComputedStyle(bar.layer);
+  const sx = rect.width / (parseFloat(layerStyle.width) || bar.layer.offsetWidth || rect.width || 1);
+  const sy = rect.height / (parseFloat(layerStyle.height) || bar.layer.offsetHeight || rect.height || 1);
   if (!sx || !sy) {
     hide(bar);
     return;
   }
   const { clip } = geometry;
+  // Snap the paint and the clip to the same physical pixel grid. At Windows
+  // fractional scaling, independent rasterization can leave a one-pixel seam.
+  const dpr = window.devicePixelRatio || 1;
+  const snap = (value: number) => Math.round(value * dpr) / dpr;
   const inset = [
-    (clip.top - rect.top) / sy,
-    (rect.right - clip.right) / sx,
-    (rect.bottom - clip.bottom) / sy,
-    (clip.left - rect.left) / sx,
+    (snap(clip.top) - rect.top) / sy,
+    (rect.right - snap(clip.right)) / sx,
+    (rect.bottom - snap(clip.bottom)) / sy,
+    (snap(clip.left) - rect.left) / sx,
   ].map((value) => value + "px");
   const radiusX = clip.radii.map((radius) => radius / sx + "px");
   const radiusY = clip.radii.map((radius) => radius / sy + "px");
@@ -83,12 +88,21 @@ function paint(bar: Bar, target: HTMLElement | null, axis: ScrollAxis) {
   for (const token of ["--ss-scrollbar-thumb", "--ss-scrollbar-thumb-hover"]) {
     bar.thumb.style.setProperty(token, style.getPropertyValue(token));
   }
+  const right = snap(geometry.left + geometry.width);
+  const bottom = snap(geometry.top + geometry.height);
+  // Anchor the cross-axis thickness to the wall after rounding it once.
+  const left = axis === "vertical"
+    ? right - Math.max(1, Math.round(geometry.width * dpr + 0.001)) / dpr
+    : snap(geometry.left);
+  const top = axis === "horizontal"
+    ? bottom - Math.max(1, Math.round(geometry.height * dpr + 0.001)) / dpr
+    : snap(geometry.top);
   Object.assign(bar.thumb.style, {
     display: "block",
-    left: (geometry.left - rect.left) / sx + "px",
-    top: (geometry.top - rect.top) / sy + "px",
-    width: geometry.width / sx + "px",
-    height: geometry.height / sy + "px",
+    left: (left - rect.left) / sx + "px",
+    top: (top - rect.top) / sy + "px",
+    width: (right - left) / sx + "px",
+    height: (bottom - top) / sy + "px",
   });
   bar.target = target;
   bar.geometry = geometry;

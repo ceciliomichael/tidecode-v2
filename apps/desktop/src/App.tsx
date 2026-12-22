@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react'
+import { Activity, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
 import { ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
 import { defaultMockModelSelection } from './components/chat/mockModelOptions'
 import { ChatHeader } from './components/chat/ChatHeader'
-import { ChatMessages } from './components/chat/ChatMessages'
+import { EditorChatTabHeader } from './components/chat/EditorChatTabHeader'
+import { ChatMessages, mockRunEndAt } from './components/chat/ChatMessages'
 import { WorkspaceShell } from './components/layout/WorkspaceShell'
 import { ChatSidebar } from './components/sidebar/ChatSidebar'
 import { NewChatDialog } from './components/sidebar/NewChatDialog'
@@ -16,6 +17,7 @@ import { SettingsSidebar } from './components/settings/SettingsSidebar'
 import { ALL_PROJECTS, ARCHIVED_PROJECT, useConversations } from './hooks/useConversations'
 import { useAppSettings, type AppSettings } from './hooks/useAppSettings'
 import { useSaveWorkspace, useWorkspaceStartup, useWorkspaceState } from './hooks/useWorkspaceState'
+import { useTabRetention } from './hooks/useTabRetention'
 import styles from './App.module.css'
 
 interface ContextSwitch {
@@ -39,20 +41,36 @@ interface AppWorkspaceProps {
 function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAppSettings }: AppWorkspaceProps) {
   const { workspace, setView, updateLayout, updateProjectTabs } = useWorkspaceState(startup.state, appSettings.workspaceView)
   const settings = { ...appSettings, workspaceView: workspace.view }
-  const chat = useConversations(startup.projects, workspace.projectId)
+  const editorView = settings.workspaceView === 'editor'
+  const chat = useConversations(startup.projects, workspace.projectId, editorView)
+  const activeChatTab = editorView && workspace.layout.editorChatOpen ? chat.editorTabs.activeId : undefined
+  // Weight rich output conservatively by source size; never evict the active surface.
+  const chatBytes = useMemo(() => 64 * 1024 + JSON.stringify(chat.active?.messages ?? []).length * 12, [chat.active?.messages])
+  const retainedChats = useTabRetention(activeChatTab ? { key: activeChatTab, value: activeChatTab, bytes: chatBytes } : undefined,
+    new Set(chat.editorTabs.allIds))
   const composer = useRef<ChatComposerHandle>(null)
+  const [composerMenuOpen, setComposerMenuOpen] = useState(false)
+  const standaloneDraftKey = chat.draftVersion + ':' + (chat.active?.id ?? chat.currentProjectId)
+  const [standaloneDraft, setStandaloneDraft] = useState({ key: '', text: '' })
   const [modelSelection, setModelSelection] = useState(defaultMockModelSelection)
   const pickingProject = useRef(false)
   const [pendingSwitch, setPendingSwitch] = useState<ContextSwitch | null>(null)
   const [projectsError, setProjectsError] = useState(startup.projectsError)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsLayout, setSettingsLayout] = useState(() => ({ ...workspace.layout, chatSidebarOpen: true }))
+  const lastWorkspaceFocus = useRef<HTMLElement | null>(null)
+  const restoreWorkspaceFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (settingsOpen || !restoreWorkspaceFocus.current) return
+    restoreWorkspaceFocus.current = false
+    const target = lastWorkspaceFocus.current
+    if (target?.isConnected && target.getClientRects().length) target.focus({ preventScroll: true })
+  }, [settingsOpen])
   const [settingsPage, setSettingsPage] = useState('general')
   const [chatTool, setChatTool] = useState<ChatWorkspaceTool | null>(null)
   const [chatSourceOpen, setChatSourceOpen] = useState(false)
   const [dialog, setDialog] = useState<'projects' | 'editorProjects' | 'newChat' | 'history' | null>(null)
   const [sidebarQuery, setSidebarQuery] = useState('')
-  const editorView = settings.workspaceView === 'editor'
-  const editorVisible = editorView && !settingsOpen
   const editorProject = chat.projects.find(project => project.id === chat.currentProjectId)
   const hasProjects = chat.projects.length > 0
   const bridge = window.tidecodeProjects
@@ -65,15 +83,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
 
   function openSettings() {
     setDialog(null)
+    restoreWorkspaceFocus.current = true
     setSettingsOpen(true)
-  }
-
-  function changeContext(action: () => void, guardDraft = editorView) {
-    if (guardDraft && (composer.current?.hasDraft || chat.draftTitle.trim())) {
-      setPendingSwitch({ run: action })
-      return
-    }
-    action()
   }
 
   function cancelSwitch() {
@@ -84,18 +95,14 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   function switchEditorProject(id: string) {
     setDialog(null)
     if (id === editorProject?.id) return
-    changeContext(() => {
-      chat.switchProject(id)
-      setSidebarQuery('')
-    }, true)
+    chat.switchProject(id)
+    setSidebarQuery('')
   }
 
   function startChat(projectId: string) {
-    changeContext(() => {
-      chat.newChat(projectId)
-      setSidebarQuery('')
-      setDialog(null)
-    })
+    chat.newChat(projectId)
+    setSidebarQuery('')
+    setDialog(null)
   }
 
   function openRecentChat(id: string) {
@@ -105,20 +112,18 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
       setDialog(null)
       return
     }
-    changeContext(() => {
-      const threadFilter = chat.projects.some(project => project.id === conversation.projectId)
-        ? conversation.projectId : ALL_PROJECTS
-      if (editorView) {
-        chat.setProjectId(threadFilter)
-      } else if (conversation.archived) {
-        chat.setProjectId(ARCHIVED_PROJECT)
-      } else if (chat.projectId !== ALL_PROJECTS) {
-        chat.setProjectId(threadFilter)
-      }
-      chat.selectChat(id)
-      setSidebarQuery('')
-      setDialog(null)
-    })
+    const threadFilter = chat.projects.some(project => project.id === conversation.projectId)
+      ? conversation.projectId : ALL_PROJECTS
+    if (editorView) {
+      chat.setProjectId(threadFilter)
+    } else if (conversation.archived) {
+      chat.setProjectId(ARCHIVED_PROJECT)
+    } else if (chat.projectId !== ALL_PROJECTS) {
+      chat.setProjectId(threadFilter)
+    }
+    chat.selectChat(id)
+    setSidebarQuery('')
+    setDialog(null)
   }
 
   async function addProject() {
@@ -158,7 +163,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         if (existingProjectId === chat.currentProjectId) {
           await api.cancelProject(token)
           setDialog(null)
-        } else if (composer.current?.hasDraft || chat.draftTitle.trim()) {
+        } else if (!editorView && (composer.current?.hasDraft || chat.draftTitle.trim())) {
           setPendingSwitch({
             run: () => { void selectProject(token) },
             cancel: () => { void api.cancelProject(token).catch(() => undefined).finally(release) },
@@ -175,14 +180,13 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   }
 
   function toggleEditorArchive(id: string) {
-    if (id !== chat.active?.id) {
+    const action = () => {
+      if (id === chat.active?.id) chat.setProjectId(editorProject?.id ?? ALL_PROJECTS)
       chat.toggleArchive(id)
-      return
     }
-    changeContext(() => {
-      chat.setProjectId(editorProject?.id ?? ALL_PROJECTS)
-      chat.toggleArchive(id)
-    })
+    const draft = chat.editorTabs.draftFor(id)
+    if (draft.text.trim() || draft.title.trim()) setPendingSwitch({ run: action })
+    else action()
   }
 
   function isRecentHistoryThread(id: string) {
@@ -199,6 +203,28 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
     if (isRecentHistoryThread(id)) toggleEditorArchive(id)
   }
 
+  function closeChatTab(id: string) {
+    const draft = chat.editorTabs.draftFor(id)
+    if (draft.text.trim() || draft.title.trim()) {
+      setPendingSwitch({ run: () => chat.editorTabs.close(id) })
+    } else chat.editorTabs.close(id)
+  }
+
+  function renameChatTab(id: string, title: string) {
+    if (chat.conversations.some(thread => thread.id === id)) chat.renameChat(id, title)
+    else chat.editorTabs.renameDraft(id, title)
+  }
+
+  const chatTabs = chat.editorTabs.ids.map(id => {
+    const thread = chat.conversations.find(item => item.id === id)
+    const draft = chat.editorTabs.draftFor(id)
+    return {
+      id,
+      label: thread?.title ?? (draft.title || 'New conversation'),
+      runningUntil: thread?.messages.reduce((end, message) => message.demo ? Math.max(end, mockRunEndAt(message.demo)) : end, 0) ?? 0,
+    }
+  })
+
   const history = (
     <ChatSidebar
       conversations={chat.conversations} projects={chat.projects} projectId={chat.projectId}
@@ -210,23 +236,28 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   )
 
   return (
+    <div className={styles.appFrame}>
+      <div className={styles.workspaceLayer} data-covered={settingsOpen} inert={settingsOpen} aria-hidden={settingsOpen || undefined}
+        onFocusCapture={event => {
+          const target = event.target
+          if (!(target instanceof HTMLElement) || target.closest('dialog')) return
+          const button = target.closest('button')
+          if (button?.getAttribute('aria-label') === 'Settings' || button?.textContent?.trim() === 'Settings') return
+          lastWorkspaceFocus.current = target
+        }}>
     <WorkspaceShell
       layout={workspace.layout}
       onLayoutChange={updateLayout}
-      sidebarTitle={settingsOpen ? 'Settings' : editorView ? 'Workspace' : 'Chats'}
-      compact={editorVisible}
-      onNewChat={settingsOpen || editorView ? undefined : () => setDialog('newChat')}
-      sidebar={settingsOpen ? (
-        <SettingsSidebar activeId={settingsPage} onSelect={setSettingsPage} onBack={() => setSettingsOpen(false)} />
-      ) : (
-        editorVisible ? null : history
-      )}
+      sidebarTitle={editorView ? 'Workspace' : 'Chats'}
+      compact={editorView}
+      onNewChat={editorView ? undefined : () => setDialog('newChat')}
+      sidebar={editorView ? null : history}
     >
       <EditorWorkspace project={editorProject} hasProjects={hasProjects}
         layout={workspace.layout} onLayoutChange={updateLayout}
         projectTabs={workspace.projectTabs} onChangeProjectTabs={updateProjectTabs}
         onProjects={() => setDialog('editorProjects')} onAddProject={addProject}
-        wordWrap={settings.editorWordWrap} enabled={editorView} hidden={settingsOpen}
+        wordWrap={settings.editorWordWrap} enabled={editorView} covered={settingsOpen}
         onSettings={openSettings} onNewChat={() => setDialog('newChat')} onHistory={() => setDialog('history')}
         chatViewActions={<ChatWorkspacePanelActions active={chatTool}
           onToggle={() => {
@@ -241,17 +272,27 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         }}
         onOpenChatDiffPanel={() => { setChatSourceOpen(true); setChatTool('diff') }}
         onCloseChatDiffPanel={() => setChatTool(previous => previous === 'diff' ? (chatSourceOpen ? 'source' : null) : previous)}
-        renderHeader={actions => <ChatHeader
-          key={chat.active?.id ?? 'new'}
-          actions={actions}
-          title={chat.active?.title ?? (chat.draftTitle || 'New conversation')}
-          onRenameTitle={chat.active ? (title) => chat.renameChat(chat.active!.id, title) : chat.setDraftTitle}
-        />}>
-      <div className={styles.chatScreen} hidden={settingsOpen}>
+        renderHeader={actions => editorView
+          ? <EditorChatTabHeader tabs={chatTabs} active={chat.editorTabs.activeId} actions={actions}
+              onSelect={chat.editorTabs.select} onClose={closeChatTab} onRename={renameChatTab} />
+          : <ChatHeader key={chat.active?.id ?? 'new'} actions={actions}
+              title={chat.active?.title ?? (chat.draftTitle || 'New conversation')}
+              onRenameTitle={chat.active ? (title) => chat.renameChat(chat.active!.id, title) : chat.setDraftTitle} />}>
+      <div className={styles.chatScreen}>
         <main className={styles.chat}>
-          <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []}
+          {retainedChats.map(({ key: id }) => {
+            const selected = editorView && id === activeChatTab
+            const thread = chat.conversations.find(item => item.id === id)
+            return <Activity key={id} mode={selected ? 'visible' : 'hidden'}>
+              <ChatMessages messages={thread?.messages ?? []} visible={selected} tabId={id}
+                onDecision={chat.decideMockAction}
+                composerMenuOpen={selected && composerMenuOpen} scrollState={chat.editorTabs.scrollFor(id)} approvalState={chat.editorTabs.approvalFor(id)}
+                emptyStateFolderName={chat.projects.find(project => project.id === chat.editorTabs.projectFor(id))?.name ?? 'Chats'} />
+            </Activity>
+          })}
+          {!editorView && <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []}
             onDecision={chat.decideMockAction}
-            emptyStateFolderName={editorView ? editorProject?.name ?? 'Chats' : undefined} />
+            composerMenuOpen={composerMenuOpen} approvalState={chat.active ? chat.editorTabs.approvalFor(chat.active.id) : undefined} />}
           <footer className={styles.footer}>
             {chat.active?.archived ? (
               <div className={styles.archived}>
@@ -260,17 +301,20 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
               </div>
             ) : (
               <>
-                <ChatComposer ref={composer} key={chat.draftVersion} onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter}
+                <ChatComposer ref={composer} key={editorView ? chat.editorTabs.activeId : chat.draftVersion}
+                  onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter}
+                  draft={editorView ? { text: chat.editorTabs.draft.text, onChange: chat.editorTabs.setDraftText } : {
+                    text: standaloneDraft.key === standaloneDraftKey ? standaloneDraft.text : '',
+                    onChange: text => setStandaloneDraft({ key: standaloneDraftKey, text }),
+                  }}
                   approvalMode={chat.approvalMode} onApprovalMode={chat.setApprovalMode}
-                  modelSelection={modelSelection} onModelSelection={setModelSelection} />
-                {!editorView && <p className={styles.hint}>{settings.sendMessageOnEnter ? 'Enter to send · Shift + Enter for a new line' : 'Ctrl/Cmd + Enter to send · Enter for a new line'}</p>}
+                  modelSelection={modelSelection} onModelSelection={setModelSelection} onMenuOpenChange={setComposerMenuOpen} />
               </>
             )}
           </footer>
         </main>
       </div>
       </EditorWorkspace>
-      {settingsOpen && <SettingsScreen pageId={settingsPage} settings={settings} onUpdate={updateSettings} />}
       {(dialog === 'projects' || dialog === 'editorProjects') && (
         <ProjectPickerDialog
           projects={chat.projects}
@@ -320,5 +364,13 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         />
       )}
     </WorkspaceShell>
+      </div>
+      {settingsOpen && <div className={styles.settingsLayer}>
+        <WorkspaceShell layout={settingsLayout} onLayoutChange={patch => setSettingsLayout(previous => ({ ...previous, ...patch }))}
+          sidebarTitle="Settings" sidebar={<SettingsSidebar activeId={settingsPage} onSelect={setSettingsPage} onBack={() => setSettingsOpen(false)} />}>
+          <SettingsScreen pageId={settingsPage} settings={settings} onUpdate={updateSettings} />
+        </WorkspaceShell>
+      </div>}
+    </div>
   )
 }

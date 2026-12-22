@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { ApprovalDecision, ApprovalMode } from './ChatApproval'
 import { ChatToolResult, deletedFileDiff, type ToolResult } from './ChatToolResult'
@@ -51,8 +51,11 @@ export const mockTimeline = { thinking: 440, exploring: 1150, streaming: 1930, f
 
 export function useMockClock(until: number) {
   const [clock, setClock] = useState(Date.now)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const tick = () => setClock(Math.min(Date.now(), until))
+    // Resume background mock activity before showing the selected tab.
+    tick()
+    if (Date.now() >= until) return
     const timer = window.setInterval(tick, 65)
     const end = window.setTimeout(() => {
       window.clearInterval(timer)

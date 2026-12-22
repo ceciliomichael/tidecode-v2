@@ -144,6 +144,7 @@ export interface ProjectWorkspaceBridge {
   recycleFile: (projectId: string, token: string, confirmedName: string) => Promise<WorkspaceResult<void>>
   undoRecycleFile: (projectId: string) => Promise<WorkspaceResult<string>>
   createEntry: (projectId: string, parent: string, name: string, folder: boolean) => Promise<WorkspaceResult<string>>
+  openMarkdownWebLink: (projectId: string, url: string) => Promise<WorkspaceResult<void>>
   readImage: (projectId: string, relativePath: string) => Promise<WorkspaceResult<ProjectImage>>
   readDocument: (projectId: string, relativePath: string, purpose?: 'editor-preview') => Promise<WorkspaceResult<ProjectDocument>>
   saveDocument: (projectId: string, relativePath: string, expected: string, draft: string) => Promise<ProjectDocumentResult>

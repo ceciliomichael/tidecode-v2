@@ -30,7 +30,7 @@
   border-radius: 8px; background: var(--ss-panel-2);
 }
 .diff { border: 1px solid var(--ss-line); border-radius: var(--ss-card-radius); overflow: hidden; }
-.approvalActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px calc(var(--approval-inset) + 1px) var(--approval-inset); }
+.approvalActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px var(--approval-inset) var(--approval-inset); }
 .approvalActions button { --ss-field-shadow: none; --ss-hover-shadow: none; }
 @property --approval-open-progress {
   syntax: "<number>";
@@ -60,7 +60,6 @@
   background: var(--ss-panel);
   transition: --approval-open-progress 260ms var(--approval-ease), border-radius 260ms var(--approval-ease);
 }
-[data-editor-chat="true"] .approvalDock { --approval-open-width: var(--chat-composer-width); }
 .approvalDock[data-expanded="true"] {
   --approval-open-progress: 1;
   border-radius: var(--ss-card-radius);
@@ -80,6 +79,7 @@
   transition: none;
 }
 .approvalTrigger.approvalTrigger:hover { background: transparent; box-shadow: none; }
+.approvalDock[data-expanded="false"] .approvalTrigger.approvalTrigger:hover { background: var(--ss-hover); }
 .approvalTrigger.approvalTrigger:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: -2px; }
 .approvalDock[data-expanded="true"] .approvalTrigger {
   pointer-events: none;
@@ -98,8 +98,10 @@
   inset-block-end: 0;
   translate: -50% 0;
   box-sizing: border-box;
-  /* Let the row paint overlap the border edge; the dock itself clips it. */
+  /* The transparent inline border matches the dock’s physical border, so
+     row hover and the shared scrollbar reach its inner wall at every scale. */
   width: var(--approval-open-width);
+  border-inline: 1px solid transparent;
   max-height: min(290px, calc(100vh - 130px));
   overflow: auto;
   font-size: var(--chat-message-font-size, 14px);
@@ -114,7 +116,7 @@
   gap: 8px;
   min-height: var(--approval-row-height);
   box-sizing: border-box;
-  padding: 5px calc(var(--approval-inset) + 1px);
+  padding: 5px var(--approval-inset);
 }
 .approvalInteractive { min-width: 0; }
 .approvalInteractive button { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }

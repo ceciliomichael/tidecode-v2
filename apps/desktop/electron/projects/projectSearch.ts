@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ProjectSearchMatch, ProjectSearchOptions, ProjectSearchResults } from '../../src/shared/projectWorkspace'
-import { decodeProjectText, WorkspaceAccessError } from './projectFilesystem'
+import { decodeProjectText, normalizeProjectLineEndings, WorkspaceAccessError } from './projectFilesystem'
 import { projectDocumentVersion } from './projectDocuments'
 import { createProjectRegexScanner, type RegexScanMatch } from './projectRegexWorker'
 import { projectSearchFiles } from './projectSearchFiles'
@@ -56,7 +56,7 @@ export async function searchProject(root: string, query: unknown, raw: unknown, 
       }
       if (worthRemembering && reuse?.size && reuse.has(digest())) { rememberMiss(); continue }
       let text: string
-      try { text = decodeProjectText(read.bytes) }
+      try { text = normalizeProjectLineEndings(decodeProjectText(read.bytes)) }
       catch { budget.limited ||= partialAllowance; continue }
       const append = (line: number, start: number, end: number, offset: number, length: number, detail?: RegexScanMatch) => {
         if (matches.length >= maxMatches) return false
@@ -80,7 +80,7 @@ export async function searchProject(root: string, query: unknown, raw: unknown, 
           const start = item.offset - item.column + 1
           const newline = text.indexOf('\n', start)
           const end = newline < 0 ? text.length : newline
-          if (!append(item.line, start, text[end - 1] === '\r' ? end - 1 : end, item.offset, item.length, item)) {
+          if (!append(item.line, start, end, item.offset, item.length, item)) {
             budget.limited = true
             break scan
           }
@@ -94,7 +94,7 @@ export async function searchProject(root: string, query: unknown, raw: unknown, 
             const newline = text.indexOf('\n', start)
             end = newline < 0 ? text.length : newline
           }
-          if (!append(line, start, text[end - 1] === '\r' ? end - 1 : end, match.index, match[0].length)) {
+          if (!append(line, start, end, match.index, match[0].length)) {
             budget.limited = true
             break scan
           }

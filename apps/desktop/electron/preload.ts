@@ -45,6 +45,7 @@ const projects: ProjectWorkspaceBridge = {
   recycleFile: (id, token, confirmedName) => ipcRenderer.invoke('tidecode:projects:recycle-file', id, token, confirmedName),
   undoRecycleFile: id => ipcRenderer.invoke('tidecode:projects:undo-recycle', id),
   createEntry: (id, folder, name, directory) => ipcRenderer.invoke('tidecode:projects:create-entry', id, folder, name, directory),
+  openMarkdownWebLink: (id, url) => ipcRenderer.invoke('tidecode:projects:markdown-web-link', id, url),
   readImage: (id, relative) => ipcRenderer.invoke('tidecode:projects:image', id, relative),
   readDocument: (id, relative, purpose) => ipcRenderer.invoke('tidecode:projects:document', id, relative, purpose),
   saveDocument: (id, relative, expected, text) => ipcRenderer.invoke('tidecode:projects:save-document', id, relative, expected, text),

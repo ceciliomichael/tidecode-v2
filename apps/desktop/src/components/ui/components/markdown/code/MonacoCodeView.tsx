@@ -56,7 +56,7 @@ export const MonacoCodeView = function MonacoCodeView(
     });
     const decorations = editor.createDecorationsCollection();
     instance.current = { engine, editor, model, decorations };
-    const scrollbars = attachEditorScrollbars(editor, element);
+    const scrollbars = attachEditorScrollbars(editor, element, undefined, element, true);
     const size = editor.onDidContentSizeChange((event) => {
       setHeight(event.contentHeight);
     });

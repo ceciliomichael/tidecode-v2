@@ -14,6 +14,8 @@ export interface ChatComposerHandle {
   hasDraft: boolean
 }
 
+type ComposerMenu = 'Approval mode' | 'Model' | 'Reasoning effort' | 'Chat settings'
+
 interface ChatComposerProps {
   ref?: Ref<ChatComposerHandle>
   onSend: (text: string) => void
@@ -22,6 +24,8 @@ interface ChatComposerProps {
   onApprovalMode: (mode: ApprovalMode) => void
   modelSelection: MockModelSelection
   onModelSelection: (selection: MockModelSelection) => void
+  onMenuOpenChange?: (open: boolean) => void
+  draft?: { text: string; onChange: (text: string) => void }
 }
 
 const approvalOptions = approvalModes.map(mode => ({ label: mode, value: mode }))
@@ -49,8 +53,18 @@ function ComposerSelect({ options, ...props }: SelectProps) {
   )
 }
 
-export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection }: ChatComposerProps) {
-  const [text, setText] = useState('')
+export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection, onMenuOpenChange, draft }: ChatComposerProps) {
+  const [localText, setLocalText] = useState('')
+  const text = draft?.text ?? localText
+  const setText = draft?.onChange ?? setLocalText
+  const [openMenu, setOpenMenu] = useState<ComposerMenu | null>(null)
+  useLayoutEffect(() => { onMenuOpenChange?.(openMenu !== null) }, [openMenu, onMenuOpenChange])
+  function menuState(menu: ComposerMenu) {
+    return {
+      open: openMenu === menu,
+      onOpenChange: (open: boolean) => setOpenMenu(current => open ? menu : current === menu ? null : current),
+    }
+  }
   const model = mockModelOptions.find(option => option.value === modelSelection.model) ?? mockModelOptions[0]
   const labels = [approvalMode, model.label, ...(model.efforts.length ? [modelSelection.effort] : [])]
   const [visibleCount, setVisibleCount] = useState(labels.length)
@@ -87,6 +101,15 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
     const next = mockModelOptions.find(option => option.value === value)
     if (next) onModelSelection({ model: next.value, effort: next.defaultEffort })
   }
+  useLayoutEffect(() => {
+    setOpenMenu(current => {
+      if ((current === 'Approval mode' && visibleCount < 1) ||
+          (current === 'Model' && visibleCount < 2) ||
+          (current === 'Reasoning effort' && (visibleCount < 3 || !model.efforts.length)) ||
+          (current === 'Chat settings' && visibleCount >= labels.length)) return null
+      return current
+    })
+  }, [visibleCount, labels.length, model.efforts.length])
   const textarea = useRef<HTMLTextAreaElement>(null)
   const canSend = text.trim().length > 0
   useImperativeHandle(ref, () => ({ hasDraft: canSend }), [canSend])
@@ -143,19 +166,19 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
       <div ref={toolbar} className={styles.toolbar}>
         <div className={styles.leftControls}>
           <span className={styles.paperclip} aria-hidden="true"><Paperclip size={14} /></span>
-          {visibleCount >= 1 && <ComposerSelect label="Approval mode" value={approvalMode}
+          {visibleCount >= 1 && <ComposerSelect label="Approval mode" {...menuState('Approval mode')} value={approvalMode}
             options={approvalOptions}
             onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />}
-          {visibleCount >= 2 && <ComposerSelect label="Model" value={model.value}
+          {visibleCount >= 2 && <ComposerSelect label="Model" {...menuState('Model')} value={model.value}
             options={mockModelOptions}
             onValueChange={chooseModel} />}
           {visibleCount >= 3 && model.efforts.length > 0 && (
-            <ComposerSelect label="Reasoning effort" value={modelSelection.effort}
+            <ComposerSelect label="Reasoning effort" {...menuState('Reasoning effort')} value={modelSelection.effort}
               options={model.efforts.map(effort => ({ value: effort, label: effort }))}
               onValueChange={effort => onModelSelection({ model: model.value, effort })} />
           )}
           {visibleCount < labels.length && (
-            <Popover label="Chat settings" iconOnly triggerContent={<Ellipsis size={16} />} triggerProps={{ size: 'sm', variant: 'ghost' }}
+            <Popover label="Chat settings" {...menuState('Chat settings')} iconOnly triggerContent={<Ellipsis size={16} />} triggerProps={{ size: 'sm', variant: 'ghost' }}
               side="top" align="start" panelWidth={180} className={styles.settingsPopover}>
               <div className={styles.settingsGroups}>
                 {visibleCount < 2 && <section aria-label="Model options">

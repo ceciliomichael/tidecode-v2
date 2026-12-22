@@ -1,5 +1,10 @@
 export type ScrollAxis = "horizontal" | "vertical";
 
+/** Integer layout metrics can disagree by one CSS pixel at fractional scaling. */
+export function hasScrollOverflow(viewport: number, content: number) {
+  return viewport > 0 && content > viewport + 1;
+}
+
 export interface ScrollMetrics {
   viewport: number;
   content: number;
@@ -9,6 +14,8 @@ export interface ScrollMetrics {
 }
 
 export interface ScrollAdapter {
+  /** Real viewport wall when the virtual editor rounds its internal DOM. */
+  trackElement?: HTMLElement;
   read: (axis: ScrollAxis) => ScrollMetrics;
   write: (axis: ScrollAxis, position: number) => void;
 }

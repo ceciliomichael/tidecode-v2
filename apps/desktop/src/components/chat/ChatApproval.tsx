@@ -1,5 +1,5 @@
 import { Folder } from 'lucide-react'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { Button } from '../ui/components/button/Button'
 import { Badge } from '../ui/components/badge/Badge'
 import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
@@ -7,6 +7,8 @@ import styles from './ChatActivity.module.css'
 
 export const approvalModes = ['Manual', 'Approve for me', 'Full access'] as const
 export type ApprovalMode = typeof approvalModes[number]
+export interface ChatApprovalHandle { collapse: () => void }
+export interface ChatApprovalPresentation { seen: boolean; open: boolean }
 export type ApprovalDecision = 'approved' | 'denied'
 export type ApprovalChange = { kind: 'edit' | 'create' | 'delete'; path: string; folder?: boolean; onInspect?: () => void }
 const changeStatuses = {
@@ -15,15 +17,20 @@ const changeStatuses = {
   delete: { letter: 'D', label: 'Deleted' },
 } as const
 
-export function ChatApprovalDock({ changes, onDecision }: {
+export function ChatApprovalDock({ ref, changes, onDecision, composerMenuOpen, presentation, initialOpen = false }: {
+  ref?: Ref<ChatApprovalHandle>
   changes: ApprovalChange[]
   onDecision: (decision: ApprovalDecision) => void
+  composerMenuOpen: boolean
+  presentation?: ChatApprovalPresentation
+  initialOpen?: boolean
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(() => !composerMenuOpen && (presentation?.seen ? presentation.open : initialOpen))
+  const autoPending = useRef(!presentation?.seen && !initialOpen && !composerMenuOpen)
   const panel = useId()
+  const dockRef = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const detailClip = useRef<HTMLDivElement>(null)
-  const closeDelay = useRef<number>(0)
   const autoOpenDelay = useRef<number>(0)
   useLayoutEffect(() => {
     const button = trigger.current
@@ -56,35 +63,57 @@ export function ChatApprovalDock({ changes, onDecision }: {
     observer.observe(content)
     return () => observer.disconnect()
   }, [])
-  useEffect(() => {
-    // Paint the complete compact pill before starting its expansion.
-    autoOpenDelay.current = window.setTimeout(() => setOpen(true), 220)
-    return () => window.clearTimeout(autoOpenDelay.current)
-  }, [])
-  useEffect(() => () => window.clearTimeout(closeDelay.current), [])
-  function reveal() {
+  const setExpanded = useCallback((next: boolean) => {
+    autoPending.current = false
+    if (presentation) {
+      presentation.seen = true
+      presentation.open = next
+    }
+    setOpen(next)
+  }, [presentation])
+  const collapse = useCallback(() => {
     window.clearTimeout(autoOpenDelay.current)
-    window.clearTimeout(closeDelay.current)
-    setOpen(true)
+    setExpanded(false)
+  }, [setExpanded])
+  useImperativeHandle(ref, () => ({ collapse }), [collapse])
+  useLayoutEffect(() => {
+    // Only a newly arrived approval gets the entrance animation. Reopening an
+    // existing conversation restores the saved state in its first frame.
+    if (presentation && !presentation.seen) {
+      presentation.seen = true
+      presentation.open = open
+    }
+    if (autoPending.current) autoOpenDelay.current = window.setTimeout(() => setExpanded(true), 220)
+    const outsideClick = (event: Event) => {
+      const dock = dockRef.current
+      if (dock && !event.composedPath().includes(dock)) collapse()
+    }
+    // Only conversation/composer clicks dismiss. Header tabs and History
+    // navigation are outside this surface, so each tab keeps its state.
+    const chat = dockRef.current?.closest('main')
+    chat?.addEventListener('click', outsideClick, true)
+    return () => {
+      chat?.removeEventListener('click', outsideClick, true)
+      window.clearTimeout(autoOpenDelay.current)
+    }
+  }, [collapse, setExpanded, presentation])
+  useLayoutEffect(() => {
+    if (composerMenuOpen) collapse()
+  }, [composerMenuOpen, collapse])
+  function reveal() {
+    if (composerMenuOpen) return
+    window.clearTimeout(autoOpenDelay.current)
+    setExpanded(true)
   }
-  return <div className={styles.approvalDock} data-expanded={open} data-approval-dock
-    onPointerEnter={event => { if (event.pointerType !== 'touch') reveal() }}
-    onPointerLeave={event => {
-      const dock = event.currentTarget
-      if (!dock.contains(document.activeElement)) closeDelay.current = window.setTimeout(() => {
-        if (!dock.contains(document.activeElement)) setOpen(false)
-      }, 100)
-    }}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
+  return <div ref={dockRef} className={styles.approvalDock} data-expanded={open} data-approval-dock
     onKeyDown={event => {
       if (event.key !== 'Escape' || !open) return
       event.stopPropagation()
       trigger.current?.focus()
-      setOpen(false)
+      collapse()
     }}>
     <Button ref={trigger} size="sm" variant="ghost" className={styles.approvalTrigger} aria-label="Approvals needed"
       aria-description={changes.length + ' proposed changes'} aria-expanded={open} aria-controls={panel}
-      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) reveal() }}
       onClick={reveal}>
       <span className={styles.approvalDot} aria-hidden="true" />
       <span>Approvals needed</span>

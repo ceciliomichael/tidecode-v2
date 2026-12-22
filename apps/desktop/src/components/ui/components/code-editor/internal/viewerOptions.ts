@@ -13,6 +13,7 @@ export function viewerOptions(
 ): editor.IStandaloneEditorConstructionOptions {
   const style = getComputedStyle(host);
   const fontSize = parseFloat(style.fontSize) || 14;
+  const scrollbarSize = parseFloat(style.getPropertyValue("--ss-scrollbar-size")) || 4;
   const lineHeight =
     parseFloat(style.lineHeight) || Math.round(fontSize * 1.55);
   const padding = Math.max(
@@ -56,8 +57,8 @@ export function viewerOptions(
     contextmenu: false,
     guides: { indentation: false, bracketPairs: false },
     scrollbar: {
-      verticalScrollbarSize: 6,
-      horizontalScrollbarSize: 6,
+      verticalScrollbarSize: scrollbarSize,
+      horizontalScrollbarSize: scrollbarSize,
       useShadows: false,
       alwaysConsumeMouseWheel: false,
     },

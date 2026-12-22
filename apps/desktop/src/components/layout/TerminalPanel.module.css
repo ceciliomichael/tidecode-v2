@@ -37,7 +37,7 @@
 .title { display: flex; align-items: center; gap: 6px; font-size: var(--ss-font-size-small); }
 .header > button { margin-inline-start: auto; }
 .tabHeader { display: flex; flex: none; height: 40px; min-width: 0; box-sizing: border-box; border-bottom: 1px solid var(--ss-line); }
-.tabStrip { display: flex; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.tabStrip { --ss-scrollbar-size: var(--ss-tab-scrollbar-size, 3px); display: flex; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
 .tab { position: relative; display: flex; flex: none; min-width: 128px; max-width: 320px; border-inline-end: 1px solid var(--ss-line); background: var(--ss-panel); user-select: none; }
 .tab[data-selected="false"]:hover { background: var(--ss-hover); }
 .tab[data-selected="true"]::before { content: ''; position: absolute; z-index: 1; inset-block-start: 0; inset-inline: 0; border-block-start: 2px solid color-mix(in srgb, var(--ss-text) 60%, transparent); pointer-events: none; }
@@ -51,8 +51,7 @@
 .tabLabel.tabLabel:active { cursor: grabbing; }
 .tabLabel.tabLabel:hover, .tabLabel.tabLabel[aria-selected="true"] { background: transparent; color: var(--ss-text); }
 .closeCell { display: grid; place-items: center; flex: 0 0 36px; }
-.closeCell .tabClose.tabClose { width: 24px; min-width: 0; height: 24px; min-height: 0; padding: 0; color: var(--ss-muted); }
-.tabClose.tabClose:hover:not(:disabled) { background: transparent; color: var(--ss-text); }
+.closeCell .tabClose.tabClose { width: 26px; min-width: 0; height: 26px; min-height: 0; padding: 0; color: var(--ss-muted); }
 .closeCell .tabClose.tabClose > svg { width: 14px; height: 14px; }
 .tabActions { display: flex; flex: none; align-items: center; padding-inline: 4px 8px; gap: 2px; background: var(--ss-panel); }
 .tabActions .tabAction.tabAction { width: 26px; min-width: 0; height: 26px; min-height: 0; padding: 0; color: var(--ss-muted); }
@@ -62,5 +61,11 @@
 .emulator > :global(.xterm) { height: 100%; }
 /* Fitted text rows leave a fractional gutter. Match xterm's viewport fallback to the pane. */
 .emulator :global(.xterm .xterm-viewport) { background-color: var(--ss-panel); }
+/* xterm owns scroll behavior; match its scrollbar paint to the shared theme. */
+@media (forced-colors: none) {
+  .emulator :global(.xterm .xterm-scrollable-element > .scrollbar > .slider) { background: var(--ss-scrollbar-thumb); }
+  .emulator :global(.xterm .xterm-scrollable-element > .scrollbar > .slider:hover),
+  .emulator :global(.xterm .xterm-scrollable-element > .scrollbar > .slider.active) { background: var(--ss-scrollbar-thumb-hover); }
+}
 .empty { display: grid; place-items: center; flex: 1; min-height: 0; overflow: auto; text-align: center; }
 .status { display: flex; align-items: center; justify-content: space-between; margin: 0; gap: 8px; padding: 4px 8px; color: var(--ss-muted); font-size: var(--ss-font-size-small); }

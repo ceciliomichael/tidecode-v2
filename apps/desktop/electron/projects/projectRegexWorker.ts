@@ -21,7 +21,7 @@ parentPort.on('message', ({text, limit}) => {
   for (let offset = 0, line = 1; offset <= text.length; line++) {
     const newline = text.indexOf('\n', offset)
     const end = newline < 0 ? text.length : newline
-    const value = text.slice(offset, text[end - 1] === '\r' ? end - 1 : end)
+    const value = text.slice(offset, end)
     expression.lastIndex = 0
     for (const match of value.matchAll(expression)) {
       const absolute = range => range ? [offset + range[0], offset + range[1]] : undefined
