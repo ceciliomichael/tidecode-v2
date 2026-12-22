@@ -3193,17 +3193,14 @@ app.whenReady().then(async () => {
       assert.equal(git(repo, 'branch', '--show-current'), 'feature/fixture')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: feature/fixture\"]'))", 'Branch name updates after Advanced Commit')
       assert.equal(git(repo, 'status', '--porcelain'), '')
-      const cleanState = `${panel} [data-clean=true] [role=status]`
+      const cleanState = `${panel} [data-clean=true]`
       await until(`(() => {
-        const empty = document.querySelector('${cleanState}')
-        if (!empty) return false
-        const list = empty.parentElement.getBoundingClientRect()
-        const label = empty.querySelector('h3').getBoundingClientRect()
-        return empty.querySelector('h3').textContent === 'No changes to commit' &&
-          !!empty.querySelector('svg') && Math.abs(label.left + label.width / 2 - list.left - list.width / 2) < 2 &&
+        const list = document.querySelector('${cleanState}')
+        return !!list && list.children.length === 0 &&
+          getComputedStyle(list.previousElementSibling).borderBottomWidth === '0px' &&
           !!document.querySelector('${panel} [aria-label="Commit message"]') &&
           !!document.querySelector('${panel} [data-source-commit][data-head]')
-      })()`, 'A clean repository shows a centered status without hiding commit controls or History')
+      })()`, 'Clean repository leaves the changes area blank without a divider while controls and History remain')
       const longPath = 'src/changed-file-with-a-long-name-' + 'preview-'.repeat(8) + 'example.ts'
       writeFileSync(path.join(repo, longPath), 'changed file tooltip fixture\n')
       await click('Refresh source control')

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
-  GitCommitHorizontal, LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
+  LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
 } from 'lucide-react'
 import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
 import { Button, IconButton } from '../ui/components/button/Button'
@@ -9,7 +9,6 @@ import { Textarea } from '../ui/components/input/Input'
 import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { Dialog } from '../ui/components/dialog/Dialog'
-import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { GitFileDiff } from './GitFileDiff'
 import { graphRows, laneWidth } from './sourceControlGraph'
 import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
@@ -263,9 +262,6 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
           {repo && <div ref={changesList} onScroll={event => { if (viewState) viewState.changesTop = event.currentTarget.scrollTop }} className={styles.files} data-workspace-edge-fade data-clean={clean}>
             {fileSection(true)}
             {fileSection(false)}
-            {clean && <EmptyState size="compact" className={styles.cleanState} role="status"
-              title="No changes to commit" description="New and modified files will appear here."
-              icon={<GitCommitHorizontal size={20} />} />}
             {repo.limited && <p className={styles.clean}>This large changes list is partial. Commit and bulk actions are disabled.</p>}
           </div>}</> : unavailable && <p className={styles.clean} role="status">{unavailable}</p>}
         </div>
