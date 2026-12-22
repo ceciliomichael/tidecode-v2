@@ -22,10 +22,10 @@ import commitStyles from './CommitDialog.module.css'
 
 const statusNames = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', U: 'Conflicted' }
 
-function Action({ label, onClick, children, disabled, className, wideHint }: {
-  label: string; onClick: () => void; children: ReactNode; disabled?: boolean; className?: string; wideHint?: boolean
+function Action({ label, onClick, children, disabled, className, wideHint, side }: {
+  label: string; onClick: () => void; children: ReactNode; disabled?: boolean; className?: string; wideHint?: boolean; side?: 'top' | 'bottom' | 'left' | 'right'
 }) {
-  return <Tooltip content={label} side={wideHint ? 'right' : 'left'}
+  return <Tooltip content={label} side={side ?? (wideHint ? 'right' : 'left')}
     className={[className, wideHint && styles.actionHint].filter(Boolean).join(' ')}>
     <IconButton label={label} size="sm" variant="ghost" className={styles.iconButton} disabled={disabled} onClick={onClick}>
       {children}
@@ -287,11 +287,11 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
             <ChevronDown size={13} className={styles.chevron} data-open={historyOpen} />
           </button>
           <div className={styles.historyActions}>
-            <Action label="Fetch all remotes" disabled={busy || !repo?.hasRemote} onClick={() => void execute({ kind: 'fetch' })}><Upload size={13} /></Action>
-            <Action label={repo?.upstream ? 'Pull latest changes from ' + repo.upstream : 'Pull latest changes'} disabled={busy || !repo?.upstream} onClick={() => void execute({ kind: 'pull' })}><ArrowDownToLine size={13} /></Action>
-            <Action label={repo?.upstream ? 'Push current branch to ' + repo.upstream : 'Push current branch'} disabled={busy || !repo?.canPush} onClick={() => void execute({ kind: 'push' })}><ArrowUpToLine size={13} /></Action>
-            <Action label="Refresh source control" disabled={busy || !projectId} onClick={() => { setNotice(''); void refresh(true) }}><RefreshCw size={13} /></Action>
-            <Action label="Go to HEAD commit" disabled={!repo?.head} onClick={() => {
+            <Action side="top" label="Fetch all remotes" disabled={busy || !repo?.hasRemote} onClick={() => void execute({ kind: 'fetch' })}><Upload size={13} /></Action>
+            <Action side="top" label={repo?.upstream ? 'Pull latest changes from ' + repo.upstream : 'Pull latest changes'} disabled={busy || !repo?.upstream} onClick={() => void execute({ kind: 'pull' })}><ArrowDownToLine size={13} /></Action>
+            <Action side="top" label={repo?.upstream ? 'Push current branch to ' + repo.upstream : 'Push current branch'} disabled={busy || !repo?.canPush} onClick={() => void execute({ kind: 'push' })}><ArrowUpToLine size={13} /></Action>
+            <Action side="top" label="Refresh source control" disabled={busy || !projectId} onClick={() => { setNotice(''); void refresh(true) }}><RefreshCw size={13} /></Action>
+            <Action side="top" label="Go to HEAD commit" disabled={!repo?.head} onClick={() => {
               setHistoryOpen(true)
               setSelected(repo?.head)
               requestAnimationFrame(() => head.current?.scrollIntoView({ block: 'nearest' }))

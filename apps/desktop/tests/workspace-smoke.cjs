@@ -3235,6 +3235,17 @@ app.whenReady().then(async () => {
           grip.top < boundary && grip.bottom > boundary
       })()`, 'History and Changes meet without a gap and the resize hit area overlaps the divider')
       await until("Boolean(document.querySelector('[data-source-commit][data-head]'))", 'Live Git history appears')
+      const assertHistoryTooltipsAbove = async historySelector => {
+        assert.equal(await js(`document.querySelectorAll('${historySelector} [data-ss-tooltip-trigger] [role=tooltip][data-side=top]').length`), 5, 'All five History actions prefer upward tooltips')
+        for (const label of ['Refresh source control','Go to HEAD commit']) {
+          const button = `${historySelector} button[aria-label="${label}"]`
+          const bounds = await js(`document.querySelector(${JSON.stringify(button)}).getBoundingClientRect().toJSON()`)
+          await mouse('mouseMoved', bounds.left+bounds.width/2,bounds.top+bounds.height/2)
+          await until(`(() => { const tip=[...document.querySelectorAll('[role=tooltip]:popover-open')].find(el=>el.textContent===${JSON.stringify(label)}); return tip?.dataset.ssPlacement==='top' && Math.abs(tip.getBoundingClientRect().bottom-${bounds.top}+8)<2 })()`, label + ' tooltip appears above its button')
+        }
+        await mouse('mouseMoved',1,1)
+      }
+      await assertHistoryTooltipsAbove('section[aria-label="History"]')
       await until("Boolean(document.querySelector('[aria-label=\"Editor status\"] [aria-label=\"Git branch: main\"]'))", 'Branch appears in the bottom status bar')
       // Switching branches at the same commit must update the shared status without losing History.
       for (const branch of ['same-tip', 'main']) {
@@ -3548,6 +3559,7 @@ app.whenReady().then(async () => {
       await selectView('Chat View', 'chat')
       await click('Open side panel')
       await until("document.querySelector('[aria-label=\"Source Control panel\"] [data-source-commit][data-head]')?.textContent.includes('Advanced fixture')", 'Chat shows the same repository')
+      await assertHistoryTooltipsAbove('[aria-label="Source Control panel"] section[aria-label="History"]')
       assert.deepEqual(errors, [])
       console.log('PASS: Real repository detection, diffs, merge history, staging, guarded discard, commits, and local-remote Git in both views')
       return
