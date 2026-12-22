@@ -100,7 +100,7 @@ export function ChatSidebar({
           <DropdownMenu
             label="Filter threads"
             iconOnly
-            triggerContent={<ListFilter size={18} />}
+            triggerContent={<ListFilter size={16} />}
             triggerProps={{ variant: 'ghost', size: 'md' }}
             items={[
               { id: 'all', label: 'All threads', group: 'Show', onSelect: () => onFilterChange(ALL_PROJECTS) },
@@ -113,7 +113,7 @@ export function ChatSidebar({
             <Button
               aria-label={projectLabel ? 'Projects: ' + projectLabel : 'Projects (' + filterLabel + ')'}
               aria-haspopup="dialog"
-              leadingIcon={<Folder size={17} />}
+              leadingIcon={<Folder size={16} />}
               trailingIcon={<ChevronDown size={16} />}
               variant="ghost"
               align="start"
@@ -124,7 +124,7 @@ export function ChatSidebar({
           </div>
           <Tooltip content="Add project" side="bottom">
             <IconButton variant="ghost" label="Add project" onClick={onAddProject}>
-              <FolderPlus size={18} />
+              <FolderPlus size={16} />
             </IconButton>
           </Tooltip>
         </div>
@@ -133,7 +133,7 @@ export function ChatSidebar({
       <ConversationRows {...threadActions} conversations={visible} archived={archived} searching={Boolean(search)} />
 
       <SidebarFooter className={styles.footer}>
-        <SidebarItem icon={<Settings size={18} />} onClick={onOpenSettings}>Settings</SidebarItem>
+        <SidebarItem icon={<Settings size={16} />} onClick={onOpenSettings}>Settings</SidebarItem>
       </SidebarFooter>
     </>
   )

@@ -7,7 +7,7 @@ export function SettingsSidebar({ activeId, onSelect, onBack }: { activeId: stri
   return (
     <>
       <SidebarHeader>
-        <SidebarItem icon={<ArrowLeft size={18} />} onClick={onBack}>Back to app</SidebarItem>
+        <SidebarItem icon={<ArrowLeft size={16} />} onClick={onBack}>Back to app</SidebarItem>
       </SidebarHeader>
       <SidebarContent aria-label="Settings navigation">
         <div className={styles.navigationTitle}><Settings2 size={16} /> Settings</div>

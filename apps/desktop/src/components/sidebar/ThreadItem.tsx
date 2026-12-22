@@ -34,13 +34,13 @@ export function ThreadItem({ conversation, active, language, onSelect, onPin, on
         {!conversation.archived && (
           <Tooltip content={pinLabel}>
             <IconButton className={styles.pin} label={pinLabel + ' ' + conversation.title} size="sm" variant="ghost" shape="circle" onClick={onPin}>
-              {conversation.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+              {conversation.pinned ? <PinOff size={14} /> : <Pin size={14} />}
             </IconButton>
           </Tooltip>
         )}
         <Tooltip content={archiveLabel}>
           <IconButton className={styles.archive} label={archiveLabel + ' ' + conversation.title} size="sm" variant="ghost" shape="circle" onClick={onArchive}>
-            {conversation.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+            {conversation.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
           </IconButton>
         </Tooltip>
       </div>

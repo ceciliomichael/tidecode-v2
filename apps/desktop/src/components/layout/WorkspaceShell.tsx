@@ -7,7 +7,7 @@ import { defaultWorkspaceLayout, type WorkspaceLayout } from '../../shared/works
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import styles from './WorkspaceShell.module.css'
 
-const SIDEBAR_PADDING = 20
+const SIDEBAR_PADDING = 16
 const MOBILE_BREAKPOINT = 768
 
 interface WorkspaceShellProps {
@@ -89,10 +89,10 @@ export function WorkspaceShell({
     background: 'transparent',
     border: false,
     padding: SIDEBAR_PADDING,
-    itemGap: 6,
-    tileSize: 44,
-    iconSize: 'var(--ss-font-size-control)',
-    itemRadius: 12,
+    itemGap: 4,
+    tileSize: 36,
+    iconSize: 16,
+    itemRadius: 10,
     className: styles.sidebar,
   }
 
@@ -133,13 +133,13 @@ export function WorkspaceShell({
               aria-expanded={mobile ? mobileOpen : desktopOpen}
               onClick={toggleSidebar}
             >
-              <PanelLeft size={20} />
+              <PanelLeft size={16} />
             </IconButton>
           </Tooltip>
           {onNewChat && <div className={styles.newChat}>
             <Tooltip content="New chat" side="bottom">
               <IconButton label="New chat" variant="ghost" onClick={newChat}>
-                <SquarePen size={20} />
+                <SquarePen size={16} />
               </IconButton>
             </Tooltip>
           </div>}

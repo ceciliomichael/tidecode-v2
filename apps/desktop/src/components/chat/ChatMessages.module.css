@@ -1,4 +1,4 @@
-.viewport { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.viewport { --chat-message-font-size: var(--editor-chat-font-size, 14px); position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .jump.jump { position: absolute; z-index: 2; inset-block-end: 10px; inset-inline-start: 50%; translate: -50% 0; }
 .streamed { margin: 8px 0 12px; line-height: 1.6; white-space: pre-wrap; }
 .streamed[data-streaming="true"]::after { content: ""; display: inline-block; width: 2px; height: .9em; margin-inline-start: 2px; background: var(--ss-accent); }
@@ -115,6 +115,9 @@
 }
 
 .messages {
+  --ss-md-font-size: var(--chat-message-font-size);
+  font-size: var(--chat-message-font-size);
+  line-height: 1.5;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -167,71 +170,70 @@
 
 .diffState {
   color: var(--ss-muted);
-  font-size: 11px;
+  font-size: var(--chat-message-font-size);
   white-space: nowrap;
 }
 
 [data-editor-chat="true"] .messages {
   width: min(calc(var(--chat-width) * 0.98 - 12px), calc((100cqw - 32px) * 0.98 - 12px));
-  --ss-md-font-size: var(--editor-chat-font-size);
+  --ss-md-font-size: var(--chat-message-font-size);
   gap: 10px;
   padding: 14px 2px;
-  font-size: var(--editor-chat-font-size);
+  font-size: var(--chat-message-font-size);
   line-height: 1.5;
 }
 [data-editor-chat="true"] .userMessage { padding: 8px 11px; }
 [data-editor-chat="true"] .assistantMessage { padding-inline: 3px; }
 [data-editor-chat="true"] .assistantMessage + .userMessage { margin-top: 14px; }
 [data-editor-chat="true"] .streamed { margin-block: 6px 8px; line-height: 1.5; }
-[data-editor-chat="true"] .jump.jump {
+.jump.jump {
   --ss-control-height-sm: 28px;
-  font-size: var(--editor-chat-font-size);
+  font-size: var(--chat-message-font-size);
   line-height: 16px;
   padding: 4px 9px;
   gap: 4px;
   border: 1px solid var(--ss-line);
   box-shadow: none;
 }
-[data-editor-chat="true"] .jump.jump:is(:hover, :focus-visible) { box-shadow: none; }
-[data-editor-chat="true"] .jump.jump svg { width: 12px; height: 12px; }
-[data-editor-chat="true"] .assistantMessage :is(h1, h2, h3) { font-size: 17px; line-height: 1.35; }
-[data-editor-chat="true"] .assistantMessage [role="note"] { font-size: var(--editor-chat-font-size); }
+.jump.jump:is(:hover, :focus-visible) { box-shadow: none; }
+.jump.jump svg { width: 12px; height: 12px; }
+.assistantMessage :is(h1, h2, h3) { font-size: 17px; line-height: 1.35; }
+.assistantMessage [role="note"] { font-size: var(--chat-message-font-size); }
 [data-editor-chat="true"] .wordmark { width: 184px; height: 64px; }
 [data-editor-chat="true"] .editorEmptyCopy h2 { font-size: 17px; line-height: 24px; }
-[data-editor-chat="true"] .editorEmptyCopy p { margin-top: 5px; font-size: var(--editor-chat-font-size); line-height: 20px; }
-[data-editor-chat="true"] .diffState { font-size: var(--editor-chat-font-size); }
+[data-editor-chat="true"] .editorEmptyCopy p { margin-top: 5px; font-size: var(--chat-message-font-size); line-height: 20px; }
 
-/* Dense chat-only rhythm. The dedicated Markdown viewer doesn't use this class. */
-.editorProse.editorProse {
-  --ss-font-size-control: var(--editor-chat-font-size);
-  --ss-font-size-small: var(--editor-chat-font-size);
+/* Shared conversation scale; the dedicated Markdown viewer does not use it. */
+.chatProse.chatProse {
+  --ss-font-size-control: var(--chat-message-font-size);
+  --ss-font-size-small: var(--chat-message-font-size);
   --ss-line-control: 20px;
   --ss-line-small: 20px;
   --ss-line-body: 20px;
   --ss-control-height-sm: 24px;
   line-height: 20px;
 }
-.editorProse :is(table[data-density] th, table[data-density] td) {
-  font-size: var(--editor-chat-font-size);
+.chatProse :is(table[data-density] th, table[data-density] td) {
+  font-size: var(--chat-message-font-size);
   line-height: 20px;
   padding: 5px 8px;
 }
-.editorProse span:is([data-variant="soft"], [data-variant="solid"], [data-variant="outline"], [data-variant="ghost"]) {
+.chatProse span:is([data-variant="soft"], [data-variant="solid"], [data-variant="outline"], [data-variant="ghost"]) {
   padding-block: 0;
   padding-inline: 6px;
 }
-.editorProse :is(kbd, :not(pre) > code, figcaption) { font-size: 1em; }
-.editorProse li { margin-block: 2px; }
-.editorProse [role="note"] { padding: 8px 10px; gap: 4px; }
-[data-editor-chat="true"] .assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) {
+.chatProse :is(kbd, :not(pre) > code, figcaption) { font-size: 1em; }
+.chatProse li { margin-block: 2px; }
+.chatProse [role="note"] { padding: 8px 10px; gap: 4px; }
+.assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) {
   box-sizing: border-box;
   min-height: 32px;
   padding-block: 2px;
-  font-size: var(--editor-chat-font-size);
+  font-size: var(--chat-message-font-size);
 }
-[data-editor-chat="true"] .assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) button:not([aria-expanded]) {
+.assistantMessage :is([data-code-block] > :has(> [data-language-icon]), [data-diff-header]) button:not([aria-expanded]) {
   min-height: 24px;
   height: 24px;
   width: 24px;
 }
-[data-editor-chat="true"] .assistantMessage [data-diff-header] button[aria-expanded] { padding-block: 0; }
+.assistantMessage [data-diff-header] button[aria-expanded] { padding-block: 0; }

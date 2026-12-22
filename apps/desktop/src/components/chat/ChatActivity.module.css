@@ -1,4 +1,4 @@
-.activity { --activity-gap: 6px; margin-block: 4px 6px; font-size: 13px; line-height: 20px; }
+.activity { --activity-gap: 6px; margin-block: 4px 6px; font-size: var(--chat-message-font-size, 14px); line-height: 20px; }
 .disclosure { min-width: 0; }
 .trigger {
   display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; white-space: nowrap;
@@ -23,8 +23,9 @@
 .result ul, .approval ul, .directoryListing { display: grid; padding: 0; margin: 0; list-style: none; }
 .directoryListing { color: var(--ss-muted); overflow-wrap: anywhere; }
 .result li > span { display: block; color: var(--ss-muted); }
-.result code, .approval code { overflow-wrap: anywhere; }
+.result code, .approval code { overflow-wrap: anywhere; font-size: inherit; }
 .result pre {
+  font-size: inherit;
   margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
   border-radius: 8px; background: var(--ss-panel-2);
 }
@@ -68,7 +69,7 @@
   justify-content: flex-start;
   white-space: nowrap;
   min-height: 28px; padding: 3px var(--approval-inset); gap: 6px;
-  font-size: var(--editor-chat-font-size, 14px);
+  font-size: var(--chat-message-font-size, 14px);
   line-height: 16px;
   border: 0;
   border-radius: 0;
@@ -105,7 +106,7 @@
   width: var(--approval-open-width);
   max-height: min(290px, calc(100vh - 130px));
   overflow: auto;
-  font-size: var(--editor-chat-font-size, 14px);
+  font-size: var(--chat-message-font-size, 14px);
   line-height: 20px;
 }
 .approvalRow {
@@ -126,16 +127,14 @@
 .approvalStatus[data-status="A"] { color: var(--ss-green); }
 .approvalStatus[data-status="D"] { color: var(--ss-red); }
 .approvalPath { color: var(--ss-text); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.waiting { width: fit-content; max-width: 100%; font-size: 13px; color: var(--ss-muted); }
+.waiting { width: fit-content; max-width: 100%; font-size: var(--chat-message-font-size, 14px); color: var(--ss-muted); }
 .workBody > .waiting { margin: 0; font-size: inherit; }
-[data-editor-chat="true"] .activity { font-size: var(--editor-chat-font-size); }
-[data-editor-chat="true"] .approvalActions button {
+.approvalActions button {
   --ss-control-height-sm: 26px;
-  font-size: var(--editor-chat-font-size);
+  font-size: var(--chat-message-font-size, 14px);
   line-height: 16px;
   padding: 4px 8px;
 }
-[data-editor-chat="true"] .waiting { font-size: var(--editor-chat-font-size); }
 /* Match V1's moving text highlight, rather than pulsing the entire label. */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .waiting,

@@ -2,15 +2,20 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 36px 28px 48px;
+  padding: 24px 24px 32px;
+  --ss-font-size-body: 14px;
+  --ss-font-size-control: 14px;
+  --ss-control-height-sm: 26px;
+  --ss-control-height-md: 32px;
 }
 .navigationTitle {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 8px;
+  padding: 8px;
+  font-size: 14px;
   font-weight: var(--ss-weight-strong);
 }
 @media (max-width: 600px) {
-  .content { padding: 20px 16px 32px; }
+  .content { padding: 16px 16px 24px; }
 }

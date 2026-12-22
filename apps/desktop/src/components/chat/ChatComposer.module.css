@@ -1,8 +1,8 @@
 .composer {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 5px;
+  padding: 7px 9px;
   background: var(--ss-panel);
   border: 1px solid var(--ss-line);
   border-radius: var(--ss-card-radius);
@@ -14,14 +14,14 @@
   --ss-field-focus: transparent;
   --ss-focus-surface: transparent;
   display: block;
-  min-height: 32px;
+  min-height: 30px;
   max-height: min(200px, 30vh);
-  padding: 4px;
+  padding: 3px 4px;
   border: 0;
   background: transparent;
   box-shadow: none;
   resize: none;
-  font-size: var(--ss-font-size-body);
+  font-size: var(--editor-chat-font-size, 14px);
   line-height: 24px;
 }
 
@@ -39,6 +39,8 @@
 .toolbar button {
   --ss-field-shadow: none;
 }
+
+.toolbar button[aria-label="Send message"] { --ss-control-height-md: 32px; }
 
 .leftControls { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .leftControls > div { width: auto; }
@@ -75,18 +77,6 @@
   stroke-linejoin: round;
 }
 
-[data-editor-chat="true"] .composer {
-  gap: 5px;
-  padding: 7px 9px;
-}
-
-[data-editor-chat="true"] .composer .prompt {
-  min-height: 30px;
-  padding-block: 3px;
-  font-size: var(--editor-chat-font-size);
-  line-height: 24px;
-}
-
 [data-editor-chat="true"] .toolbar button {
   --ss-control-height-md: 32px;
 }
@@ -105,10 +95,4 @@
   box-sizing: border-box;
   min-height: 28px;
   padding: 5px 8px;
-}
-
-@media (max-width: 400px) {
-  .composer {
-    padding: 8px;
-  }
 }

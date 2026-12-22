@@ -6,8 +6,8 @@
   --ss-hover: var(--workspace-sidebar-raised);
   --ss-field-focus: var(--workspace-sidebar-raised);
   --ss-field-hover-shadow: none;
-  height: 44px;
-  border-radius: 12px;
+  height: 36px;
+  border-radius: 10px;
   background: var(--workspace-sidebar-raised);
   box-shadow: none;
 }
@@ -21,11 +21,11 @@
 }
 
 .projectRow {
-  --ss-control-radius: 12px;
+  --ss-control-radius: 10px;
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .projectSelector {
@@ -35,8 +35,8 @@
 
 .projectSelector button {
   width: 100%;
-  min-height: 44px;
-  border-radius: 12px;
+  min-height: 36px;
+  border-radius: 10px;
   font-weight: var(--ss-weight-strong);
   color: var(--ss-text);
 }
@@ -58,7 +58,7 @@
 }
 
 .footer {
-  padding-bottom: 20px;
+  padding-bottom: 12px;
 }
 
 .footer [data-sidebar-item] {

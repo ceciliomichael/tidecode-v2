@@ -740,6 +740,71 @@ app.whenReady().then(async () => {
     await loaded
     await wait(500)
     if (process.argv.includes('--chat-activity-only')) {
+      await click('Settings')
+      await until("!!document.querySelector('[aria-label=\"Settings content\"]')", 'Settings opens')
+      assert.ok(await js(`(() => {
+        const back = [...document.querySelectorAll('[data-sidebar-item]')].find(item => item.textContent.trim() === 'Back to app')
+        const general = [...document.querySelectorAll('[data-sidebar-item]')].find(item => item.textContent.startsWith('General'))
+        return [back, general].every(el => el && getComputedStyle(el).fontSize === '14px') &&
+          Math.abs(back.getBoundingClientRect().height - 36) < 1 && general.getBoundingClientRect().height <= 48
+      })()`), 'Settings navigation uses the compact sidebar scale')
+      const settingsGeometry = () => js(`(() => {
+        const main = document.querySelector('[aria-label="Settings content"]')
+        const section = main.querySelector('section')
+        const h2 = section.querySelector('h2'), h3 = section.querySelector('h3'), desc = section.querySelector('p')
+        const tab = [...main.querySelectorAll('button')].find(el => el.textContent.trim() === 'Light')
+        const language = main.querySelector('button[aria-label="Language"]')
+        return {
+          fonts: [h2, h3, desc, tab].map(el => getComputedStyle(el).fontSize),
+          tabHeight: tab.getBoundingClientRect().height, languageHeight: language.getBoundingClientRect().height,
+          fit: main.scrollWidth <= main.clientWidth + 1
+        }
+      })()`)
+      const settingsScale = await settingsGeometry()
+      assert.deepEqual(settingsScale.fonts, ['17px', '14px', '13px', '14px'])
+      assert.ok(settingsScale.tabHeight >= 26 && settingsScale.tabHeight <= 28 && settingsScale.languageHeight >= 32 && settingsScale.languageHeight <= 34 && settingsScale.fit, 'Settings controls use compact consistent geometry')
+      const appearanceBefore = await js("JSON.parse(localStorage.getItem('tidecode.app-settings.v1') || '{}').appearance || 'system'")
+      for (const theme of ['Dark', 'Light']) {
+        await clickText('[aria-label="Settings content"] button', theme)
+        assert.equal(await js("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).appearance"), theme.toLowerCase())
+        assert.deepEqual(await settingsGeometry(), settingsScale, 'Settings scale is stable across themes')
+      }
+      await clickText('[aria-label="Settings content"] button', appearanceBefore[0].toUpperCase() + appearanceBefore.slice(1))
+      win.setSize(900, 800)
+      await until('innerWidth < 1000', 'Narrow Settings viewport')
+      assert.ok((await settingsGeometry()).fit, 'Narrow Settings does not overflow horizontally')
+      win.setSize(1280, 800)
+      await until('innerWidth > 1000', 'Restore workspace viewport')
+      await clickText('button', 'Back to app')
+      assert.ok(await js(`(() => {
+        const search = document.querySelector('[aria-label="Search threads and projects"]')
+        const project = document.querySelector('button[aria-label^="Projects ("]')
+        const settings = [...document.querySelectorAll('[data-sidebar-item]')].find(item => item.textContent.trim() === 'Settings')
+        return [search, project, settings].every(el => el && getComputedStyle(el).fontSize === '14px' && Math.abs(el.getBoundingClientRect().height - 36) < 1)
+      })()`), 'Chat sidebar search, project selector and Settings row match the compact scale')
+      const chatHeaderGeometry = () => js(`(() => {
+        const header = document.querySelector('[class*=chatWorkspaceHeader] header').getBoundingClientRect()
+        const toggle = document.querySelector('button[aria-label="Collapse sidebar"],button[aria-label="Open sidebar"]')
+        const newChat = document.querySelector('button[aria-label="New chat"]')
+        const headerStyle = getComputedStyle(document.querySelector('[class*=chatWorkspaceHeader] header'))
+        const contentCenter = (header.top + parseFloat(headerStyle.borderTopWidth) + header.bottom - parseFloat(headerStyle.borderBottomWidth)) / 2
+        const center = el => { const r = el.getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - contentCenter) }
+        const node = document.querySelector('[class*=chatWorkspaceHeader] header')
+        const prompt = document.querySelector('textarea[aria-label=Message]')
+        const composer = getComputedStyle(prompt.closest('form'))
+        return { height: header.height, centers: [center(toggle), center(newChat)], send: document.querySelector('button[aria-label="Send message"]').getBoundingClientRect().height,
+          titleInset: getComputedStyle(node).paddingLeft, composer: [composer.paddingTop, composer.paddingLeft, composer.rowGap, getComputedStyle(prompt).fontSize, getComputedStyle(prompt).paddingTop] }
+      })()`)
+      const openHeader = await chatHeaderGeometry()
+      assert.deepEqual(openHeader.composer, ['7px', '9px', '5px', '14px', '3px'], 'Standalone composer matches Editor padding and text scale')
+      assert.equal(openHeader.titleInset, '24px', 'Expanded Chat header title has breathing room')
+      assert.ok(openHeader.height === 40 && openHeader.centers.every(delta => delta <= 0.5) && openHeader.send === 32, 'Chat header and send button have the compact scale: ' + JSON.stringify(openHeader))
+      await click('Collapse sidebar')
+      await until("!!document.querySelector('button[aria-label=\"Open sidebar\"]')", 'Sidebar closes')
+      const closedHeader = await chatHeaderGeometry()
+      assert.ok(closedHeader.height === 40 && closedHeader.centers.every(delta => delta <= 0.5), 'Both floating buttons remain vertically centered when sidebar is closed: ' + JSON.stringify(closedHeader))
+      await click('Open sidebar')
+      await until("!!document.querySelector('button[aria-label=\"Collapse sidebar\"]')", 'Sidebar reopens')
       const region = '[aria-label="Conversation"]'
       const latest = label => `[...document.querySelectorAll('${region} article[aria-label="Assistant"] ${label}')].at(-1)`
       const send = async text => { await type('Message', text); await click('Send message') }
@@ -819,6 +884,10 @@ app.whenReady().then(async () => {
       })()`)
       assert.ok(manualWidth > 35 && manualWidth < 95, 'Manual is compact and flat with a paperclip to its left')
       await send('Review the sample actions')
+      assert.ok(await js(`(() => {
+        const row = document.querySelector('[aria-label="Conversation history"] [data-sidebar-item]')
+        return row && getComputedStyle(row).fontSize === '14px' && Math.abs(row.closest('[data-pinned]').getBoundingClientRect().height - 36) < 1
+      })()`), 'Chat thread rows match the compact sidebar scale')
       await until(`document.querySelector('${region}')?.textContent.includes('Working on it')`, 'The mock starts directly with the waiting splash')
       const splashPosition = await js(`document.querySelector('${lastAssistant} [role=status]').getBoundingClientRect().toJSON()`)
       await until(`(() => { const label = document.querySelector('button[data-running=true] > span'); return label?.textContent === 'Thinking' && getComputedStyle(label).animationDuration === '2s' && getComputedStyle(label).backgroundClip === 'text' })()`, 'Thinking uses the V1 text shimmer')
@@ -965,8 +1034,17 @@ app.whenReady().then(async () => {
           callout.querySelector('strong')?.textContent.trim() === title &&
           getComputedStyle(callout).boxShadow === 'none' && !!callout.querySelector('svg')))
       })()`), 'Markdown Note and Warning are flat and retain their icons')
-      assert.ok(await js(`!!document.querySelector('${region} [data-size=lg][data-variant=default]')`),
-        'Standalone Chat keeps its original reading density')
+      assert.ok(await js(`(() => {
+        const markdown = document.querySelector('${region} [data-size=md][data-variant=default]')
+        const activity = document.querySelector('${region} [aria-label="Mock agent activity"] button')
+        const table = markdown.querySelector('th')
+        const badge = [...markdown.querySelectorAll('span[data-variant=soft]')].find(el => el.textContent.trim() === 'Ready')
+        const callout = markdown.querySelector('[role=note]')
+        const code = markdown.querySelector('[data-code-block] [data-language-icon]')?.parentElement
+        const prose = markdown.querySelector('p')
+        return [markdown, activity, table, badge, callout, code, prose].every(el => el && getComputedStyle(el).fontSize === '14px') &&
+          code.getBoundingClientRect().height === 32
+      })()`), 'Standalone Chat text, activity and Markdown components share the 14px scale')
       await wait(350)
       await js(`document.querySelector('${region}').scrollTop = 80`)
       await until(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Jump to latest')`, 'Scrolling up disengages follow mode')

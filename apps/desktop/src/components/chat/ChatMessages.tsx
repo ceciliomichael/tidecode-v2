@@ -31,8 +31,8 @@ const streamedIntro = [
 
 function AssistantBody({ message, compact }: { message: ChatMessage; compact: boolean }) {
   return <DiagramGallery>
-    <Markdown content={message.text} size={compact ? 'md' : 'lg'} variant={compact ? 'compact' : 'default'}
-      className={compact ? styles.editorProse : undefined}
+    <Markdown content={message.text} size="md" variant={compact ? 'compact' : 'default'}
+      className={styles.chatProse}
       codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
     {message.fileDiffs && <FileDiffPreview files={message.fileDiffs} />}
   </DiagramGallery>
