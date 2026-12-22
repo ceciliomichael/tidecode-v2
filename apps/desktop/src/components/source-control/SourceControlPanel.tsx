@@ -207,8 +207,8 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
           </span>
         </button>
         <button type="button" className={styles.textAction} disabled={busy || repo?.limited} onClick={() => toggleStage(listed, !isStaged)}>{bulkLabel}</button>
-        {!isStaged && <Action label="Discard working changes" className={styles.bulkDiscard} wideHint disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
-          onClick={() => void reviewDiscard(listed)}><Undo2 size={13} /></Action>}
+        {!isStaged && <button type="button" className={styles.textAction} disabled={busy || repo?.limited || listed.every(file => file.status === 'U')}
+          onClick={() => void reviewDiscard(listed)}>Discard all</button>}
       </div>
       <div id={listId} hidden={!open}>
         {listed.map(file => <FileRow key={file.path} file={file} open={() => openDiff({ kind: isStaged ? 'staged' : 'unstaged', path: file.path })} actions={

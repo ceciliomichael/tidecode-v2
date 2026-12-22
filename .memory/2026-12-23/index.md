@@ -35,3 +35,6 @@
 
 - Last Source Control polish: the five History header actions prefer upward tooltips in both views (Fetch, Pull, Push, Refresh and Go to HEAD). File-row tooltips keep their existing side placement; the standard collision fallback remains. Added measured Windows hover assertions.
   Production build and full targeted Windows Source Control regression passed, including measured upward placement in Chat and Editor. Committed locally; no push.
+
+- Replaced the Changes header's bulk discard glyph with plain text 'Discard all', reusing the exact Stage all style and no tooltip. Kept guarded confirmation and per-file discard icons intact.
+  Production build and targeted Windows Source Control regression passed; committed locally.

@@ -3438,9 +3438,10 @@ app.whenReady().then(async () => {
       }
       await assertActionTooltipBeside('Unstage src/main.ts')
       assert.ok(await js(`[...document.querySelectorAll('${panel} button')].filter(button =>
-        ['Stage all', 'Unstage all'].includes(button.textContent.trim())
+        ['Stage all', 'Unstage all', 'Discard all'].includes(button.textContent.trim())
       ).every(button => !button.closest('[data-ss-tooltip-trigger]') && !button.hasAttribute('title'))`),
-      'Bulk Stage and Unstage are plain text buttons without tooltips')
+      'Bulk Stage, Unstage and Discard are plain text buttons without tooltips')
+      assert.ok(await js(`(() => {const buttons=[...document.querySelectorAll('${panel} button')], stage=buttons.find(b=>b.textContent.trim()==='Stage all'), discard=buttons.find(b=>b.textContent.trim()==='Discard all'); return !!stage && !!discard && stage.className===discard.className && Math.abs(stage.getBoundingClientRect().height-discard.getBoundingClientRect().height)<1})()`), 'Discard all matches Stage all styling')
       const commitButton = panel + ' button'
       assert.ok(await js("Array.from(document.querySelectorAll(" + JSON.stringify(commitButton) + ")).find(b => b.textContent.trim() === 'Commit').disabled"))
       await type('Commit message', 'Save staged fixture')
@@ -3448,7 +3449,7 @@ app.whenReady().then(async () => {
       await until("document.querySelector('[data-source-commit][data-head]')?.textContent.includes('Save staged fixture')", 'Commit appears in real history')
       assert.equal(git(repo, 'show', 'HEAD:src/main.ts'), 'staged change')
       assert.equal(readFileSync(file, 'utf8'), 'outside edit after review\n')
-      for (const label of ['Discard working changes', 'Discard src/main.ts']) {
+      for (const label of ['Discard src/main.ts']) {
         assert.ok(await js(`(() => {
           const discard = document.querySelector('button[aria-label="${label}"]')
           const row = discard.closest('[data-ss-tooltip-trigger]').parentElement
@@ -3457,14 +3458,13 @@ app.whenReady().then(async () => {
           const glyph = svg.getBBox()
           const visibleCenter = new DOMPoint(glyph.x + glyph.width / 2, glyph.y + glyph.height / 2)
             .matrixTransform(svg.getScreenCTM())
-          const lift = discard.getAttribute('aria-label') === 'Discard working changes' ? 0.75 : 0
-          return Math.abs((bounds.top + bounds.bottom) / 2 - lift - visibleCenter.y) <= 0.5
+          return Math.abs((bounds.top + bounds.bottom) / 2 - visibleCenter.y) <= 0.5
         })()`), label + ' icon is centered in its row')
       }
       const beforeBulkDiscard = git(repo, 'status', '--porcelain')
       const beforeBulkFile = readFileSync(file, 'utf8')
-      for (const label of ['Discard working changes', 'Discard src/main.ts', 'Stage src/main.ts']) await assertActionTooltipBeside(label)
-      await click('Discard working changes')
+      for (const label of ['Discard src/main.ts', 'Stage src/main.ts']) await assertActionTooltipBeside(label)
+      await clickText(commitButton, 'Discard all')
       await until("document.querySelector('dialog[open]')?.textContent.includes('Discard working changes?')",
         'Bulk Discard Working Changes asks for confirmation')
       assert.ok(await js(`(() => {

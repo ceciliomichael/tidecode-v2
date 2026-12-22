@@ -99,8 +99,6 @@
   border-block-start-color: var(--ss-line);
 }
 .fileHeading { align-self: stretch; padding-inline-end: 0; }
-/* The centered hover square rasterizes a pixel low at fractional Windows scaling. */
-.bulkDiscard { translate: 0 -0.75px; }
 .textAction {
   padding: 4px;
   background: transparent;
