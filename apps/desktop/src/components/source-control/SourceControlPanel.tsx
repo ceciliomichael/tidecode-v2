@@ -69,6 +69,11 @@ function CommitHistoryTooltip({ commit, fileCount }: { commit: GitCommit; fileCo
   </div>
 }
 
+export interface HistoryDiffLabel {
+  beforePath: string
+  beforeCommit?: string
+}
+
 interface Props {
   reader?: ProjectGitReader
   quietInitialRead?: boolean
@@ -76,7 +81,7 @@ interface Props {
   hasDraft?: (paths?: readonly string[]) => boolean
   onFilesChanged?: (paths?: string[]) => void
   onBranchRead?: (id: string, name: string | null) => void
-  onOpenDiff?: (request: GitDiffRequest) => void
+  onOpenDiff?: (request: GitDiffRequest, historyLabel?: HistoryDiffLabel) => void
   onClose?: () => void
 }
 
@@ -104,8 +109,8 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
   const unstagedFiles = repo?.unstaged ?? []
   const clean = !!repo && !repo.limited && !error && !stagedFiles.length && !unstagedFiles.length
 
-  function openDiff(request: GitDiffRequest) {
-    if (onOpenDiff) onOpenDiff(request)
+  function openDiff(request: GitDiffRequest, historyLabel?: HistoryDiffLabel) {
+    if (onOpenDiff) onOpenDiff(request, historyLabel)
     else setPreview(request)
   }
 
@@ -287,7 +292,9 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
               {open && <div className={styles.details} aria-busy={!details} style={{ '--history-file-indent': Math.max(24, outgoing.length * laneWidth + 20) + 'px' } as CSSProperties}>
                 <span className={styles.continuation}><SourceControlLaneContinuation lanes={outgoing} /></span>
                 {details?.ok ? details.value.map(file => <FileRow key={file.path} file={file}
-                  open={() => openDiff({ kind: 'commit', commit: commit.id, path: file.path })} />)
+                  open={() => openDiff({ kind: 'commit', commit: commit.id, path: file.path }, {
+                    beforePath: file.previousPath ?? file.path, beforeCommit: commit.parents[0],
+                  })} />)
                   : details && <p className={styles.clean} role="alert">{details.message}</p>}
               </div>}
             </div>

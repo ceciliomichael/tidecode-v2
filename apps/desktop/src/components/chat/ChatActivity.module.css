@@ -1,0 +1,157 @@
+.activity { --activity-gap: 6px; margin-block: 4px 6px; font-size: 13px; line-height: 20px; }
+.disclosure { min-width: 0; }
+.trigger {
+  display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; white-space: nowrap;
+  padding: 0; min-height: 20px; border: 0; background: none; color: var(--ss-muted);
+  font: inherit; text-align: start; cursor: pointer; border-radius: 4px;
+}
+.rejectedLabel { display: flex; min-width: 0; }
+.toolName { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rejectedStatus { flex: none; white-space: pre; }
+.addedCount, .removedCount { flex: none; font-variant-numeric: tabular-nums; }
+.addedCount { color: var(--ss-green); }
+.removedCount { color: var(--ss-red); }
+.trigger:hover, .trigger:focus-visible { color: var(--ss-text); }
+.trigger:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: 3px; }
+.trigger svg { flex: none; transition: rotate 140ms ease; }
+.trigger[aria-expanded="true"] svg { rotate: 90deg; }
+.body { margin-block-start: var(--activity-gap); }
+.workBody, .toolRows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--activity-gap); }
+.workBody { padding-inline-start: 6px; opacity: .9; }
+.summary, .result p, .approval p { margin: 0; color: var(--ss-muted); }
+.result { display: grid; }
+.result ul, .approval ul, .directoryListing { display: grid; padding: 0; margin: 0; list-style: none; }
+.directoryListing { color: var(--ss-muted); overflow-wrap: anywhere; }
+.result li > span { display: block; color: var(--ss-muted); }
+.result code, .approval code { overflow-wrap: anywhere; }
+.result pre {
+  margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+  border-radius: 8px; background: var(--ss-panel-2);
+}
+.diff { border: 1px solid var(--ss-line); border-radius: var(--ss-card-radius); overflow: hidden; }
+.approvalActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px calc(var(--approval-inset) + 1px) var(--approval-inset); }
+.approvalActions button { --ss-field-shadow: none; --ss-hover-shadow: none; }
+@property --approval-open-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+.approvalDock {
+  --approval-open-progress: 0;
+  --approval-open-width: var(--chat-composer-width);
+  --approval-row-height: 30px;
+  --approval-inset: 10px;
+  --approval-ease: cubic-bezier(.22, .72, .24, 1);
+  position: absolute;
+  z-index: 3;
+  inset-block-end: 10px;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  /* Animate only the open fraction; responsive width follows resize immediately. */
+  width: calc(var(--approval-closed-width, 0px) + (var(--approval-open-width) - var(--approval-closed-width, 0px)) * var(--approval-open-progress));
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--ss-line);
+  border-radius: 10px;
+  background: var(--ss-panel);
+  transition: --approval-open-progress 260ms var(--approval-ease), border-radius 260ms var(--approval-ease);
+}
+.approvalDock[data-expanded="true"] {
+  --approval-open-progress: 1;
+  border-radius: var(--ss-card-radius);
+}
+.approvalTrigger.approvalTrigger {
+  flex: none;
+  justify-content: flex-start;
+  white-space: nowrap;
+  min-height: 28px; padding: 3px var(--approval-inset); gap: 6px;
+  font-size: var(--editor-chat-font-size, 14px);
+  line-height: 16px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transition: margin-block-start 260ms var(--approval-ease);
+}
+.approvalTrigger.approvalTrigger:hover { background: transparent; box-shadow: none; }
+.approvalTrigger.approvalTrigger:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: -2px; }
+.approvalDock[data-expanded="true"] .approvalTrigger {
+  min-height: var(--approval-row-height);
+  margin-block-start: 4px;
+  pointer-events: none;
+}
+.approvalDot { width: 7px; height: 7px; border-radius: 50%; background: var(--ss-amber); flex: none; }
+.approvalCount.approvalCount { flex: none; padding: 1px 5px; font-size: 12px; line-height: 16px; }
+.approvalDetails {
+  position: relative;
+  height: calc(var(--approval-content-height, 0px) * var(--approval-open-progress));
+  overflow: visible clip;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+.approvalDock[data-expanded="true"] .approvalDetails {
+  opacity: 1;
+  transition: opacity 150ms ease 65ms;
+}
+.approvalDetails .approval {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 0;
+  translate: -50% 0;
+  box-sizing: border-box;
+  /* Let the row paint overlap the border edge; the dock itself clips it. */
+  width: var(--approval-open-width);
+  max-height: min(290px, calc(100vh - 130px));
+  overflow: auto;
+  font-size: var(--editor-chat-font-size, 14px);
+  line-height: 20px;
+}
+.approvalRow {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: 16px minmax(0, 1fr) 1em;
+  align-items: start;
+  gap: 8px;
+  min-height: var(--approval-row-height);
+  box-sizing: border-box;
+  padding: 5px calc(var(--approval-inset) + 1px);
+}
+.approvalChanges > li:hover { background: var(--ss-hover); }
+.approvalChanges svg { margin-top: 3px; }
+.approvalStatus { text-align: center; font-size: 10px; font-weight: 700; }
+.approvalStatus[data-status="M"] { color: var(--ss-amber); }
+.approvalStatus[data-status="A"] { color: var(--ss-green); }
+.approvalStatus[data-status="D"] { color: var(--ss-red); }
+.approvalPath { color: var(--ss-text); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.waiting { width: fit-content; max-width: 100%; font-size: 13px; color: var(--ss-muted); }
+.workBody > .waiting { margin: 0; font-size: inherit; }
+[data-editor-chat="true"] .activity { font-size: var(--editor-chat-font-size); }
+[data-editor-chat="true"] .approvalActions button {
+  --ss-control-height-sm: 26px;
+  font-size: var(--editor-chat-font-size);
+  line-height: 16px;
+  padding: 4px 8px;
+}
+[data-editor-chat="true"] .waiting { font-size: var(--editor-chat-font-size); }
+/* Match V1's moving text highlight, rather than pulsing the entire label. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .waiting,
+  .trigger[data-running="true"]:not(:hover):not(:focus-visible) > span {
+    background: linear-gradient(90deg, var(--ss-muted) 0%, var(--ss-muted) 40%, var(--ss-text) 50%, var(--ss-muted) 60%, var(--ss-muted) 100%);
+    background-size: 300% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: wave-shine 2s linear infinite;
+  }
+}
+@keyframes wave-shine {
+  from { background-position: 200% 0; }
+  to { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trigger svg { transition: none; }
+  .approvalDock, .approvalTrigger.approvalTrigger, .approvalDock[data-expanded] .approvalDetails { transition: none; }
+}

@@ -739,6 +739,411 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--chat-activity-only')) {
+      const region = '[aria-label="Conversation"]'
+      const latest = label => `[...document.querySelectorAll('${region} article[aria-label="Assistant"] ${label}')].at(-1)`
+      const send = async text => { await type('Message', text); await click('Send message') }
+      const lastAssistant = region + ' article[aria-label="Assistant"]:last-of-type'
+      const checkNoToolSummary = async () => {
+        assert.ok(await js('!document.querySelector(' + JSON.stringify(lastAssistant) + ')?.textContent.includes("Explored 3 project items")'), 'Tool rows have no redundant summary')
+      }
+      const worked = lastAssistant + ' [aria-label="Mock agent activity"] > div > button'
+      const queryWorked = 'document.querySelector(' + JSON.stringify(worked) + ')'
+      const openWorked = async () => {
+        await until(queryWorked + '?.textContent.startsWith("Worked for ")', 'Completed activity collapses below Worked for')
+        assert.equal(await js(queryWorked + '.getAttribute("aria-expanded")'), 'false')
+        assert.equal(await js('!!(' + latest('[data-worked-steps]') + ') && document.querySelector(' +
+          JSON.stringify(lastAssistant + ' [data-worked-steps]') + ') !== null'), false)
+        await clickText(worked, await js(queryWorked + '.textContent.trim()'))
+      }
+      const initialLookup = '[data-approval-dock][data-expanded=true] [aria-label="Mock approval request"]'
+      const reviewButton = `document.querySelector('button[aria-label="Approvals needed"]')`
+      const openReview = async () => {
+        await until(`!!document.querySelector('${initialLookup}')`, 'Approval automatically expands without hovering')
+        await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Automatic opening settles')
+        await js(`(${reviewButton}).focus()`)
+        await js(`(${reviewButton}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`)
+        await until(`(${reviewButton}).getAttribute('aria-expanded') === 'false'`, 'Escape collapses but does not decide approval')
+        await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Collapse settles')
+        assert.equal(await js(`(${reviewButton}).textContent.trim()`), 'Approvals needed', 'The collapsed request has no count badge')
+        await js("document.querySelector('textarea[aria-label=Message]').focus()")
+        const r = await js(`(${reviewButton}).getBoundingClientRect().toJSON()`)
+        const collapsed = await js(`document.querySelector('[data-approval-dock]').getBoundingClientRect().toJSON()`)
+        const rightPadding = await js(`(() => {
+          const button = ${reviewButton}
+          const label = button.querySelector('span:not([aria-hidden])')
+          const box = button.getBoundingClientRect()
+          return [button.firstElementChild.getBoundingClientRect().left - box.left, box.right - label.getBoundingClientRect().right]
+        })()`)
+        assert.ok(rightPadding.every(padding => padding >= 9) && Math.abs(rightPadding[0] - rightPadding[1]) < 1,
+          `Collapsed approval label needs equal side padding (got ${rightPadding.join(', ')}px)`)
+        await mouse('mouseMoved', r.left + r.width / 2, r.top - 20)
+        await mouse('mouseMoved', r.left + r.width / 2, r.top + r.height / 2)
+        const frames = await js(`new Promise(resolve => {
+          const dock = document.querySelector('[data-approval-dock]')
+          const details = dock.querySelector('[aria-label="Mock approval request"]')
+          const frames = []
+          const sample = () => {
+            const box = dock.getBoundingClientRect()
+            frames.push([box.height, box.bottom, details.getBoundingClientRect().width])
+            if (frames.length < 20) requestAnimationFrame(sample)
+            else resolve(frames)
+          }
+          requestAnimationFrame(sample)
+        })`)
+        assert.ok(frames.every(([height, bottom, detailWidth], i) =>
+          Math.abs(bottom - collapsed.bottom) < 1 && Math.abs(detailWidth - frames[0][2]) < 1 &&
+          (i === 0 || height >= frames[i - 1][0] - 1)),
+        'The dock stays anchored and details do not reflow as height grows')
+        assert.ok(new Set(frames.map(([height]) => Math.round(height))).size >= 3,
+          'The approval tray grows through intermediate heights rather than jumping')
+        await until(`(() => {
+          const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
+          return !!document.querySelector('${initialLookup}') && Math.abs(dock.bottom - ${collapsed.bottom}) < 1 &&
+            dock.top < ${collapsed.top} - 40 && dock.left < ${collapsed.left} - 20 && dock.right > ${collapsed.right} + 20
+        })()`, 'The same approval surface grows left, right and up from its original bottom edge')
+        await until(`(() => {
+          const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
+          const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
+          return Math.abs(dock.left - composer.left) < 1 && Math.abs(dock.right - composer.right) < 1
+        })()`, 'Expanded approval tray aligns with both edges of the chat input')
+        return r
+      }
+      const approvalTrigger = 'button[aria-label="Approval mode"]'
+      const manualWidth = await js(`(() => {
+        const trigger = document.querySelector('${approvalTrigger}')
+        const clip = trigger.closest('form').querySelector('.lucide-paperclip')
+        const style = getComputedStyle(trigger)
+        return clip?.getBoundingClientRect().right < trigger.getBoundingClientRect().left &&
+          style.boxShadow === 'none' && style.borderTopWidth === '0px' ? trigger.getBoundingClientRect().width : 0
+      })()`)
+      assert.ok(manualWidth > 35 && manualWidth < 95, 'Manual is compact and flat with a paperclip to its left')
+      await send('Review the sample actions')
+      await until(`document.querySelector('${region}')?.textContent.includes('Working on it')`, 'The mock starts directly with the waiting splash')
+      const splashPosition = await js(`document.querySelector('${lastAssistant} [role=status]').getBoundingClientRect().toJSON()`)
+      await until(`(() => { const label = document.querySelector('button[data-running=true] > span'); return label?.textContent === 'Thinking' && getComputedStyle(label).animationDuration === '2s' && getComputedStyle(label).backgroundClip === 'text' })()`, 'Thinking uses the V1 text shimmer')
+      const thinkingPosition = await js(`document.querySelector('${lastAssistant} button[data-running=true]').getBoundingClientRect().toJSON()`)
+      assert.ok(Math.abs(splashPosition.left - thinkingPosition.left) < 1 && Math.abs(splashPosition.top - thinkingPosition.top) < 1 && Math.abs(splashPosition.height - thinkingPosition.height) < 1, 'Working on it occupies the first activity row position')
+      await until(`document.querySelector('${region}')?.textContent.includes('Exploring')`, 'The mock progresses from thinking to tool exploration')
+      await until(`!!(${reviewButton}) && (${reviewButton}).getAttribute('aria-expanded') === 'false'`, 'The compact approval pill appears before expanding')
+      assert.ok(await js(`(() => {
+        const button = ${reviewButton}
+        const label = button.querySelector('span:not([aria-hidden])').getBoundingClientRect()
+        return button.textContent.trim() === 'Approvals needed' &&
+          button.getBoundingClientRect().right - label.right >= 9
+      })()`), 'The complete pill label fits before automatic expansion')
+      const automaticFrames = await js(`new Promise(resolve => {
+        const dock = document.querySelector('[data-approval-dock]')
+        const frames = []
+        const started = performance.now()
+        const sample = () => {
+          const r = dock.getBoundingClientRect()
+          frames.push([r.width, r.bottom])
+          if (performance.now() - started < 600) requestAnimationFrame(sample)
+          else resolve(frames)
+        }
+        sample()
+      })`)
+      assert.ok(automaticFrames.every(([width, bottom], i) =>
+        width >= automaticFrames[0][0] - 0.5 && Math.abs(bottom - automaticFrames[0][1]) < 1 &&
+        (i === 0 || width >= automaticFrames[i - 1][0] - 0.5)), 'Auto-open grows from the full pill without shrinking or shifting')
+      assert.ok(new Set(automaticFrames.map(([width]) => Math.round(width))).size >= 3, 'Auto-open uses intermediate widths')
+      await wait(2050)
+      assert.equal(await js(`document.querySelector('${lastAssistant} [data-awaiting-approval]')?.textContent.trim()`), 'Waiting for approval')
+      assert.ok(await js(`(() => { const waiting = document.querySelector('[data-awaiting-approval]'); const style = getComputedStyle(waiting); return !waiting.children.length && style.animationDuration === '2s' && style.animationIterationCount === 'infinite' && style.backgroundClip === 'text' && style.backgroundSize === '300% 100%' })()`), 'Waiting for approval shimmers without a dot')
+      assert.ok(await js(`!document.querySelector('${lastAssistant} [data-streaming]') && !document.querySelector('${lastAssistant} [data-variant=default]')`),
+        'Pending approval prevents the next assistant reply even past the normal streaming duration')
+      await until(`!!document.querySelector('${initialLookup}')`, 'Manual approval opens automatically while waiting')
+      assert.equal(await js(`(${reviewButton}).textContent.trim()`), 'Approvals needed3')
+      assert.ok(await js("!document.querySelector('[data-approval-dock]').contains(document.activeElement)"), 'Automatic opening does not steal keyboard focus')
+      await checkNoToolSummary()
+      await clickText(`${region} button`, 'Listed src/examples')
+      assert.deepEqual(await js(`(() => {
+        const contents = document.querySelector('${lastAssistant} [aria-label="Directory contents"]')
+        return [...contents.children].map(row => [row.textContent, row.childElementCount])
+      })()`), [['actionCustomizations.tsx', 0], ['example.ts', 0]], 'Directory listing is plain text with one entry per row')
+      await clickText(`${region} button`, 'Listed src/examples')
+      await clickText(`${region} button`, 'Read actionCustomizations.tsx · Lines 81–84')
+      assert.ok(await js(`(() => {
+        const trigger = [...document.querySelectorAll('${region} button')].find(el => el.textContent.trim() === 'Read actionCustomizations.tsx · Lines 81–84')
+        const body = document.getElementById(trigger.getAttribute('aria-controls'))
+        return getComputedStyle(body).borderInlineStartWidth === '0px' &&
+          getComputedStyle(body).paddingInlineStart === '0px' &&
+          getComputedStyle(body).marginBlockStart === '6px' && getComputedStyle(trigger.parentElement.parentElement).rowGap === '6px' &&
+          Math.abs(body.getBoundingClientRect().top - trigger.getBoundingClientRect().bottom - 6) < 1 &&
+          Math.abs(body.getBoundingClientRect().left - trigger.getBoundingClientRect().left) < 1
+      })()`), 'Expanded activity uses V1’s six-pixel gap without a guide')
+      assert.equal(await js(`(() => { const button = [...document.querySelectorAll('${region} button')].find(el => el.textContent.trim() === 'Read actionCustomizations.tsx · Lines 81–84'); return document.getElementById(button.getAttribute('aria-controls')).textContent })()`), "  const [fullWidth, setFullWidth] = useState(true)\n  const [disabled, setDisabled] = useState(false)\n\n  const actionLabel = `Full width`", 'Read result contains only the exact raw text in the reported line range')
+      assert.ok(await js(`![...document.querySelectorAll('${lastAssistant} button')].some(button => /^(Edit|Edited|Write|Delete) /.test(button.textContent.trim()))`),
+        'Pending manual approval does not render mutation results')
+      const firstReview = await openReview()
+      assert.ok(await js(`(() => {
+        const details = document.querySelector('${initialLookup}')
+        return details.getBoundingClientRect().top < ${firstReview.top} &&
+          [...details.querySelectorAll('[data-status]')].map(el => el.textContent).join(',') === 'M,A,D' &&
+          parseFloat(getComputedStyle(${reviewButton}).borderBottomWidth) === 0 &&
+          Math.abs((${reviewButton}).getBoundingClientRect().height - details.querySelector('[data-change]').getBoundingClientRect().height) < 1 &&
+          !details.textContent.includes('Including contents') && details.textContent.includes('examples/obsolete/') &&
+          [...details.querySelectorAll('[data-change]')].every(row => parseFloat(getComputedStyle(row).borderTopWidth) === 0) &&
+          (${reviewButton}).textContent.includes('3') &&
+          getComputedStyle(${reviewButton}).pointerEvents === 'none' &&
+          !(${reviewButton}).querySelector('.lucide-chevron-down')
+      })()`), 'The reference layout has a count and separate Edit, Create, and Delete rows')
+      await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval opening animation has settled')
+      assert.ok(await js(`(() => {
+        const dock = document.querySelector('[data-approval-dock]')
+        const header = ${reviewButton}
+        const panel = document.querySelector('${initialLookup}')
+        const [deny, approve] = panel.querySelectorAll('button')
+        const inner = dock.getBoundingClientRect()
+        const border = parseFloat(getComputedStyle(dock).borderTopWidth)
+        const badge = header.lastElementChild.getBoundingClientRect()
+        const left = deny.getBoundingClientRect(), right = approve.getBoundingClientRect()
+        const insets = [badge.top - inner.top - border, inner.bottom - left.bottom - border,
+          left.left - inner.left - border, inner.right - right.right - border]
+        const heading = header.getBoundingClientRect()
+        const center = (heading.top + heading.bottom) / 2
+        const centered = [...header.children].every(child => {
+          const box = child.getBoundingClientRect()
+          return Math.abs((box.top + box.bottom) / 2 - center) < 1
+        })
+        return centered && insets.every(inset => Math.abs(inset - 10) < 1)
+      })()`), 'The expanded tray has equal ten-pixel content insets')
+      assert.ok(await js(`(() => {
+        const dock = document.querySelector('[data-approval-dock]')
+        const bounds = dock.getBoundingClientRect()
+        const style = getComputedStyle(dock)
+        return [...document.querySelectorAll('${initialLookup} [data-change]')].every(row => {
+          const box = row.getBoundingClientRect()
+          return box.left <= bounds.left + parseFloat(style.borderLeftWidth) - 0.1 &&
+            box.right >= bounds.right - parseFloat(style.borderRightWidth) + 0.1
+        })
+      })()`), 'Approval hover rows meet both inner borders without a subpixel gap')
+      for (const change of ['edit', 'create', 'delete']) {
+        const selector = initialLookup + ' [data-change="' + change + '"]'
+        const row = 'document.querySelector(' + JSON.stringify(selector) + ')'
+        const box = await js(row + '.getBoundingClientRect().toJSON()')
+        const x = Math.floor(box.right - 4), y = Math.floor(box.top + box.height / 2)
+        const hit = await js('document.elementFromPoint(' + x + ',' + y + ')?.outerHTML.slice(0, 180)')
+        assert.ok(await js(row + '.contains(document.elementFromPoint(' + x + ',' + y + '))'), change + ' right edge hits row: ' + hit)
+        await mouse('mouseMoved', x, y)
+        await mouse('mouseMoved', x - 1, y)
+        await until(row + '.matches(":hover")', 'Hover highlights the approval row')
+        assert.ok(await js('!' + row + '.querySelector("[data-ss-tooltip-trigger], [role=tooltip], [title]")'), 'Approval row has no tooltip: ' + change)
+        const left = Math.ceil(box.left + 2)
+        await mouse('mouseMoved', left, y)
+        assert.ok(await js('document.elementFromPoint(' + left + ',' + y + ')?.closest("[data-change]")?.matches(":hover")'), 'Hover stays active at the left edge: ' + change)
+      }
+      await clickText(`${initialLookup} button`, 'Deny')
+      await until(`!!document.querySelector('${lastAssistant} [data-streaming=true]')`, 'Deny lets the assistant resume without running rejected tools')
+      await openWorked()
+      await checkNoToolSummary()
+      assert.ok(await js(`!document.querySelector('${lastAssistant} [data-awaiting-approval]')`))
+      assert.equal(await js(`[...document.querySelectorAll('${lastAssistant} button')].filter(button => button.querySelector('[data-rejected-label]')).length`), 3)
+      assert.ok(await js(`(() => {
+        const steps = document.querySelector('${lastAssistant} [data-worked-steps]')
+        const previous = steps.style.inlineSize
+        steps.style.inlineSize = '220px'
+        const rows = [...steps.querySelectorAll('[data-activity-kind=change] > button')].map(item => item.getBoundingClientRect())
+        const heading = steps.querySelector('button').getBoundingClientRect()
+        const worked = steps.closest('[aria-label="Mock agent activity"]').querySelector('button').getBoundingClientRect()
+        const directRows = [...steps.children].map(item => item.getBoundingClientRect())
+        const matches = Math.abs(heading.top - worked.bottom - 6) < 1 &&
+          directRows.slice(1).every((row, index) => Math.abs(row.top - directRows[index].bottom - 6) < 1) &&
+          rows.length === 3 && rows.every((row, index) => Math.abs(row.height - heading.height) < 1 &&
+          (index === 0 || Math.abs(row.top - rows[index - 1].bottom - 6) < 1))
+        steps.style.inlineSize = previous
+        return matches
+      })()`), 'Rejected rows keep the same height and six-pixel tool spacing in a narrow panel')
+      await clickText(lastAssistant + ' button', 'Delete examples/obsolete — Rejected by user')
+      await until(`(${latest('[data-rejected-tool]')})?.textContent.includes('examples/obsolete/') && (${latest('[data-rejected-tool]')})?.textContent.includes('Not run.')`, 'Rejected tools retain a readable request, not a result')
+      assert.ok(await js(`!document.querySelector('${lastAssistant} [aria-label="Mock file changes"]') && !document.querySelector('${initialLookup}')`))
+      await until(`!!document.querySelector('${lastAssistant} [data-variant=default]')`, 'The Markdown demo still renders after denial')
+      assert.ok(await js(`(() => {
+        const callouts = [...document.querySelectorAll('${region} [role=note]')]
+        return ['Note', 'Warning'].every(title => callouts.some(callout =>
+          callout.querySelector('strong')?.textContent.trim() === title &&
+          getComputedStyle(callout).boxShadow === 'none' && !!callout.querySelector('svg')))
+      })()`), 'Markdown Note and Warning are flat and retain their icons')
+      assert.ok(await js(`!!document.querySelector('${region} [data-size=lg][data-variant=default]')`),
+        'Standalone Chat keeps its original reading density')
+      await wait(350)
+      await js(`document.querySelector('${region}').scrollTop = 80`)
+      await until(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Jump to latest')`, 'Scrolling up disengages follow mode')
+      const pausedTop = await js(`document.querySelector('${region}').scrollTop`)
+      await send('Show another example')
+      await until(`!!(${reviewButton})`, 'The next run reaches approval while reading older content')
+      assert.ok(await js(`!document.querySelector('${lastAssistant} [data-streaming]')`), 'The pending run has not started its reply')
+      assert.equal(await js(`document.querySelector('${region}').scrollTop`), pausedTop)
+      const secondReview = await openReview()
+      assert.ok(Math.abs(secondReview.bottom - firstReview.bottom) < 1, 'Approval stays docked while reading earlier messages')
+      assert.equal(await js(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Jump to latest')`), false,
+        'The approval takes the jump button spot while it is pending')
+      await clickText(`${initialLookup} button`, 'Approve')
+      await until(`!!document.querySelector('${lastAssistant} [data-streaming=true]')`, 'Approve starts the follow-up stream')
+      await clickText('button', 'Jump to latest')
+      await until(`(() => { const el = document.querySelector('${region}'); return el.scrollHeight - el.clientHeight - el.scrollTop <= 2 })()`,
+        'Jump to latest resumes following')
+      await openWorked()
+      await checkNoToolSummary()
+      assert.ok(await js(`[...document.querySelectorAll('${lastAssistant} [data-worked-steps] button')].some(button => button.textContent.trim() === 'Listed src/examples')`))
+      await clickText(lastAssistant + ' button', 'Edited actionCustomizations.tsx')
+      await until(`document.querySelector('${lastAssistant}')?.textContent.includes('Modified src/examples/actionCustomizations.tsx (mock).')`, 'Approve renders normal tool results')
+      assert.ok(await js(`!document.querySelector('${lastAssistant}')?.textContent.includes('Approved by you') && !document.querySelector('${lastAssistant} [data-rejected-tool]')`))
+      await selectView('Editor View', 'editor')
+      await js("document.documentElement.dataset.theme = 'dark'")
+      await until(`!!document.querySelector('${region} [data-variant=compact]')`, 'Editor chat uses compact Markdown')
+      assert.ok(await js(`(() => {
+        const markdown = document.querySelector('${region} [data-variant=compact]')
+        const cell = markdown.querySelector('th')
+        const badge = [...markdown.querySelectorAll('span[data-variant=soft]')].find(el => el.textContent.trim() === 'Ready')
+        const code = markdown.querySelector('[data-code-block] [data-language-icon]')?.parentElement
+        const diff = document.querySelector('${region} [aria-label="Mock file changes"] [data-diff-header]')
+        return [cell, badge, code, diff].every(el => el && getComputedStyle(el).fontSize === '14px') &&
+          cell.getBoundingClientRect().height <= 32 && badge.getBoundingClientRect().height <= 22 &&
+          Math.abs(code.getBoundingClientRect().height - 32) < 1 &&
+          Math.abs(diff.getBoundingClientRect().height - code.getBoundingClientRect().height) < 1
+      })()`), 'Editor Markdown tables, badges and code headers share the compact rhythm')
+      await js(`document.querySelector('${region}').scrollTop = 80`)
+      await until(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Jump to latest')`,
+        'Editor chat has a jump control when reading earlier content')
+      assert.ok(await js(`(() => {
+        const jump = [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Jump to latest')
+        const style = getComputedStyle(jump)
+        return style.boxShadow === 'none' && style.fontSize === '14px' && Math.abs(jump.getBoundingClientRect().height - 28) < 1
+      })()`), 'Jump to latest is flat and compact in Editor chat')
+      await click('Approval mode')
+      assert.ok(await js(`(() => {
+        const body = document.querySelector('${region} [data-variant=compact]')
+        const trigger = document.querySelector('${approvalTrigger}')
+        const option = document.querySelector('[role=listbox][aria-label="Approval mode"] [role=option]')
+        const tool = [...document.querySelectorAll('${region} button')].find(el => el.textContent.trim() === 'Listed src/examples')
+        const steps = tool?.closest('[data-worked-steps]')
+        return steps && getComputedStyle(steps).rowGap === '6px' && getComputedStyle(steps).paddingInlineStart === '6px' &&
+          [body, trigger, option, tool].every(el => el && getComputedStyle(el).fontSize === '14px')
+      })()`), 'Editor chat and controls share the same text size, with a small gap between activity rows')
+      if (await js(`document.querySelector('${approvalTrigger}').textContent.includes('Manual')`)) await click('Approval mode')
+      else await clickText('[role=option]', 'Manual')
+      await send('Check narrow labels')
+      await until(`!!document.querySelector('${initialLookup}')`, 'Manual approval is available in the Editor')
+      await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval open animation settles')
+      const widthBeforeMinimum = await dividerGeometry('Resize AI chat')
+      await js("document.querySelector('[aria-label=\"Resize AI chat\"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))")
+      await until("Math.abs(document.querySelector('[data-editor-chat=true]').getBoundingClientRect().width - 280) < 1", 'The AI panel stops at 280px')
+      assert.ok(await js(`(() => {
+        const read = [...document.querySelectorAll('${lastAssistant} button')].find(el => el.textContent.startsWith('Read actionCustomizations.tsx'))
+        const path = document.querySelector('${initialLookup} [data-change=edit] [class*=approvalPath]')
+        const singleLine = el => getComputedStyle(el).whiteSpace === 'nowrap' && getComputedStyle(el).textOverflow === 'ellipsis' &&
+          el.getBoundingClientRect().height <= 20.5 && el.scrollWidth > el.clientWidth
+        return singleLine(read.firstElementChild) && singleLine(path) &&
+          Math.abs(path.closest('[data-change]').getBoundingClientRect().height - 30) < 1 &&
+          path.parentElement.lastElementChild.getBoundingClientRect().width > 0
+      })()`), 'The longest Read label and approval path truncate without wrapping or hiding the status')
+      const minimumGeometry = await dividerGeometry('Resize AI chat')
+      await dragMouse(minimumGeometry.x, minimumGeometry.y, -(widthBeforeMinimum.width - minimumGeometry.width), 0)
+      await clickText(initialLookup + ' button', 'Deny')
+      await openWorked()
+      await click('Approval mode')
+      await clickText('[role=option]', 'Approve for me')
+      const approveWidth = await js(`document.querySelector('${approvalTrigger}').getBoundingClientRect().width`)
+      assert.ok(approveWidth > manualWidth + 20 && approveWidth < 150, 'Approval mode width follows the selected label')
+      await send('Use assistant approval')
+      await until(`!!document.querySelector('${initialLookup}')`, 'Editor approval opens before panel resize')
+      await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Opening settles before resizing')
+      const resizeBefore = await dividerGeometry('Resize AI chat')
+      await mouse('mousePressed', resizeBefore.x, resizeBefore.y, true)
+      for (const delta of [-16, -32, -48]) {
+        await mouse('mouseMoved', resizeBefore.x + delta, resizeBefore.y, true)
+        const frame = await js(`new Promise(resolve => requestAnimationFrame(() => {
+          const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
+          const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
+          return resolve([dock.width, composer.width, dock.left - composer.left, dock.right - composer.right])
+        }))`)
+        assert.ok(Math.abs(frame[0] - frame[1]) < 1 && Math.abs(frame[2]) < 1 && Math.abs(frame[3]) < 1, 'Approval tray matches the resized input on the next frame: ' + frame)
+      }
+      await mouse('mouseReleased', resizeBefore.x - 48, resizeBefore.y)
+      assert.ok((await dividerGeometry('Resize AI chat')).width > resizeBefore.width + 10, 'The AI panel actually resized')
+      await openReview()
+      await until(`document.querySelector('${initialLookup}')?.innerText.includes('examples/obsolete') &&
+        !document.querySelector('${initialLookup}')?.innerText.includes('actionCustomizations.tsx') &&
+        (${reviewButton})?.textContent.includes('1')`,
+        'Approve for me requests only the folder deletion in this mock scenario')
+      await clickText(`${initialLookup} button`, 'Deny')
+      await openWorked()
+      await checkNoToolSummary()
+      assert.equal(await js(`[...document.querySelectorAll('${lastAssistant} button')].filter(button => button.querySelector('[data-rejected-label]')).length`), 1)
+      const editRow = lastAssistant + ' [data-chat-diff-action]'
+      assert.ok(await js(`[...document.querySelectorAll('${editRow}')].some(button => button.textContent.includes('Edited actionCustomizations.tsx') && button.textContent.includes('+1') && button.textContent.includes('−0') && !button.hasAttribute('aria-expanded'))`))
+      await js(`(() => {
+        window.chatDiffFirstVisible = null
+        const observe = () => {
+          const host = document.querySelector('[data-editor-chat-diff] [data-viewer-label]')
+          if (host && getComputedStyle(host).visibility === 'visible' && host.querySelector('.monaco-diff-editor')) {
+            window.chatDiffFirstVisible = !!host.querySelector('.diff-hidden-lines')
+          } else requestAnimationFrame(observe)
+        }
+        requestAnimationFrame(observe)
+      })()`)
+      await clickText(editRow, 'Edited actionCustomizations.tsx+1−0')
+      await until("!!document.querySelector('[data-editor-chat-diff] [data-diff-viewer][data-mode=inline] .monaco-editor')", 'Edited opens the full-file snapshot in the editor')
+      await until("!!document.querySelector('[data-editor-chat-diff] .diff-hidden-lines')", 'Unchanged lines are folded by default')
+      await until("window.chatDiffFirstVisible !== null", "The first visible diff frame was sampled")
+      assert.equal(await js("window.chatDiffFirstVisible"), true, "The first visible frame already has folded unchanged regions")
+      const editLine = await js("document.querySelector('[data-editor-chat-diff] .modified-in-monaco-diff-editor .view-line').getBoundingClientRect().toJSON()")
+      await mouse('mousePressed', editLine.left + 20, editLine.top + editLine.height / 2, true)
+      await mouse('mouseReleased', editLine.left + 20, editLine.top + editLine.height / 2)
+      assert.ok(await js(`(() => { const input = document.querySelector('[data-editor-chat-diff] .modified-in-monaco-diff-editor :is(.native-edit-context, textarea, [role=code] [contenteditable])'); input?.focus(); return input && (document.activeElement === input || input.contains(document.activeElement)) })()`), 'Diff editor owns focus before typing')
+      await win.webContents.debugger.sendCommand('Input.insertText', { text: 'READ_ONLY_ATTEMPT' })
+      await until("document.querySelector('[data-editor-chat-diff] [data-read-only-feedback]')?.textContent === 'This editor is read-only.'", 'Typing displays the shared read-only feedback')
+      assert.ok(await js("!document.querySelector('[data-editor-chat-diff] .view-lines').textContent.includes('READ_ONLY_ATTEMPT')"), 'The diff data is unchanged')
+
+      await clickText('main button', 'Show unchanged lines')
+      await until("!document.querySelector('[data-editor-chat-diff] .diff-hidden-lines')", 'The entire snapshot can be unfolded')
+      await clickText('main button', 'Hide unchanged lines')
+      await js("window.warmEditedViewer = document.querySelector('[data-editor-chat-diff] .monaco-diff-editor')")
+      assert.ok(await js("!!document.querySelector('button[aria-label=\"actionCustomizations.tsx (chat diff)\"] svg.lucide-file-diff')"), 'Diff tabs use the distinct Diff icon')
+      await clickText(editRow, 'Created selectionNotes.md+3−0')
+      await until("document.querySelector('button[aria-label=\"selectionNotes.md (chat diff)\"]')?.getAttribute('aria-pressed') === 'true'", 'Created opens its own diff tab')
+      await click('actionCustomizations.tsx (chat diff)')
+      await until("document.querySelector('button[aria-label=\"actionCustomizations.tsx (chat diff)\"]')?.getAttribute('aria-pressed') === 'true'", 'Both snapshot tabs remain selectable')
+      assert.ok(await js("document.querySelector('[data-editor-chat-diff] .monaco-diff-editor') === window.warmEditedViewer && !!document.querySelector('[data-editor-chat-diff] .diff-hidden-lines')"), 'Returning to edited reuses the same folded viewer')
+      assert.equal(await js("document.querySelectorAll('[data-warm-diff]').length"), 2)
+      await click('Close actionCustomizations.tsx (chat diff)')
+      assert.ok(await js("!window.warmEditedViewer.isConnected"), 'Closing releases its cached viewer')
+      // Leave the created tab open so the next tool run can exercise eviction.
+      await click('selectionNotes.md (chat diff)')
+      await until("!!document.querySelector('[data-editor-chat-diff] .monaco-diff-editor')", 'Created viewer is warm')
+      await js("window.oldCreatedViewer = document.querySelector('[data-editor-chat-diff] .monaco-diff-editor')")
+      await click('Approval mode')
+      await clickText('[role=option]', 'Full access')
+      await send('Use full access')
+      await openWorked()
+      await checkNoToolSummary()
+      assert.ok(await js(`!document.querySelector('[data-approval-dock]') && [...document.querySelectorAll('${lastAssistant} button')].some(button => button.textContent.trim() === 'Deleted examples/obsolete · 2 files')`),
+        'Full access shows the tools without requesting approval')
+      await clickText(lastAssistant + ' button', 'Deleted examples/obsolete · 2 files')
+      assert.ok(await js(`document.querySelector('${lastAssistant} [aria-label="Deleted files"]')?.textContent.includes('examples/obsolete/preview.png') && !document.querySelector('${lastAssistant} [aria-label="Deleted files"]')?.textContent.includes('(binary)')`))
+      await clickText(lastAssistant + ' [data-deleted-file-diff]', 'examples/obsolete/legacy.ts−3')
+      await until("document.querySelector('button[aria-label=\"legacy.ts (chat diff)\"]')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('[data-editor-chat-diff]')", 'Deleted text file opens its own diff')
+      await clickText(lastAssistant + ' [data-chat-diff-action]', 'Edited actionCustomizations.tsx+1−0')
+      await clickText(lastAssistant + ' [data-chat-diff-action]', 'Created selectionNotes.md+3−0')
+      assert.equal(await js("document.querySelectorAll('[data-warm-diff]').length"), 3, 'At most three visited diff viewers are retained')
+      assert.ok(await js("!window.oldCreatedViewer.isConnected && [...document.querySelectorAll('button[aria-label=\"selectionNotes.md (chat diff)\"]')].length === 2"), 'Eviction releases only the old viewer, not its tab')
+      await click('Close legacy.ts (chat diff)')
+      assert.ok(await js(`(() => {
+        const area = document.querySelector('${region}')
+        const composer = document.querySelector('button[aria-label="Approval mode"]').closest('form')
+        const send = composer.querySelector('button[aria-label="Send message"]')
+        return area.clientWidth > 0 && area.scrollWidth <= area.clientWidth + 1 &&
+          Math.abs(send.getBoundingClientRect().height - 32) < 1 &&
+          getComputedStyle(composer.querySelector('textarea')).fontSize === '14px' &&
+          composer.scrollWidth <= composer.clientWidth + 1
+      })()`), 'The mock fits the narrow dark Editor panel')
+      assert.deepEqual(errors, [])
+      console.log('PASS: Mock thinking, streaming, tool results, approval and follow-scroll')
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--workspace-edge-fades-only')) {
       await selectView('Editor View', 'editor')
       await click('Projects')
@@ -1641,7 +2046,15 @@ app.whenReady().then(async () => {
       await click('Preview topic.txt')
       await until("Boolean(document.querySelector('main [aria-label=\"Git file diff\"] [data-diff-viewer]'))", 'History opens a real diff in an editor tab')
       assert.ok(!await js("Boolean(document.querySelector('dialog[open]'))"))
-      await click('Close topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD') + ' diff)')
+      const historyTabLabel = 'topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD') + ' diff)'
+      assert.equal(await js(`document.querySelector('button[aria-label="${historyTabLabel}"]').textContent.trim()`),
+        'topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD^1') + ') ↔ topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD') + ')',
+        'History tab displays the actual parent and selected commit hashes')
+      const historyTabBox = await js(`document.querySelector('button[aria-label="${historyTabLabel}"]').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved', historyTabBox.left + Math.min(30, historyTabBox.width / 2), historyTabBox.top + historyTabBox.height / 2)
+      const shortComparison = 'topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD^1') + ') ↔ topic.txt (' + git(repo, 'rev-parse', '--short=7', 'HEAD') + ')'
+      await until(`[...document.querySelectorAll('[role=tooltip]')].some(el => el.getClientRects().length && el.textContent === ${JSON.stringify(shortComparison)})`, 'History tooltip uses short hashes too')
+      await click('Close ' + historyTabLabel)
 
       const id = await js("window.tidecodeProjects.listProjects().then(result => result.value.find(project => project.name === 'GitProject').id)")
       const bridge = (method, ...args) => js("window.tidecodeProjects[" + JSON.stringify(method) + "](..." + JSON.stringify([id, ...args]) + ")")
@@ -1745,7 +2158,18 @@ app.whenReady().then(async () => {
       await dragEditorScrollbarToEnd(`${diffPane} .modified-in-monaco-diff-editor`)
       await until(`getComputedStyle(document.querySelector('${diffPane}'), '::before').content === 'none'`,
         'The diff bottom fade clears at the end')
+      await js("window.cachedGitViewer = document.querySelector('[data-editor-git-diff] .monaco-diff-editor')")
+      assert.ok(await js("!!document.querySelector('button[aria-label=\"context.ts (unstaged diff)\"] svg.lucide-file-diff')"), 'Git diff also uses the Diff icon')
+      await click('Preview -literal.txt')
+      writeFileSync(contextPath, readFileSync(contextPath, 'utf8') + 'const cacheRefreshMarker = true\n')
+      await click('context.ts (unstaged diff)')
+      await until("document.querySelector('[data-editor-git-diff] .monaco-diff-editor') === window.cachedGitViewer", 'Returning to Git keeps the original viewer')
+      await until("document.querySelector('[data-editor-git-diff] [data-viewer-status=ready]') !== null", 'The cached diff stays ready during refresh')
+      await dragEditorScrollbarToEnd(`${diffPane} .modified-in-monaco-diff-editor`)
+      await until("document.querySelector('[data-editor-git-diff]')?.textContent.includes('cacheRefreshMarker')", 'Git diff quietly refreshes changed on-disk content')
+      await click('Close -literal.txt (unstaged diff)')
       await click('Close context.ts (unstaged diff)')
+      assert.ok(await js("!window.cachedGitViewer.isConnected"), 'Closing the Git tab disposes its cached viewer')
       git(repo, 'restore', '--worktree', '--', 'src/context.ts')
       await click('Refresh source control')
       assert.equal((await bridge('gitAction', { kind: 'stage', paths: ['../outside'], version: initial.version })).ok, false)

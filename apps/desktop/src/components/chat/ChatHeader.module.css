@@ -105,4 +105,5 @@
 [data-editor-chat="true"] .header input.titleInput {
   min-height: 32px;
   height: 32px;
+  font-size: var(--editor-chat-font-size);
 }

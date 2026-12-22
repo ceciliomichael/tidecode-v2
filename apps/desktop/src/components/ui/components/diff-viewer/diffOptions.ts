@@ -17,6 +17,9 @@ export function diffOptions(
     : 5;
   return {
     ...viewerOptions(element, true, true),
+    // Monaco must receive attempted input to show read-only feedback.
+    domReadOnly: false,
+    readOnlyMessage: { value: "This editor is read-only." },
     // Monaco sizes its gutter from model-relative line counts, not the
     // displayed file offsets. Reserve one extra digit of breathing room.
     lineNumbersMinChars: Math.max(3, lineNumberDigits + 1),

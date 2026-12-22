@@ -16,6 +16,7 @@
   min-height: 0;
   width: 100%;
   container-type: inline-size;
+  --chat-composer-width: min(var(--chat-width), calc(100cqw - 32px));
   anchor-name: --chat-workspace;
 }
 
@@ -36,7 +37,7 @@
 }
 
 .footer {
-  width: min(var(--chat-width), calc(100% - 32px));
+  width: var(--chat-composer-width);
   margin-inline: auto;
   padding-bottom: 18px;
   flex-shrink: 0;
@@ -44,7 +45,7 @@
 }
 
 [data-editor-chat="true"] .footer {
-  padding-bottom: 15px;
+  padding-bottom: 10px;
 }
 
 .hint {

@@ -1,5 +1,5 @@
 import { Activity, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronRight, Code, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
+import { ChevronRight, Code, FileDiff, Eye, Files, FolderOpen, GitBranch, History, Layers, PanelRight, Search, Settings, SquarePen, Terminal } from 'lucide-react'
 import { useEditorProjectFiles } from '../../hooks/useEditorProjectFiles'
 import { useExplorerSelection } from '../../hooks/useExplorerSelection'
 import { useExplorerGrammarWarmup } from '../../hooks/useExplorerGrammarWarmup'
@@ -27,8 +27,10 @@ import { DiagramTabHost } from '../ui/components/diagram/Diagram'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
 import { ProjectGitReader } from '../source-control/projectGitReader'
-import { SourceControlPanel } from '../source-control/SourceControlPanel'
+import { SourceControlPanel, type HistoryDiffLabel } from '../source-control/SourceControlPanel'
 import { GitFileDiff } from '../source-control/GitFileDiff'
+import { ChatDiffTab, ChatDiffTabHost } from '../chat/ChatDiffTab'
+import type { PreviewFileDiff } from '../chat/FileDiffPreview'
 import type { GitDiffRequest } from '../../shared/projectGit'
 import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
 import type { editor as Monaco, IPosition } from 'monaco-editor'
@@ -327,20 +329,42 @@ export function EditorWorkspace({
   }
   const [diagramTabs, setDiagramTabs] = useState<{ id: string; label: string }[]>([])
   const [activeDiagram, setActiveDiagram] = useState<string>()
-  const [gitDiffTabs, setGitDiffTabs] = useState<{ id: string; projectId: string; request: GitDiffRequest; hideUnchanged?: boolean }[]>([])
-  const [activeGitDiff, setActiveGitDiff] = useState<string>()
+  const [diffTabs, setDiffTabs] = useState<({ id: string; hideUnchanged?: boolean } & (
+    { kind: 'git'; projectId: string; request: GitDiffRequest; historyLabel?: HistoryDiffLabel } |
+    { kind: 'chat'; projectId: string | null; file: PreviewFileDiff }
+  ))[]>([])
+  const [activeDiff, setActiveDiff] = useState<string>()
+  const [warmDiffs, setWarmDiffs] = useState<{ projectId: string | null; ids: string[] }>({ projectId: openProjectId, ids: [] })
+  if (warmDiffs.projectId !== openProjectId) setWarmDiffs({ projectId: openProjectId, ids: [] })
 
-  const gitTabs = gitDiffTabs.filter(tab => tab.projectId === openProjectId)
-  const gitDiff = gitTabs.find(tab => tab.id === activeGitDiff)
-  const foldGitContext = gitDiff?.hideUnchanged ?? true
-  const breadcrumbFile = gitDiff?.request.path ?? active
-  function openGitDiff(request: GitDiffRequest) {
+  const visibleDiffTabs = diffTabs.filter(tab => tab.projectId === openProjectId)
+  const activeDiffTab = visibleDiffTabs.find(tab => tab.id === activeDiff)
+  const warmIds = warmDiffs.projectId === openProjectId ? warmDiffs.ids : []
+  const retainedIds = [...new Set([...(activeDiffTab ? [activeDiffTab.id] : []), ...warmIds])].slice(0, 3)
+  const foldDiffContext = activeDiffTab?.hideUnchanged ?? true
+  function activateDiff(id: string) {
+    setActiveDiff(id)
+    setWarmDiffs(current => ({
+      projectId: openProjectId,
+      ids: [id, ...(current.projectId === openProjectId ? current.ids.filter(other => other !== id) : [])].slice(0, 3),
+    }))
+  }
+  const diffPath = activeDiffTab?.kind === 'git' ? activeDiffTab.request.path : activeDiffTab?.file.filename
+  const breadcrumbFile = diffPath ?? active
+  function openGitDiff(request: GitDiffRequest, historyLabel?: HistoryDiffLabel) {
     if (!openProjectId) return
     const id = 'git-diff:' + JSON.stringify([openProjectId, request])
-    setGitDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { id, projectId: openProjectId, request }])
+    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'git', id, projectId: openProjectId, request, historyLabel }])
     setActiveDiagram(undefined)
     previews.deselect()
-    setActiveGitDiff(id)
+    activateDiff(id)
+  }
+  function openChatDiff(callId: string, file: PreviewFileDiff) {
+    const id = 'chat-diff:' + JSON.stringify([openProjectId, callId])
+    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'chat', id, projectId: openProjectId, file }])
+    setActiveDiagram(undefined)
+    previews.deselect()
+    activateDiff(id)
   }
   const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
   const closeDiagram = useCallback((id: string) => {
@@ -350,7 +374,7 @@ export function EditorWorkspace({
   const openDiagram = useCallback((id: string, label: string) => {
     setDiagramTabs(current => current.some(tab => tab.id === id) ? current : [...current, { id, label }])
     setActiveDiagram(id)
-    setActiveGitDiff(undefined)
+    setActiveDiff(undefined)
   }, [])
   const diagramHost = useMemo(() => ({
     activeId: maximized ? undefined : activeDiagram,
@@ -417,7 +441,7 @@ export function EditorWorkspace({
   function selectFile(id: string) {
     setSearchJump(undefined)
     setActiveDiagram(undefined)
-    setActiveGitDiff(undefined)
+    setActiveDiff(undefined)
     previews.deselect()
     selection.select(id)
     openFile(id)
@@ -481,7 +505,7 @@ export function EditorWorkspace({
   }
   const renamingActive = Boolean(active && fileLocked(active))
   const isRaster = Boolean(active && rasterMediaType(active))
-  const sourceVisible = !previews.active && !activeDiagram && !gitDiff && !maximized && !hidden
+  const sourceVisible = !previews.active && !activeDiagram && !activeDiffTab && !maximized && !hidden
   useLayoutEffect(() => {
     if (!editorFocusRequest) return
     if (editorFocusRequest.projectId !== openProjectId || editorFocusRequest.path !== active || !sourceVisible || isRaster) {
@@ -493,16 +517,16 @@ export function EditorWorkspace({
       setEditorFocusRequest(undefined)
     }
   }, [active, content, editorFocusRequest, isRaster, openProjectId, searchEditor, sourceVisible])
-  const breadcrumbPath = gitDiff?.request.path ?? previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
+  const breadcrumbPath = diffPath ?? previews.active?.path ?? (active && isRaster ? rasterPath(active) : active)
   const largePreview = Boolean(content?.ok && content.value.largePreview && file.readOnlyReason)
   const previewKind = !largePreview && active && file.text !== undefined ? sourcePreviewType(active) : undefined
   const previewId = openProjectId && active ? openProjectId + ':' + active : undefined
   const knownSourceLanguage = active && resolveCodeLanguage(undefined, active) !== 'text'
-  const statusFile = !isRaster && !previews.active && !activeDiagram && !gitDiff && !maximized &&
+  const statusFile = !isRaster && !previews.active && !activeDiagram && !activeDiffTab && !maximized &&
     (file.text !== undefined || (!content && knownSourceLanguage && (!root || root.ok))) ? active : undefined
 
   function toggleFilePreview(event: KeyboardEvent<HTMLElement>) {
-    if (activeDiagram || gitDiff || !previewKind || !active) return
+    if (activeDiagram || activeDiffTab || !previewKind || !active) return
     if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || !event.ctrlKey || !event.shiftKey ||
         event.metaKey || event.altKey || event.key.toLowerCase() !== 'v') return
     event.preventDefault()
@@ -518,13 +542,13 @@ export function EditorWorkspace({
     }
   }
   const pendingSource = <div className={styles.sourceLoading} data-source-loading role="status" aria-label="Opening file" />
-  const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0 || gitTabs.length > 0
+  const hasOpenFiles = tabs.length > 0 || diagramTabs.length > 0 || visibleDiffTabs.length > 0
   function selectEditorTab(id: string) {
     setEditorFocusRequest(undefined)
-    if (id.startsWith('git-diff:')) {
-      setActiveDiagram(undefined); previews.deselect(); setActiveGitDiff(id); return
+    if ((id.startsWith('git-diff:') || id.startsWith('chat-diff:'))) {
+      setActiveDiagram(undefined); previews.deselect(); activateDiff(id); return
     }
-    setActiveGitDiff(undefined)
+    setActiveDiff(undefined)
     if (id.startsWith('diagram-preview:')) {
       setTabHighlight(undefined); pendingTabReveal.current = undefined
       setActiveDiagram(id.slice('diagram-preview:'.length)); return
@@ -541,9 +565,10 @@ export function EditorWorkspace({
     previews.show(preview.source)
   }
   function closeEditorTab(id: string) {
-    if (id.startsWith('git-diff:')) {
-      setGitDiffTabs(current => current.filter(tab => tab.id !== id))
-      setActiveGitDiff(current => current === id ? undefined : current)
+    if ((id.startsWith('git-diff:') || id.startsWith('chat-diff:'))) {
+      setDiffTabs(current => current.filter(tab => tab.id !== id))
+      setWarmDiffs(current => ({ ...current, ids: current.ids.filter(other => other !== id) }))
+      setActiveDiff(current => current === id ? undefined : current)
       return
     }
     if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); return }
@@ -685,14 +710,21 @@ export function EditorWorkspace({
             }), ...diagramTabs.map(({ id, label }) => ({
               id: 'diagram-preview:' + id, label, accessibleLabel: label + ' (Diagram preview)',
               icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
-            })), ...gitTabs.map(({ id, request }) => {
-              const label = request.path.split('/').at(-1) ?? request.path
-              const labelKind = request.kind === 'commit' ? request.commit.slice(0, 7) : request.kind
-              return { id, label, accessibleLabel: label + ' (' + labelKind + ' diff)',
-                labelClassName: request.kind === 'commit' ? undefined : gitLabelClass(request.path),
-                tooltip: projectAbsolutePath(project, request.path) + ' (' + labelKind + ' diff)', icon: <WorkspaceFileIcon filename={label} /> }
+            })), ...visibleDiffTabs.map(tab => {
+              const path = tab.kind === 'git' ? tab.request.path : tab.file.filename
+              const label = path.split('/').at(-1) ?? path
+              const labelKind = tab.kind === 'chat' ? 'chat' : tab.request.kind === 'commit' ? tab.request.commit.slice(0, 7) : tab.request.kind
+              const history = tab.kind === 'git' && tab.request.kind === 'commit' ? tab.historyLabel : undefined
+              const beforeName = history?.beforePath.split('/').at(-1)
+              const comparison = history ? `${beforeName} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${label} (${labelKind})` : label
+              const fullComparison = history && tab.kind === 'git' && tab.request.kind === 'commit'
+                ? `${history.beforePath} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${path} (${tab.request.commit.slice(0, 7)})`
+                : undefined
+              return { id: tab.id, label: comparison, accessibleLabel: label + ' (' + labelKind + ' diff)',
+                labelClassName: tab.kind === 'git' && tab.request.kind !== 'commit' ? gitLabelClass(path) : undefined,
+                tooltip: fullComparison ?? (tab.kind === 'git' ? projectAbsolutePath(project, path) : path) + ' (' + labelKind + ' diff)', icon: <FileDiff size={14} aria-hidden="true" /> }
             })]}
-              value={gitDiff?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)}
+              value={activeDiffTab?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)}
               onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
@@ -709,12 +741,12 @@ export function EditorWorkspace({
                   </span>
                 })}
               </div>
-              {gitDiff && <button type="button" className={styles.gitFoldToggle} onClick={() => setGitDiffTabs(tabs =>
-                tabs.map(tab => tab.id === gitDiff.id ? { ...tab, hideUnchanged: !foldGitContext } : tab))}>
-                {foldGitContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
+              {activeDiffTab && <button type="button" className={styles.gitFoldToggle} onClick={() => setDiffTabs(tabs =>
+                tabs.map(tab => tab.id === activeDiffTab.id ? { ...tab, hideUnchanged: !foldDiffContext } : tab))}>
+                {foldDiffContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
               </button>}
             </div>}
-          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram || gitDiff)}>
+          {active ? <div className={styles.fileBody} hidden={Boolean(previews.active || activeDiagram || activeDiffTab)}>
             {file.error && <div className={styles.documentIssue} role="alert">
               <span>{file.error}</span>
               {!file.conflict && <Button size="sm" variant="ghost" onClick={file.retrySave}>Retry save</Button>}
@@ -742,15 +774,22 @@ export function EditorWorkspace({
               </> : root && !root.ok ? <div className={styles.editorEmpty}>{root.message}</div> :
                 !content ? pendingSource :
                 !content.ok ? <div className={styles.editorEmpty}>{content.message}</div> : null}
-          </div> : !activeDiagram && !gitDiff && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
-          {gitDiff && !maximized && <GitFileDiff key={gitDiff.id} projectId={gitDiff.projectId} request={gitDiff.request}
-            inTab hideUnchanged={foldGitContext} />}
-          {previews.active && largePreview && !activeDiagram && !gitDiff && !maximized && <div className={styles.editorEmpty}>Large files are available in the source tab as plain text.</div>}
-          {previews.active?.kind === 'svg' && !largePreview && !activeDiagram && !gitDiff && !maximized && <WorkspaceAssetPreview
+          </div> : !activeDiagram && !activeDiffTab && <div className={styles.editorEmpty}><EmptyState title="No file open" description="Select a file from Explorer to view it." icon={<Code size={28} />} /></div>}
+          {!hidden && visibleDiffTabs.filter(tab => retainedIds.includes(tab.id)).map(tab => {
+            const selected = tab.id === activeDiffTab?.id && !maximized
+            return <div key={tab.id} className={styles.warmDiffPane} data-warm-diff={tab.id} hidden={!selected}>
+              {tab.kind === 'git'
+                ? <GitFileDiff projectId={tab.projectId} request={tab.request} inTab selected={selected}
+                    hideUnchanged={tab.hideUnchanged ?? true} />
+                : <ChatDiffTab file={tab.file} selected={selected} hideUnchanged={tab.hideUnchanged ?? true} />}
+            </div>
+          })}
+          {previews.active && largePreview && !activeDiagram && !activeDiffTab && !maximized && <div className={styles.editorEmpty}>Large files are available in the source tab as plain text.</div>}
+          {previews.active?.kind === 'svg' && !largePreview && !activeDiagram && !activeDiffTab && !maximized && <WorkspaceAssetPreview
             key={previews.active.projectId + ':' + previews.active.source} kind="svg"
             projectId={previews.active.projectId} source={previews.active.source} path={previews.active.path}
             sourceText={file.text} onSelect={previews.page} />}
-          {previews.active?.kind === 'markdown' && !largePreview && !activeDiagram && !gitDiff && !maximized && file.text !== undefined &&
+          {previews.active?.kind === 'markdown' && !largePreview && !activeDiagram && !activeDiffTab && !maximized && file.text !== undefined &&
             <WorkspaceFilePreview key={filePreviewTabId(previews.active)} text={file.text} />}
           {activeDiagram && !maximized && <div ref={setDiagramTarget} className={styles.diagramPreviewHost} />}
         </main>
@@ -764,7 +803,9 @@ export function EditorWorkspace({
       <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent}
         hidden={enabled ? !chatOpen : maximized} data-editor-chat={enabled} aria-label="AI conversation">
         {enabled && renderHeader(editorActions)}
-        <DiagramTabHost.Provider value={enabled ? diagramHost : null}>{children}</DiagramTabHost.Provider>
+        <DiagramTabHost.Provider value={enabled ? diagramHost : null}>
+          <ChatDiffTabHost.Provider value={enabled ? openChatDiff : null}>{children}</ChatDiffTabHost.Provider>
+        </DiagramTabHost.Provider>
       </section>
       {!enabled && chatSidePanel?.(hasGitDraft, refreshAfterGit)}
       {terminals.decks.map(deck => {

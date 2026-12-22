@@ -1,7 +1,10 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
+import { Paperclip } from 'lucide-react'
 import { IconButton } from '../ui/components/button/Button'
 import { Textarea } from '../ui/components/input/Input'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
+import { Select } from '../ui/components/select/Select'
+import { approvalModes, type ApprovalMode } from './ChatApproval'
 import styles from './ChatComposer.module.css'
 
 export interface ChatComposerHandle {
@@ -12,9 +15,13 @@ interface ChatComposerProps {
   ref?: Ref<ChatComposerHandle>
   onSend: (text: string) => void
   sendOnEnter: boolean
+  approvalMode: ApprovalMode
+  onApprovalMode: (mode: ApprovalMode) => void
 }
 
-export function ChatComposer({ ref, onSend, sendOnEnter }: ChatComposerProps) {
+const approvalOptions = approvalModes.map(mode => ({ label: mode, value: mode }))
+
+export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode }: ChatComposerProps) {
   const [text, setText] = useState('')
   const textarea = useRef<HTMLTextAreaElement>(null)
   const canSend = text.trim().length > 0
@@ -70,6 +77,12 @@ export function ChatComposer({ ref, onSend, sendOnEnter }: ChatComposerProps) {
         onKeyDown={handleKeyDown}
       />
       <div className={styles.toolbar}>
+        <div className={styles.leftControls}>
+          <span className={styles.paperclip} aria-hidden="true"><Paperclip size={14} /></span>
+          <Select size="sm" variant="ghost" className={styles.approvalMode} label="Approval mode" value={approvalMode}
+            options={approvalOptions}
+            onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />
+        </div>
         <Tooltip content="Send message">
           <IconButton
             shape="circle"

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ChatMessage } from '../components/chat/ChatMessages'
+import type { ApprovalDecision, ApprovalMode } from '../components/chat/ChatApproval'
 
 export interface Conversation {
   id: string
@@ -31,8 +32,45 @@ const exampleAfter = exampleBefore
   .replace('useState(true)', 'useState(true)\nconst [selectionOnly, setSelectionOnly] = useState(false)')
   .replace('  fullWidth,', '  fullWidth,\n  selectionOnly,')
 
+const readExcerpt = "  const [fullWidth, setFullWidth] = useState(true)\n  const [disabled, setDisabled] = useState(false)\n\n  const actionLabel = `Full width`"
+const fullExampleBefore = [
+  ...Array.from({ length: 70 }, (_, i) => 'const initialContext' + (i + 1) + ' = ' + (i + 1)),
+  ...exampleBefore.split('\n').slice(0, 10),
+  readExcerpt,
+  ...exampleBefore.split('\n').slice(14),
+].join('\n')
+const fullExampleAfter = fullExampleBefore.replace('useState(true)', 'useState(true)\n  const [selectionOnly, setSelectionOnly] = useState(false)')
+
 const mockResponse: ChatMessage = {
   role: 'assistant',
+  activity: {
+    summary: 'I’ll look at the action bar example and show how the proposed changes would affect the selection controls.',
+    explore: [
+      { result: { kind: 'list', path: 'src/examples', entries: ['actionCustomizations.tsx', 'example.ts'] } },
+      { label: 'Searched for fullWidth', result: { kind: 'search', summary: 'Two matches in one example file.', matches: [
+        { path: 'src/examples/actionCustomizations.tsx', line: 81, text: 'const [fullWidth, setFullWidth] = useState(true)' },
+        { path: 'src/examples/actionCustomizations.tsx', line: 168, text: 'fullWidth,' },
+      ] } },
+      { label: 'Read actionCustomizations.tsx', result: { kind: 'read',
+        path: 'src/examples/actionCustomizations.tsx', startLine: 81, endLine: 84,
+        text: readExcerpt } },
+    ],
+    changes: [
+      { label: 'Edit actionCustomizations.tsx', result: { kind: 'diff', summary: 'Proposed: add a selection-only control alongside the full-width option.', addedLines: 1, removedLines: 0, file: {
+        filename: 'src/examples/actionCustomizations.tsx',
+        oldContent: fullExampleBefore,
+        newContent: fullExampleAfter,
+        status: 'modified',
+      } } },
+      { label: 'Write selectionNotes.md', result: { kind: 'diff', summary: 'Proposed: create a short note about the selection control.', addedLines: 3, removedLines: 0, file: {
+        filename: 'docs/selectionNotes.md', oldContent: '', newContent: '# Selection-only actions\n\nThe new option limits actions to selected items.', status: 'added',
+      } } },
+      { label: 'Delete examples/obsolete', result: { kind: 'delete', summary: 'Proposed: remove the obsolete example folder.', path: 'examples/obsolete', folder: true, entries: [
+        { kind: 'text', path: 'examples/obsolete/legacy.ts', before: 'export function legacy() {\n  return false\n}', removedLines: 3 },
+        { kind: 'binary', path: 'examples/obsolete/preview.png' },
+      ] } },
+    ],
+  },
   fileDiffs: [
     {
       filename: 'actionCustomizations.tsx',
@@ -92,6 +130,8 @@ const mockResponse: ChatMessage = {
     "| Markdown | Ready | 1 |",
     "| Code highlighting | Demo | 3 |",
     "| Agent integration | Pending | 0 |",
+    "",
+    "Status badges: :badge[Ready]{tone=success} :badge[Needs review]{tone=warning}.",
     "",
     "## Links and images",
     "",
@@ -168,6 +208,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState(0)
   const [draftTitle, setDraftTitle] = useState('')
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('Manual')
 
   const active = conversations.find((conversation) => conversation.id === activeId)
 
@@ -241,8 +282,10 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
 
   function send(text: string) {
     if (active?.archived) return
-    const messages: ChatMessage[] = [{ role: 'user', text }, mockResponse]
     const updatedAt = Date.now()
+    const messages: ChatMessage[] = [{ role: 'user', text }, {
+      ...mockResponse, demo: { id: crypto.randomUUID(), startedAt: updatedAt, mode: approvalMode },
+    }]
 
     if (activeId) {
       setConversations((previous) =>
@@ -274,6 +317,15 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     if (projectId === ARCHIVED_PROJECT) setProjectId(ALL_PROJECTS)
   }
 
+  function decideMockAction(id: string, decision: ApprovalDecision) {
+    const decidedAt = Date.now()
+    setConversations(previous => previous.map(conversation => conversation.id !== activeId ? conversation : ({
+      ...conversation,
+      messages: conversation.messages.map(message => message.demo?.id === id && !message.demo.decision ?
+        { ...message, demo: { ...message.demo, decision, decidedAt } } : message),
+    })))
+  }
+
   return {
     conversations,
     projects,
@@ -292,5 +344,8 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     togglePin,
     toggleArchive,
     send,
+    approvalMode,
+    setApprovalMode,
+    decideMockAction,
   }
 }

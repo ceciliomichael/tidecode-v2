@@ -10,6 +10,7 @@
 }
 .callout {
   --ss-md-gap: 8px;
+  --ss-field-shadow: none;
 }
 :global([data-preserve-whitespace]) .quote {
   padding-block: 0;

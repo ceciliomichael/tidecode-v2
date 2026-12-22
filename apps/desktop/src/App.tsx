@@ -238,6 +238,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
       <div className={styles.chatScreen} hidden={settingsOpen}>
         <main className={styles.chat}>
           <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []}
+            onDecision={chat.decideMockAction}
             emptyStateFolderName={editorView ? editorProject?.name ?? 'Chats' : undefined} />
           <footer className={styles.footer}>
             {chat.active?.archived ? (
@@ -247,7 +248,8 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
               </div>
             ) : (
               <>
-                <ChatComposer ref={composer} key={chat.draftVersion} onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter} />
+                <ChatComposer ref={composer} key={chat.draftVersion} onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter}
+                  approvalMode={chat.approvalMode} onApprovalMode={chat.setApprovalMode} />
                 {!editorView && <p className={styles.hint}>{settings.sendMessageOnEnter ? 'Enter to send · Shift + Enter for a new line' : 'Ctrl/Cmd + Enter to send · Enter for a new line'}</p>}
               </>
             )}

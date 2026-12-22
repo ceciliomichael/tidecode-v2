@@ -19,6 +19,7 @@ import {
   updateViewerModel,
 } from "../code-editor/internal/viewerOptions";
 import { attachEditorScrollbars } from "../code-editor/internal/scrollbars";
+import { attachReadOnlyFeedback } from "../code-editor/internal/readOnlyFeedback";
 import { DiffHeader, type DiffStatus } from "./DiffHeader";
 import { diffOptions, type DiffMode } from "./diffOptions";
 import codeStyles from "../markdown/code/CodeBlock.module.css";
@@ -170,6 +171,7 @@ function DiffBody({
     modified: Monaco.editor.ITextModel;
   } | null>(null);
   const [height, setHeight] = useState(100);
+  const [initialDiffReady, setInitialDiffReady] = useState(false);
   const limit = Number.isFinite(maxHeight) ? Math.max(40, maxHeight) : 480;
   const first =
     Number.isSafeInteger(startLineNumber) && startLineNumber > 0
@@ -215,12 +217,31 @@ function DiffBody({
       element.toggleAttribute("data-diff-scroll-ahead", top + b.getLayoutInfo().height < b.getScrollHeight() - 1);
     };
     markScrolled();
+    // The engine is mounted before Monaco finishes the first diff. Wait for
+    // folding and the resulting layout before revealing the canvas.
+    let revealFrame = 0;
+    let revealScheduled = false;
+    const finishInitialDiff = () => {
+      resize();
+      if (revealScheduled) return;
+      revealScheduled = true;
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = requestAnimationFrame(() => {
+          resize();
+          setInitialDiffReady(true);
+        });
+      });
+    };
     const subscriptions = [
       b.onDidScrollChange(markScrolled),
       b.onDidLayoutChange(markScrolled),
       a.onDidContentSizeChange(resize),
       b.onDidContentSizeChange(resize),
-      editor.onDidUpdateDiff(resize),
+      editor.onDidUpdateDiff(finishInitialDiff),
+    ];
+    const feedback = [
+      attachReadOnlyFeedback(a, engine.editor.ContentWidgetPositionPreference),
+      attachReadOnlyFeedback(b, engine.editor.ContentWidgetPositionPreference),
     ];
     const scrollbars = [
       // In inline mode the original editor is only a line-number gutter.
@@ -230,13 +251,16 @@ function DiffBody({
       attachEditorScrollbars(b, b.getDomNode()!),
     ];
     resize();
+    if (editor.getLineChanges() !== null) finishInitialDiff();
     return {
       models: [original, modified],
       dispose() {
+        cancelAnimationFrame(revealFrame);
         element.removeAttribute("data-diff-scrolled");
         element.removeAttribute("data-diff-scroll-ahead");
         subscriptions.forEach((subscription) => subscription.dispose());
         scrollbars.forEach((scroll) => scroll.dispose());
+        feedback.forEach((widget) => widget.dispose());
         editor.dispose();
         original.dispose();
         modified.dispose();
@@ -261,9 +285,10 @@ function DiffBody({
       ),
     );
   }, [status, oldContent, newContent, options]);
+  const displayStatus = status === "ready" && !initialDiffReady ? "loading" : status;
   return (
-    <div className={codeStyles.viewer} data-viewer-status={status}>
-      {status !== "ready" &&
+    <div className={codeStyles.viewer} data-viewer-status={displayStatus}>
+      {displayStatus !== "ready" &&
         (status !== "error" && loadingFallback !== undefined ? (
           loadingFallback
         ) : (
@@ -282,7 +307,7 @@ function DiffBody({
       <div
         ref={host}
         data-viewer-label={label}
-        aria-hidden={status !== "ready" || undefined}
+        aria-hidden={displayStatus !== "ready" || undefined}
         className={cx(codeStyles.engine, s.engine)}
         style={
           status === "ready"
