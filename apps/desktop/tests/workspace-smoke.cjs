@@ -2286,6 +2286,17 @@ app.whenReady().then(async () => {
       unlinkSync(newFile)
       await until('!' + row('src/main.ts') + '.dataset.explorerGit && !' + row('src') + '.dataset.explorerGit && !' + row('') + '.dataset.explorerGit',
         'Reverting the last changes removes all decoration')
+      writeFileSync(tracked, 'const original = false;\n')
+      writeFileSync(newFile, 'untracked fixture')
+      await until(hasStatus('src/main.ts', 'modified') + ' && ' + hasStatus('src/new.txt', 'untracked'), 'External commit fixture is decorated')
+      // External commits update only Git metadata; no worktree file changes.
+      git('add', '.')
+      git('-c', 'user.name=TideCode test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+        '-c', 'core.hooksPath=NUL', 'commit', '-m', 'External change')
+      await js("window.dispatchEvent(new Event('focus'))")
+      await until('!' + row('src/main.ts') + '.dataset.explorerGit && !' + row('src/new.txt') + '.dataset.explorerGit && !' + row('src') + '.dataset.explorerGit && !' + row('') + '.dataset.explorerGit',
+        'External commit clears Explorer colors while Source Control stays closed')
+      assert.notEqual(await js('getComputedStyle(' + tabLabel + ').color'), 'rgb(232, 197, 106)', 'External commit clears open-tab color too')
       if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
       await contextMenu('src')
       await menuAction('New File')
@@ -2807,7 +2818,7 @@ app.whenReady().then(async () => {
       const reads = sidebarGitReads
       await js("window.dispatchEvent(new Event('focus'))")
       await wait(250)
-      assert.equal(sidebarGitReads, reads, 'Hidden Git does not poll on focus')
+      assert.equal(sidebarGitReads, reads + 1, 'One shared visible decoration refresh on focus; hidden Source Control does not duplicate it')
       sidebarSnapshotHold = new Promise(resolve => { release = resolve })
       await click('Source Control')
       assert.ok(await js(draft + ".value === 'Keep my draft' && document.querySelector('[data-source-commit][data-head]').getAttribute('aria-expanded') === 'true'"))

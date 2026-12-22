@@ -286,22 +286,33 @@ export function EditorWorkspace({
   const branchFromPanel = section === 'source-control'
   useEffect(() => {
     const bridge = window.tidecodeProjects
-    if (!openProjectId || !bridge || branchFromPanel || covered) return
+    if (!openProjectId || !bridge || !gitReader || branchFromPanel || covered) return
     let current = true
     let pending = false
-    const update = () => {
+    const update = async () => {
       if (pending) return
       pending = true
-      void bridge.gitBranch(openProjectId).then(result => {
-        if (current) acceptBranch(openProjectId, result.ok ? result.value : null)
-      }, () => {
+      try {
+        // Explorer and editor tabs display Git status even without an open
+        // Source Control panel. Refresh their shared snapshot, not just HEAD.
+        const result = await gitReader.read()
+        if (!current) return
+        if (result.ok) {
+          acceptBranch(openProjectId, result.value.kind === 'repository' ? result.value.branch || 'Detached HEAD' : null)
+          return
+        }
+        const fallback = await bridge.gitBranch(openProjectId)
+        if (current) acceptBranch(openProjectId, fallback.ok ? fallback.value : null)
+      } catch {
         if (current) acceptBranch(openProjectId, null)
-      }).finally(() => { pending = false })
+      } finally { pending = false }
     }
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') update() }, 8_000)
-    window.addEventListener('focus', update)
-    return () => { current = false; clearInterval(timer); window.removeEventListener('focus', update) }
-  }, [openProjectId, branchFromPanel, covered, acceptBranch])
+    const whenVisible = () => { if (document.visibilityState === 'visible') void update() }
+    const timer = window.setInterval(whenVisible, 8_000)
+    window.addEventListener('focus', whenVisible)
+    document.addEventListener('visibilitychange', whenVisible)
+    return () => { current = false; clearInterval(timer); window.removeEventListener('focus', whenVisible); document.removeEventListener('visibilitychange', whenVisible) }
+  }, [openProjectId, gitReader, branchFromPanel, covered, acceptBranch])
   const branchName = branchInfo?.id === openProjectId ? branchInfo.name : null
   const [settledGitReader, setSettledGitReader] = useState<ProjectGitReader>()
   const gitPaintReady = !gitReader || !window.tidecodeProjects || Boolean(explorerGitSnapshot) ||
