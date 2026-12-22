@@ -3,7 +3,8 @@ import { DiffViewer } from '../ui/components/diff-viewer/DiffViewer'
 import type { PreviewFileDiff } from './FileDiffPreview'
 import styles from '../source-control/SourceControlPanel.module.css'
 
-export const ChatDiffTabHost = createContext<((id: string, file: PreviewFileDiff) => void) | null>(null)
+export const ChatDiffTabHost = createContext<((id: string, file: PreviewFileDiff, proposed?: boolean) => void) | null>(null)
+export const ChatFolderRevealHost = createContext<((path: string) => void) | null>(null)
 
 export function ChatDiffTab({ file, hideUnchanged, selected = true }: { file: PreviewFileDiff; hideUnchanged: boolean; selected?: boolean }) {
   const surface = useRef<HTMLElement>(null)

@@ -8,7 +8,7 @@ import styles from './ChatActivity.module.css'
 export const approvalModes = ['Manual', 'Approve for me', 'Full access'] as const
 export type ApprovalMode = typeof approvalModes[number]
 export type ApprovalDecision = 'approved' | 'denied'
-export type ApprovalChange = { kind: 'edit' | 'create' | 'delete'; path: string; folder?: boolean }
+export type ApprovalChange = { kind: 'edit' | 'create' | 'delete'; path: string; folder?: boolean; onInspect?: () => void }
 const changeStatuses = {
   edit: { letter: 'M', label: 'Modified' },
   create: { letter: 'A', label: 'Added' },
@@ -101,13 +101,17 @@ function ChatApproval({ changes, onDecision }: {
   onDecision: (decision: ApprovalDecision) => void
 }) {
   return <section className={styles.approval} aria-label="Mock approval request">
-    <ul className={styles.approvalChanges}>{changes.map(({ kind, path, folder }) => {
+    <ul className={styles.approvalChanges}>{changes.map(({ kind, path, folder, onInspect }) => {
       const status = changeStatuses[kind]
       const filename = path.replace(/\/$/, '').split('/').at(-1) ?? path
-      return <li key={kind + path} data-change={kind} className={styles.approvalRow}>
+      const contents = <>
         {folder ? <Folder size={14} aria-hidden="true" /> : <WorkspaceFileIcon filename={filename} />}
         <span className={styles.approvalPath}>{path}{folder && !path.endsWith('/') ? '/' : ''}</span>
         <span className={styles.approvalStatus} data-status={status.letter} role="img" aria-label={status.label}>{status.letter}</span>
+      </>
+      return <li key={kind + path} data-change={kind} className={onInspect ? styles.approvalInteractive : styles.approvalRow}>
+        {onInspect ? <button type="button" className={styles.approvalRow} data-approval-inspect
+          aria-label={(folder ? 'Reveal folder ' : 'Preview proposed changes to ') + path} onClick={onInspect}>{contents}</button> : contents}
       </li>
     })}</ul>
     <div className={styles.approvalActions}>

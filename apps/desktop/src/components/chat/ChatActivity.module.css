@@ -39,7 +39,7 @@
 }
 .approvalDock {
   --approval-open-progress: 0;
-  --approval-open-width: var(--chat-composer-width);
+  --approval-open-width: min(var(--chat-composer-width), 420px);
   --approval-row-height: 30px;
   --approval-inset: 10px;
   --approval-ease: cubic-bezier(.22, .72, .24, 1);
@@ -60,6 +60,7 @@
   background: var(--ss-panel);
   transition: --approval-open-progress 260ms var(--approval-ease), border-radius 260ms var(--approval-ease);
 }
+[data-editor-chat="true"] .approvalDock { --approval-open-width: var(--chat-composer-width); }
 .approvalDock[data-expanded="true"] {
   --approval-open-progress: 1;
   border-radius: var(--ss-card-radius);
@@ -68,19 +69,19 @@
   flex: none;
   justify-content: flex-start;
   white-space: nowrap;
-  min-height: 28px; padding: 3px var(--approval-inset); gap: 6px;
+  min-height: calc(28px + (var(--approval-row-height) - 28px) * var(--approval-open-progress));
+  margin-block-start: calc(4px * var(--approval-open-progress));
+  padding: 3px var(--approval-inset); gap: 6px;
   font-size: var(--chat-message-font-size, 14px);
   line-height: 16px;
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  transition: margin-block-start 260ms var(--approval-ease);
+  transition: none;
 }
 .approvalTrigger.approvalTrigger:hover { background: transparent; box-shadow: none; }
 .approvalTrigger.approvalTrigger:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: -2px; }
 .approvalDock[data-expanded="true"] .approvalTrigger {
-  min-height: var(--approval-row-height);
-  margin-block-start: 4px;
   pointer-events: none;
 }
 .approvalDot { width: 7px; height: 7px; border-radius: 50%; background: var(--ss-amber); flex: none; }
@@ -89,17 +90,12 @@
   position: relative;
   height: calc(var(--approval-content-height, 0px) * var(--approval-open-progress));
   overflow: visible clip;
-  opacity: 0;
-  transition: opacity 100ms ease;
-}
-.approvalDock[data-expanded="true"] .approvalDetails {
-  opacity: 1;
-  transition: opacity 150ms ease 65ms;
 }
 .approvalDetails .approval {
   position: absolute;
   inset-inline-start: 50%;
-  inset-block-start: 0;
+  /* Keep rows and decision buttons stationary while the outer tray expands. */
+  inset-block-end: 0;
   translate: -50% 0;
   box-sizing: border-box;
   /* Let the row paint overlap the border edge; the dock itself clips it. */
@@ -120,6 +116,9 @@
   box-sizing: border-box;
   padding: 5px calc(var(--approval-inset) + 1px);
 }
+.approvalInteractive { min-width: 0; }
+.approvalInteractive button { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.approvalInteractive button:focus-visible { outline: 1px solid var(--ss-focus); outline-offset: -2px; }
 .approvalChanges > li:hover { background: var(--ss-hover); }
 .approvalChanges svg { margin-top: 3px; }
 .approvalStatus { text-align: center; font-size: 10px; font-weight: 700; }

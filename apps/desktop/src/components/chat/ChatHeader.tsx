@@ -10,7 +10,7 @@ export function ChatHeader({ title, onRenameTitle, actions }: { title: string; o
       ) : (
         <h1>{title}</h1>
       )}
-      {actions && <div className={styles.actions}>{actions}</div>}
+      {actions && <div className={styles.actions} data-compact-hover>{actions}</div>}
     </header>
   )
 }

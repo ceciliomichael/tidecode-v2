@@ -1,10 +1,12 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
-import { Paperclip } from 'lucide-react'
-import { IconButton } from '../ui/components/button/Button'
+import { Ellipsis, Paperclip } from 'lucide-react'
+import { Button, IconButton } from '../ui/components/button/Button'
 import { Textarea } from '../ui/components/input/Input'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
+import { Popover } from '../ui/components/popover/Popover'
 import { Select, type SelectProps } from '../ui/components/select/Select'
 import { approvalModes, type ApprovalMode } from './ChatApproval'
+import { ContextIndicator } from './ContextIndicator'
 import { mockModelOptions, type MockModelSelection } from './mockModelOptions'
 import styles from './ChatComposer.module.css'
 
@@ -50,6 +52,41 @@ function ComposerSelect({ options, ...props }: SelectProps) {
 export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection }: ChatComposerProps) {
   const [text, setText] = useState('')
   const model = mockModelOptions.find(option => option.value === modelSelection.model) ?? mockModelOptions[0]
+  const labels = [approvalMode, model.label, ...(model.efforts.length ? [modelSelection.effort] : [])]
+  const [visibleCount, setVisibleCount] = useState(labels.length)
+  const toolbar = useRef<HTMLDivElement>(null)
+  const rightControls = useRef<HTMLDivElement>(null)
+  const labelSizer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const node = toolbar.current, right = rightControls.current, sizer = labelSizer.current
+    if (!node || !right || !sizer) return
+    const update = () => {
+      const widths = [...sizer.children].map(child => Math.ceil(child.getBoundingClientRect().width) + 2)
+      // Toolbar gap and paperclip, including the adjacent two-pixel gap.
+      const available = node.clientWidth - right.getBoundingClientRect().width - 8 - 30
+      if (widths.reduce((sum, width) => sum + width, 0) <= available) {
+        setVisibleCount(widths.length)
+        return
+      }
+      let used = 26, count = 0 // reserve the compact overflow button and gap
+      for (const width of widths) {
+        if (used + width > available) break
+        used += width
+        count++
+      }
+      setVisibleCount(count)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    observer.observe(right)
+    observer.observe(sizer)
+    return () => observer.disconnect()
+  }, [])
+  function chooseModel(value: string) {
+    const next = mockModelOptions.find(option => option.value === value)
+    if (next) onModelSelection({ model: next.value, effort: next.defaultEffort })
+  }
   const textarea = useRef<HTMLTextAreaElement>(null)
   const canSend = text.trim().length > 0
   useImperativeHandle(ref, () => ({ hasDraft: canSend }), [canSend])
@@ -103,36 +140,60 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
         onValueChange={setText}
         onKeyDown={handleKeyDown}
       />
-      <div className={styles.toolbar}>
+      <div ref={toolbar} className={styles.toolbar}>
         <div className={styles.leftControls}>
           <span className={styles.paperclip} aria-hidden="true"><Paperclip size={14} /></span>
-          <ComposerSelect label="Approval mode" value={approvalMode}
+          {visibleCount >= 1 && <ComposerSelect label="Approval mode" value={approvalMode}
             options={approvalOptions}
-            onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />
-          <ComposerSelect label="Model" value={model.value}
+            onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />}
+          {visibleCount >= 2 && <ComposerSelect label="Model" value={model.value}
             options={mockModelOptions}
-            onValueChange={value => {
-              const next = mockModelOptions.find(option => option.value === value)
-              if (next) onModelSelection({ model: next.value, effort: next.defaultEffort })
-            }} />
-          {model.efforts.length > 0 && (
+            onValueChange={chooseModel} />}
+          {visibleCount >= 3 && model.efforts.length > 0 && (
             <ComposerSelect label="Reasoning effort" value={modelSelection.effort}
               options={model.efforts.map(effort => ({ value: effort, label: effort }))}
               onValueChange={effort => onModelSelection({ model: model.value, effort })} />
           )}
+          {visibleCount < labels.length && (
+            <Popover label="Chat settings" iconOnly triggerContent={<Ellipsis size={16} />} triggerProps={{ size: 'sm', variant: 'ghost' }}
+              side="top" align="start" panelWidth={180} className={styles.settingsPopover}>
+              <div className={styles.settingsGroups}>
+                {visibleCount < 2 && <section aria-label="Model options">
+                  <h3>Model</h3>
+                  {mockModelOptions.map(option => <Button key={option.value} variant="ghost" size="sm" align="start" aria-pressed={model.value === option.value}
+                    className={styles.settingOption} onClick={() => chooseModel(option.value)}>{option.label}</Button>)}
+                </section>}
+                {visibleCount < 3 && model.efforts.length > 0 && <section aria-label="Reasoning options">
+                  <h3>Reasoning</h3>
+                  {model.efforts.map(effort => <Button key={effort} variant="ghost" size="sm" align="start" aria-pressed={modelSelection.effort === effort}
+                    className={styles.settingOption} onClick={() => onModelSelection({ model: model.value, effort })}>{effort}</Button>)}
+                </section>}
+                {visibleCount < 1 && <section aria-label="Approval options">
+                  <h3>Approval mode</h3>
+                  {approvalModes.map(mode => <Button key={mode} variant="ghost" size="sm" align="start" aria-pressed={approvalMode === mode}
+                    className={styles.settingOption} onClick={() => onApprovalMode(mode)}>{mode}</Button>)}
+                </section>}
+              </div>
+            </Popover>
+          )}
+          <div ref={labelSizer} className={styles.toolbarSizer} aria-hidden="true">{labels.map((label, index) => <span key={index}>{label}</span>)}</div>
         </div>
-        <Tooltip content="Send message">
-          <IconButton
-            shape="circle"
-            size="md"
-            variant="primary"
-            type="submit"
-            label="Send message"
-            disabled={!canSend}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
-          </IconButton>
-        </Tooltip>
+        <div ref={rightControls} className={styles.rightControls}>
+          {/* Illustrative sample until real model context accounting is connected. */}
+          <ContextIndicator usedTokens={30720} maxTokens={128000} />
+          <Tooltip content="Send message">
+            <IconButton
+              shape="circle"
+              size="md"
+              variant="primary"
+              type="submit"
+              label="Send message"
+              disabled={!canSend}
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
+            </IconButton>
+          </Tooltip>
+        </div>
       </div>
     </form>
   )

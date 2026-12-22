@@ -145,8 +145,8 @@ async function run() {
         return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width, height: box.height,
           glyph: glyph.width, normal: getComputedStyle(add).backgroundColor }
       }, selector)
-      closeTo(before.width, 32, 'New terminal button width')
-      closeTo(before.height, 32, 'New terminal button height')
+      closeTo(before.width, 26, 'New terminal button width')
+      closeTo(before.height, 26, 'New terminal button height')
       assert.ok(before.glyph >= 14 && before.glyph <= 16, 'New terminal glyph remains compact')
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x, y: before.y })
       await waitFor(() => js((q, color) => {
@@ -359,12 +359,10 @@ async function run() {
   }
   assert.equal(await editor(), false)
   assert.ok(await js(() => Boolean(document.querySelector('header button[aria-label="Terminal"]'))))
-  await label('Source Control')
+  await label('Open side panel')
   assert.ok(await js(() => Boolean(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]'))))
-  await label('Diff')
-  assert.ok(await js(() => document.querySelector('[aria-label="Diff panel"]').innerText.includes('Workspace changes are not connected yet.')))
-  assert.ok(!await js(() => document.querySelector('[aria-label="Source Control panel"]')))
-  await label('Close Diff panel')
+  await label('Collapse side panel')
+  assert.ok(!await js(() => document.querySelector('[data-chat-workspace-panel]')))
 
   await label('Terminal')
   assert.ok(await term())
@@ -383,6 +381,13 @@ async function run() {
   assert.equal(await activeTab(), 'Terminal 1')
   assert.equal(await js(pane => Boolean(document.querySelector(pane + ' [role="tab"] svg')), selector), false)
   assert.equal(await js(pane => getComputedStyle(document.querySelector(pane + ' button[aria-label="New terminal tab"]')).borderRadius, selector), '8px')
+  assert.ok(await js(pane => {
+    const add = document.querySelector(pane + ' button[aria-label="New terminal tab"]')
+    const max = document.querySelector(pane + ' button[aria-label="Maximize terminal"]')
+    const a = add.getBoundingClientRect(), b = max.getBoundingClientRect()
+    const actions = add.closest('header').querySelector('[class*=tabActions]')
+    return a.width === 26 && a.height === 26 && b.width === 26 && b.height === 26 && Math.abs(b.left - a.right - 2) < 1 && getComputedStyle(actions).borderLeftWidth === '0px'
+  }, selector), 'Terminal header actions are compact, closely spaced and divider-free')
   const chatDensity = await js(() => {
     const prompt = document.querySelector('textarea[aria-label="Message"]')
     const heading = document.querySelector('[aria-label="Conversation"] h1')
@@ -417,24 +422,24 @@ async function run() {
   await output('TIDECODE_INTERRUPTED')
   assert.equal(opens.length, 1)
 
-  await label('Diff')
+  await label('Open side panel')
   const chatLayout = await js(q => {
     const terminal = document.querySelector(q).getBoundingClientRect()
     const chat = document.querySelector('[aria-label="AI conversation"]').getBoundingClientRect()
-    const side = document.querySelector('[aria-label="Diff panel"]').getBoundingClientRect()
-    const header = document.querySelector('header:has(button[aria-label=Terminal])').getBoundingClientRect()
+    const side = document.querySelector('[aria-label="Source Control panel"]').getBoundingClientRect()
+    const header = document.querySelector('[class*=chatWorkspaceHeader]').getBoundingClientRect()
     return { terminalLeft: terminal.left, chatLeft: chat.left, terminalTop: terminal.top, chatBottom: chat.bottom,
-      terminalRight: terminal.right, sideLeft: side.left, sideTop: side.top, headerBottom: header.bottom }
+      terminalRight: terminal.right, sideLeft: side.left, sideTop: side.top, headerTop: header.top }
   }, selector)
   closeTo(chatLayout.terminalLeft, chatLayout.chatLeft, 'Chat terminal starts at conversation left edge')
   closeTo(chatLayout.terminalRight, chatLayout.sideLeft, 'Chat terminal must not extend beneath its right-hand panel')
   closeTo(chatLayout.terminalTop, chatLayout.chatBottom, 'Chat terminal sits below the conversation')
-  closeTo(chatLayout.sideTop, chatLayout.headerBottom, 'The placeholder starts below the title header')
+  closeTo(chatLayout.sideTop, chatLayout.headerTop, 'The side panel fills the Chat workspace height')
   await checkResizeAndMaximize('Chat')
   // Put the normal grip back in the middle of the range for the Editor pointer test.
   await js(q => document.querySelector(q + ' [role=separator]').focus(), selector)
   for (let move = 0; move < 14; move++) await key('ArrowDown', 'ArrowDown', 40)
-  await label('Close Diff panel')
+  await label('Collapse side panel')
 
   const previousSizes = sizes.length
   await setView('Editor View')
@@ -496,8 +501,8 @@ async function run() {
     }
   }, selector)
   assert.equal(editorDensity.terminalBorder, editorDensity.fileBorder, 'Active terminal and file tabs should have matching top borders')
-  assert.ok(editorDensity.composer < chatDensity.composer, 'Editor AI chat should still use a more compact composer')
-  assert.deepEqual(editorDensity.prompt, ['15px', '24px', 30], 'Match V1 typography without changing the single-line field height')
+  closeTo(editorDensity.composer, chatDensity.composer, 'Editor and Chat use the same compact composer')
+  assert.deepEqual(editorDensity.prompt, ['14px', '24px', 30], 'Match the unified chat font without changing the single-line field height')
   assert.equal(editorDensity.heading, 'Start a conversation in TermOne')
   assert.equal(editorDensity.subtitle, 'Send a message to begin chatting')
   assert.match(editorDensity.wordmark, /tidecode-word\.svg/)

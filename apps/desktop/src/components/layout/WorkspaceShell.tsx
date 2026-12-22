@@ -124,6 +124,7 @@ export function WorkspaceShell({
       >
         <div
           className={styles.controls}
+          data-compact-hover
           hidden={compact}
         >
           <Tooltip content={toggleLabel} side="bottom">

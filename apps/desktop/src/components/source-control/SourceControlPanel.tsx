@@ -77,6 +77,7 @@ export interface HistoryDiffLabel {
 interface Props {
   reader?: ProjectGitReader
   quietInitialRead?: boolean
+  alwaysShowChanges?: boolean
   projectId?: string
   hasDraft?: (paths?: readonly string[]) => boolean
   onFilesChanged?: (paths?: string[]) => void
@@ -85,9 +86,10 @@ interface Props {
   onClose?: () => void
 }
 
-export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
+export function SourceControlPanel({ projectId, reader, quietInitialRead, alwaysShowChanges = false, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
   const baseId = useId()
-  const [changesOpen, setChangesOpen] = useState(true)
+  const [changesExpanded, setChangesOpen] = useState(true)
+  const changesOpen = alwaysShowChanges || changesExpanded
   const [historyOpen, setHistoryOpen] = useState(true)
   const [stagedOpen, setStagedOpen] = useState(true)
   const [unstagedOpen, setUnstagedOpen] = useState(true)
@@ -206,14 +208,14 @@ export function SourceControlPanel({ projectId, reader, quietInitialRead, hasDra
   return <section className={styles.panel} aria-label="Source Control" aria-busy={checking || undefined}>
     <div ref={body} className={styles.body}>
       <section className={styles.changes} data-open={changesOpen} aria-label="Working changes">
-        <div className={styles.changesHeading}>
+        {!alwaysShowChanges && <div className={styles.changesHeading}>
           <button type="button" className={styles.sectionToggle} aria-expanded={changesOpen} aria-controls={baseId + '-changes'}
             onClick={() => setChangesOpen(!changesOpen)}>Changes
             <ChevronDown size={13} className={styles.chevron} data-open={changesOpen} />
           </button>
           {onClose && <Action label="Close Source Control panel" onClick={onClose}><X size={16} /></Action>}
-        </div>
-        <div id={baseId + '-changes'} className={styles.changeContent} hidden={!changesOpen}>
+        </div>}
+        <div id={baseId + '-changes'} className={styles.changeContent} data-attached={alwaysShowChanges || undefined} hidden={!changesOpen}>
           {repo || (quietInitialRead && checking) ? <><div className={styles.commit}>
             <Textarea variant="outline" className={commitStyles.commitField} rows={3} aria-label="Commit message"
               placeholder="Commit message" disabled={busy} value={message} onValueChange={setMessage} />

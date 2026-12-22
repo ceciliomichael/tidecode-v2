@@ -21,9 +21,10 @@
   white-space: nowrap;
 }
 
+[data-editor-layout="false"] .header { border-bottom-color: transparent; padding-inline-end: 8px; }
 [data-editor-layout="false"] .header:has(.actions) { gap: 8px; }
 [data-editor-layout="false"] .header .actions {
-  --ss-control-height-sm: 32px;
+  --ss-control-height-sm: 26px;
   --ss-icon-size-sm: 16px;
   --ss-icon-size-md: 16px;
   --ss-icon-button-radius: 10px;
@@ -81,7 +82,7 @@
 }
 
 [data-editor-chat="true"] .header {
-  padding-inline: 12px 4px;
+  padding-inline: 12px 8px;
   gap: 8px;
 }
 
@@ -106,7 +107,7 @@
 }
 
 [data-editor-chat="true"] .header {
-  padding-inline: 12px 4px;
+  padding-inline: 12px 8px;
   height: var(--workspace-panel-header-height, 40px);
   background-color: inherit;
   border-block-end-color: transparent;
@@ -114,6 +115,10 @@
   gap: 8px;
 }
 
+[data-editor-chat="true"] .header .actions {
+  --ss-control-height-sm: var(--editor-chat-header-control-size, 26px);
+  --ss-icon-size-sm: var(--editor-chat-header-icon-size, 18px);
+}
 [data-editor-chat="true"] .titleControl { height: 32px; }
 [data-editor-chat="true"] .header .titleButton,
 [data-editor-chat="true"] .header input.titleInput {

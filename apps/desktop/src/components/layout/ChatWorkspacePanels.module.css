@@ -8,16 +8,8 @@
   border-inline-start: 1px solid var(--ss-line);
 }
 
-.header {
-  display: flex;
-  flex: 0 0 40px;
-  gap: 4px;
-  justify-content: space-between;
-  align-items: center;
-  padding-inline: 12px 6px;
-  border-bottom: 1px solid var(--ss-line);
-  color: var(--ss-muted);
-  font-size: var(--ss-font-size-small);
-}
-
 .empty { display: grid; place-items: center; flex: 1; min-height: 0; overflow: auto; padding-inline: 8px; text-align: center; }
+
+.content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+
+.content > [aria-label="Source Control"] { --source-surface: var(--ss-panel); }

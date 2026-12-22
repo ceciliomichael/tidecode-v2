@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
-import { ChatWorkspacePanel, ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
+import { ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
 import { defaultMockModelSelection } from './components/chat/mockModelOptions'
 import { ChatHeader } from './components/chat/ChatHeader'
@@ -48,6 +48,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsPage, setSettingsPage] = useState('general')
   const [chatTool, setChatTool] = useState<ChatWorkspaceTool | null>(null)
+  const [chatSourceOpen, setChatSourceOpen] = useState(false)
   const [dialog, setDialog] = useState<'projects' | 'editorProjects' | 'newChat' | 'history' | null>(null)
   const [sidebarQuery, setSidebarQuery] = useState('')
   const editorView = settings.workspaceView === 'editor'
@@ -228,9 +229,18 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
         wordWrap={settings.editorWordWrap} enabled={editorView} hidden={settingsOpen}
         onSettings={openSettings} onNewChat={() => setDialog('newChat')} onHistory={() => setDialog('history')}
         chatViewActions={<ChatWorkspacePanelActions active={chatTool}
-          onToggle={panel => setChatTool(previous => previous === panel ? null : panel)} />}
-        chatSidePanel={chatTool ? (hasDraft, refresh) => <ChatWorkspacePanel tool={chatTool} projectId={editorProject?.id}
-          hasDraft={hasDraft} onFilesChanged={refresh} onClose={() => setChatTool(null)} /> : null}
+          onToggle={() => {
+            if (chatTool) setChatTool(null)
+            else { setChatSourceOpen(true); setChatTool('source') }
+          }} />}
+        chatTool={chatTool} chatSourceOpen={chatSourceOpen}
+        onOpenChatSourcePanel={() => { setChatSourceOpen(true); setChatTool('source') }}
+        onCloseChatSourceTab={hasDiff => {
+          setChatSourceOpen(false)
+          setChatTool(previous => previous === 'source' ? (hasDiff ? 'diff' : null) : previous)
+        }}
+        onOpenChatDiffPanel={() => { setChatSourceOpen(true); setChatTool('diff') }}
+        onCloseChatDiffPanel={() => setChatTool(previous => previous === 'diff' ? (chatSourceOpen ? 'source' : null) : previous)}
         renderHeader={actions => <ChatHeader
           key={chat.active?.id ?? 'new'}
           actions={actions}

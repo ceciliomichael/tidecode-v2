@@ -1,8 +1,9 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { useContext, useEffect, useState, type MouseEvent } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
 import { Button } from '../ui/components/button/Button'
 import { FileDiffPreview, type PreviewFileDiff } from './FileDiffPreview'
+import { ChatDiffTabHost, ChatFolderRevealHost } from './ChatDiffTab'
 import { Markdown } from '../ui/components/markdown/Markdown'
 import { ChatActivity, mockTimeline, requiresMockApproval, useMockClock, type MockActivity } from './ChatActivity'
 import { ChatApprovalDock, type ApprovalChange, type ApprovalDecision, type ApprovalMode } from './ChatApproval'
@@ -65,6 +66,8 @@ function MockAssistant({ message, demo, compact }: {
 export function ChatMessages({ messages, emptyStateFolderName, onDecision }: ChatMessagesProps) {
   const { scrollArea, content, following, jumpToLatest } = useChatFollowScroll(messages.length > 0)
   const compact = emptyStateFolderName !== undefined
+  const openDiff = useContext(ChatDiffTabHost)
+  const revealFolder = useContext(ChatFolderRevealHost)
   const pending = messages.find(message => message.activity && message.demo && message.demo.mode !== 'Full access' && !message.demo.decision)
   const [clock, setClock] = useState(Date.now)
   const reviewAt = pending?.demo ? pending.demo.startedAt + mockTimeline.streaming : null
@@ -74,10 +77,10 @@ export function ChatMessages({ messages, emptyStateFolderName, onDecision }: Cha
     return () => window.clearTimeout(timer)
   }, [reviewAt])
   const activeReview = reviewAt !== null && clock >= reviewAt ? pending : undefined
-  const reviewFiles = activeReview?.activity?.changes.flatMap<ApprovalChange>(({ result }) => {
+  const reviewFiles = activeReview?.activity?.changes.flatMap<ApprovalChange>(({ result, label }) => {
     if (!activeReview.demo || !requiresMockApproval(result, activeReview.demo.mode)) return []
-    if (result.kind === 'delete') return [{ kind: 'delete', path: result.path, folder: result.folder }]
-    return [{ kind: result.file.status === 'added' ? 'create' : 'edit', path: result.file.filename }]
+    if (result.kind === 'delete') return [{ kind: 'delete', path: result.path, folder: result.folder, onInspect: result.folder && revealFolder ? () => revealFolder(result.path) : undefined }]
+    return [{ kind: result.file.status === 'added' ? 'create' : 'edit', path: result.file.filename, onInspect: openDiff ? () => openDiff('proposal:' + activeReview.demo!.id + ':' + label, result.file, true) : undefined }]
   }) ?? []
 
   function navigateFragment(event: MouseEvent<HTMLElement>) {

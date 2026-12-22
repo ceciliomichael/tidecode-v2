@@ -29,7 +29,8 @@ import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
 import { ProjectGitReader } from '../source-control/projectGitReader'
 import { SourceControlPanel, type HistoryDiffLabel } from '../source-control/SourceControlPanel'
 import { GitFileDiff } from '../source-control/GitFileDiff'
-import { ChatDiffTab, ChatDiffTabHost } from '../chat/ChatDiffTab'
+import { ChatDiffTab, ChatDiffTabHost, ChatFolderRevealHost } from '../chat/ChatDiffTab'
+import { ChatWorkspacePanel, type ChatWorkspaceTool } from './ChatWorkspacePanels'
 import type { PreviewFileDiff } from '../chat/FileDiffPreview'
 import type { GitDiffRequest } from '../../shared/projectGit'
 import type { ProjectReplaceRequest, ProjectSearchMatch } from '../../shared/projectWorkspace'
@@ -146,7 +147,12 @@ interface EditorWorkspaceProps {
   renderHeader: (actions: ReactNode) => ReactNode
   children: ReactNode
   chatViewActions: ReactNode
-  chatSidePanel: ((guard: (paths?: readonly string[]) => boolean, refresh: (paths?: string[]) => void) => ReactNode) | null
+  chatTool: ChatWorkspaceTool | null
+  chatSourceOpen: boolean
+  onOpenChatSourcePanel: () => void
+  onCloseChatSourceTab: (hasDiff: boolean) => void
+  onOpenChatDiffPanel: () => void
+  onCloseChatDiffPanel: () => void
   layout: WorkspaceLayout
   onLayoutChange: (patch: Partial<WorkspaceLayout>) => void
   projectTabs: ProjectTabs[]
@@ -183,9 +189,11 @@ function EditorDocumentStatus({ filename, editor, retained }: {
 
 export function EditorWorkspace({
   project, hasProjects, onProjects, onAddProject, enabled, wordWrap, hidden, onNewChat, onSettings, onHistory,
-  children, renderHeader, chatViewActions, chatSidePanel,
+  children, renderHeader, chatViewActions, chatTool, chatSourceOpen, onOpenChatSourcePanel, onCloseChatSourceTab, onOpenChatDiffPanel, onCloseChatDiffPanel,
   layout, onLayoutChange, projectTabs, onChangeProjectTabs,
 }: EditorWorkspaceProps) {
+  const chatDiffOpen = chatTool === 'diff'
+  const chatSideOpen = !enabled && chatTool !== null
   const { editorSection: section, editorChatOpen: chatOpen } = layout
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
@@ -195,6 +203,9 @@ export function EditorWorkspace({
   const chatPanel = useRef<HTMLElement>(null)
   const chatId = useId()
   const [chatDragWidth, setChatDragWidth] = useState<number>()
+  const [chatSideWidth, setChatSideWidth] = useState<number>()
+  const chatSideRef = useRef<HTMLDivElement>(null)
+  const chatSideId = useId()
   const sidebarWidth = sidebarDragWidth ?? layout.editorSidebarWidth
   const chatWidth = chatDragWidth ?? layout.editorChatWidth
   const [confirmReload, setConfirmReload] = useState<{ projectId: string; relative: string }>()
@@ -237,7 +248,9 @@ export function EditorWorkspace({
     onHeight: setTerminalHeight }
   const toggleMaximize = () => setMaximizedFor(maximized ? undefined : terminalProject)
   const openProjectId = enabled && !hidden ? project?.id ?? null : null
-  const gitReader = useMemo(() => openProjectId ? new ProjectGitReader(openProjectId) : undefined, [openProjectId])
+  const diffProjectId = project?.id ?? null
+  const gitReaderProjectId = !hidden ? diffProjectId : null
+  const gitReader = useMemo(() => gitReaderProjectId ? new ProjectGitReader(gitReaderProjectId) : undefined, [gitReaderProjectId])
   const explorerGitSnapshot = useSyncExternalStore(
     gitReader?.subscribe ?? noGitSubscription, gitReader?.getSnapshot ?? noGitSnapshot,
   )
@@ -331,40 +344,42 @@ export function EditorWorkspace({
   const [activeDiagram, setActiveDiagram] = useState<string>()
   const [diffTabs, setDiffTabs] = useState<({ id: string; hideUnchanged?: boolean } & (
     { kind: 'git'; projectId: string; request: GitDiffRequest; historyLabel?: HistoryDiffLabel } |
-    { kind: 'chat'; projectId: string | null; file: PreviewFileDiff }
+    { kind: 'chat'; projectId: string | null; file: PreviewFileDiff; proposed?: boolean }
   ))[]>([])
   const [activeDiff, setActiveDiff] = useState<string>()
-  const [warmDiffs, setWarmDiffs] = useState<{ projectId: string | null; ids: string[] }>({ projectId: openProjectId, ids: [] })
-  if (warmDiffs.projectId !== openProjectId) setWarmDiffs({ projectId: openProjectId, ids: [] })
+  const [warmDiffs, setWarmDiffs] = useState<{ projectId: string | null; ids: string[] }>({ projectId: diffProjectId, ids: [] })
+  if (warmDiffs.projectId !== diffProjectId) setWarmDiffs({ projectId: diffProjectId, ids: [] })
 
-  const visibleDiffTabs = diffTabs.filter(tab => tab.projectId === openProjectId)
-  const activeDiffTab = visibleDiffTabs.find(tab => tab.id === activeDiff)
-  const warmIds = warmDiffs.projectId === openProjectId ? warmDiffs.ids : []
+  const visibleDiffTabs = diffTabs.filter(tab => tab.projectId === diffProjectId)
+  const activeDiffTab = visibleDiffTabs.find(tab => tab.id === activeDiff) ?? (!enabled && chatDiffOpen ? visibleDiffTabs.at(-1) : undefined)
+  const warmIds = warmDiffs.projectId === diffProjectId ? warmDiffs.ids : []
   const retainedIds = [...new Set([...(activeDiffTab ? [activeDiffTab.id] : []), ...warmIds])].slice(0, 3)
   const foldDiffContext = activeDiffTab?.hideUnchanged ?? true
   function activateDiff(id: string) {
     setActiveDiff(id)
     setWarmDiffs(current => ({
-      projectId: openProjectId,
-      ids: [id, ...(current.projectId === openProjectId ? current.ids.filter(other => other !== id) : [])].slice(0, 3),
+      projectId: diffProjectId,
+      ids: [id, ...(current.projectId === diffProjectId ? current.ids.filter(other => other !== id) : [])].slice(0, 3),
     }))
   }
   const diffPath = activeDiffTab?.kind === 'git' ? activeDiffTab.request.path : activeDiffTab?.file.filename
   const breadcrumbFile = diffPath ?? active
   function openGitDiff(request: GitDiffRequest, historyLabel?: HistoryDiffLabel) {
-    if (!openProjectId) return
-    const id = 'git-diff:' + JSON.stringify([openProjectId, request])
-    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'git', id, projectId: openProjectId, request, historyLabel }])
+    if (!diffProjectId) return
+    const id = 'git-diff:' + JSON.stringify([diffProjectId, request])
+    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'git', id, projectId: diffProjectId, request, historyLabel }])
     setActiveDiagram(undefined)
     previews.deselect()
     activateDiff(id)
+    if (!enabled) onOpenChatDiffPanel()
   }
-  function openChatDiff(callId: string, file: PreviewFileDiff) {
-    const id = 'chat-diff:' + JSON.stringify([openProjectId, callId])
-    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'chat', id, projectId: openProjectId, file }])
+  function openChatDiff(callId: string, file: PreviewFileDiff, proposed = false) {
+    const id = 'chat-diff:' + JSON.stringify([diffProjectId, callId])
+    setDiffTabs(previous => previous.some(tab => tab.id === id) ? previous : [...previous, { kind: 'chat', id, projectId: diffProjectId, file, proposed }])
     setActiveDiagram(undefined)
     previews.deselect()
     activateDiff(id)
+    if (!enabled) onOpenChatDiffPanel()
   }
   const [diagramTarget, setDiagramTarget] = useState<HTMLDivElement | null>(null)
   const closeDiagram = useCallback((id: string) => {
@@ -422,6 +437,23 @@ export function EditorWorkspace({
     pendingTabReveal.current = next
     setTabHighlight(next)
   }
+  const [approvalFolderReveal, setApprovalFolderReveal] = useState<{ projectId: string; path: string }>()
+  function revealApprovalFolder(path: string) {
+    if (!openProjectId) return
+    if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
+    if (expandToEntry(path, true)) setApprovalFolderReveal({ projectId: openProjectId, path })
+  }
+  useLayoutEffect(() => {
+    if (!approvalFolderReveal) return
+    if (approvalFolderReveal.projectId !== openProjectId || section !== 'explorer') {
+      setApprovalFolderReveal(undefined)
+      return
+    }
+    if (explorerNavigation.current?.reveal(approvalFolderReveal.path, true)) {
+      selection.select(approvalFolderReveal.path)
+      setApprovalFolderReveal(undefined)
+    }
+  }, [approvalFolderReveal, openProjectId, section, tree, expanded])
   function revealBreadcrumb(path: string, folder: boolean) {
     if (!openProjectId || !breadcrumbFile) return
     if (section !== 'explorer') onLayoutChange({ editorSection: 'explorer' })
@@ -451,7 +483,11 @@ export function EditorWorkspace({
     toggleFolder(id)
   }
   const file = useProjectDocument({ projectId: openProjectId, active, document: content?.ok ? content.value : undefined,
-    onSaved: documentSaved, onClose: id => { previews.close(id); setRasterPage(id, id); selection.replace(id); closeFile(id) }, onOpen: selectFile, onReload: reloadDocument })
+    onSaved: documentSaved, onClose: id => {
+      const preview = previews.tabs.find(tab => tab.source === id)
+      previews.close(id); setRasterPage(id, id); selection.replace(id); closeFile(id)
+      selectNextAfterClose(preview ? [id, filePreviewTabId(preview)] : [id])
+    }, onOpen: selectFile, onReload: reloadDocument })
   const hasGitDraft = (paths?: readonly string[]) => !!project && file.hasProjectDraft(project.id, paths)
   function refreshAfterGit(paths?: string[]) {
     if (openProjectId) invalidateDocuments(openProjectId, paths ?? tabs)
@@ -546,7 +582,7 @@ export function EditorWorkspace({
   function selectEditorTab(id: string) {
     setEditorFocusRequest(undefined)
     if ((id.startsWith('git-diff:') || id.startsWith('chat-diff:'))) {
-      setActiveDiagram(undefined); previews.deselect(); activateDiff(id); return
+      setActiveDiagram(undefined); previews.deselect(); activateDiff(id); if (!enabled) onOpenChatDiffPanel(); return
     }
     setActiveDiff(undefined)
     if (id.startsWith('diagram-preview:')) {
@@ -564,17 +600,44 @@ export function EditorWorkspace({
     if (preview.source !== active) openFile(preview.source)
     previews.show(preview.source)
   }
+  const diffTabItems = visibleDiffTabs.map(tab => {
+              const path = tab.kind === 'git' ? tab.request.path : tab.file.filename
+              const label = path.split('/').at(-1) ?? path
+              const labelKind = tab.kind === 'chat' ? (tab.proposed ? 'proposed' : 'chat') : tab.request.kind === 'commit' ? tab.request.commit.slice(0, 7) : tab.request.kind
+              const history = tab.kind === 'git' && tab.request.kind === 'commit' ? tab.historyLabel : undefined
+              const beforeName = history?.beforePath.split('/').at(-1)
+              const comparison = history ? `${beforeName} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${label} (${labelKind})` : tab.kind === 'chat' && tab.proposed ? label + ' (proposed)' : label
+              const fullComparison = history && tab.kind === 'git' && tab.request.kind === 'commit'
+                ? `${history.beforePath} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${path} (${tab.request.commit.slice(0, 7)})`
+                : undefined
+              return { id: tab.id, label: comparison, accessibleLabel: label + ' (' + labelKind + ' diff)',
+                labelClassName: tab.kind === 'git' && tab.request.kind !== 'commit' ? gitLabelClass(path) : undefined,
+                tooltip: fullComparison ?? (tab.kind === 'git' ? projectAbsolutePath(project, path) : path) + ' (' + labelKind + ' diff)', icon: <FileDiff size={14} aria-hidden="true" /> }
+            })
+  const selectedEditorTab = !enabled && chatTool === 'source' ? 'chat-source-control' : activeDiffTab?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)
+  function selectNextAfterClose(closed: string[]) {
+    if (!selectedEditorTab || !closed.includes(selectedEditorTab)) return
+    const order = [...tabs.flatMap(id => {
+      const preview = previews.tabs.find(tab => tab.source === id)
+      return preview ? [id, filePreviewTabId(preview)] : [id]
+    }), ...diagramTabs.map(tab => 'diagram-preview:' + tab.id), ...visibleDiffTabs.map(tab => tab.id)]
+    const index = order.indexOf(selectedEditorTab)
+    const next = order.slice(index + 1).find(id => !closed.includes(id)) ?? order.slice(0, index).reverse().find(id => !closed.includes(id))
+    if (next) selectEditorTab(next)
+  }
   function closeEditorTab(id: string) {
     if ((id.startsWith('git-diff:') || id.startsWith('chat-diff:'))) {
       setDiffTabs(current => current.filter(tab => tab.id !== id))
       setWarmDiffs(current => ({ ...current, ids: current.ids.filter(other => other !== id) }))
       setActiveDiff(current => current === id ? undefined : current)
+      selectNextAfterClose([id])
+      if (!enabled && chatDiffOpen && visibleDiffTabs.length === 1) onCloseChatDiffPanel()
       return
     }
-    if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); return }
+    if (id.startsWith('diagram-preview:')) { closeDiagram(id.slice('diagram-preview:'.length)); selectNextAfterClose([id]); return }
     const preview = previews.tabs.find(tab => filePreviewTabId(tab) === id)
-    if (preview) previews.close(preview.source)
-    else file.close(id)
+    if (preview) { previews.close(preview.source); selectNextAfterClose([id]) }
+    else void file.close(id)
   }
   const terminalLabel = terminalVisible ? 'Hide terminal' : 'Open terminal'
   const terminalToggle = <Tooltip content={terminalLabel} side="bottom">
@@ -597,9 +660,9 @@ export function EditorWorkspace({
   return (<div className={enabled ? styles.editorFrame : styles.chatFrame} hidden={hidden}>
     <div ref={workspaceLayout} className={enabled ? styles.editorLayout : styles.chatLayout} hidden={hidden}
       data-chat-open={chatOpen} data-navigation-open={Boolean(section)}
-      data-terminal-open={terminalVisible} data-terminal-maximized={maximized} data-chat-side-open={!enabled && Boolean(chatSidePanel)}
+      data-terminal-open={terminalVisible} data-terminal-maximized={maximized} data-chat-side-open={chatSideOpen}
       style={{ '--editor-sidebar-width': sidebarWidth + 'px', '--editor-chat-width': chatWidth === null ? '36%' : chatWidth + 'px',
-        '--terminal-height': resize.height + 'px' } as CSSProperties}>
+        '--terminal-height': resize.height + 'px', '--chat-side-width': chatSideWidth === undefined ? 'min(37%, 340px)' : chatSideWidth + 'px' } as CSSProperties}>
       {enabled && <>
         <ActivityBar aria-label="Workspace activity" items={sections} value={section} onValueChange={next => {
           if (next === null || next === 'explorer' || next === 'search' || next === 'source-control') onLayoutChange({ editorSection: next })
@@ -710,21 +773,8 @@ export function EditorWorkspace({
             }), ...diagramTabs.map(({ id, label }) => ({
               id: 'diagram-preview:' + id, label, accessibleLabel: label + ' (Diagram preview)',
               icon: <Eye size={14} className={styles.svgPreviewTabIcon} aria-hidden="true" />,
-            })), ...visibleDiffTabs.map(tab => {
-              const path = tab.kind === 'git' ? tab.request.path : tab.file.filename
-              const label = path.split('/').at(-1) ?? path
-              const labelKind = tab.kind === 'chat' ? 'chat' : tab.request.kind === 'commit' ? tab.request.commit.slice(0, 7) : tab.request.kind
-              const history = tab.kind === 'git' && tab.request.kind === 'commit' ? tab.historyLabel : undefined
-              const beforeName = history?.beforePath.split('/').at(-1)
-              const comparison = history ? `${beforeName} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${label} (${labelKind})` : label
-              const fullComparison = history && tab.kind === 'git' && tab.request.kind === 'commit'
-                ? `${history.beforePath} (${history.beforeCommit?.slice(0, 7) ?? 'Empty'}) ↔ ${path} (${tab.request.commit.slice(0, 7)})`
-                : undefined
-              return { id: tab.id, label: comparison, accessibleLabel: label + ' (' + labelKind + ' diff)',
-                labelClassName: tab.kind === 'git' && tab.request.kind !== 'commit' ? gitLabelClass(path) : undefined,
-                tooltip: fullComparison ?? (tab.kind === 'git' ? projectAbsolutePath(project, path) : path) + ' (' + labelKind + ' diff)', icon: <FileDiff size={14} aria-hidden="true" /> }
-            })]}
-              value={activeDiffTab?.id ?? (activeDiagram ? 'diagram-preview:' + activeDiagram : previews.active ? filePreviewTabId(previews.active) : active)}
+            })), ...diffTabItems]}
+              value={selectedEditorTab}
               onValueChange={selectEditorTab} onClose={closeEditorTab} />
             {reopenChat}
           </header> : reopenChat}
@@ -799,15 +849,47 @@ export function EditorWorkspace({
             onLayoutChange({ editorChatWidth: Math.round(width) })
           }} />
       </>}
-      {!enabled && <div className={styles.chatWorkspaceHeader}>{renderHeader(<>{terminalToggle}{chatViewActions}</>)}</div>}
+      {!enabled && <div className={styles.chatWorkspaceHeader}>{renderHeader(!chatSideOpen ? <>{terminalToggle}{chatViewActions}</> : undefined)}</div>}
       <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent}
         hidden={enabled ? !chatOpen : maximized} data-editor-chat={enabled} aria-label="AI conversation">
         {enabled && renderHeader(editorActions)}
         <DiagramTabHost.Provider value={enabled ? diagramHost : null}>
-          <ChatDiffTabHost.Provider value={enabled ? openChatDiff : null}>{children}</ChatDiffTabHost.Provider>
+          <ChatDiffTabHost.Provider value={openChatDiff}>
+            <ChatFolderRevealHost.Provider value={enabled ? revealApprovalFolder : null}>{children}</ChatFolderRevealHost.Provider>
+          </ChatDiffTabHost.Provider>
         </DiagramTabHost.Provider>
       </section>
-      {!enabled && chatSidePanel?.(hasGitDraft, refreshAfterGit)}
+      {chatSideOpen && chatTool && <>
+        <SidebarResizeHandle panel={chatSideRef} controlsId={chatSideId} minWidth={260} disabled={false} reverse label="Resize Chat side panel"
+          onResizePreview={setChatSideWidth} onResize={width => setChatSideWidth(Math.round(width))} />
+        <div className={styles.chatSidePane} ref={chatSideRef} id={chatSideId}>
+          <ChatWorkspacePanel tool={chatTool} sourceOpen={chatSourceOpen} projectId={diffProjectId ?? undefined}
+            hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff} reader={gitReader}
+            tabs={<div className={styles.editorHeader + ' ' + styles.chatDiffTabs}>
+              <EditorTabs tabs={[...(chatSourceOpen ? [{ id: 'chat-source-control', label: 'Source Control', accessibleLabel: 'Source Control tab', icon: <GitBranch size={14} aria-hidden="true" /> }] : []), ...diffTabItems]}
+                value={chatTool === 'source' ? 'chat-source-control' : activeDiffTab?.id}
+                onValueChange={id => id === 'chat-source-control' ? onOpenChatSourcePanel() : selectEditorTab(id)}
+                onClose={id => id === 'chat-source-control' ? onCloseChatSourceTab(visibleDiffTabs.length > 0) : closeEditorTab(id)} />
+              <div className={styles.chatSideActions} data-compact-hover>{terminalToggle}{chatViewActions}</div>
+            </div>}
+            diffContent={chatDiffOpen && visibleDiffTabs.length > 0 ? <>
+        {activeDiffTab && <div className={styles.chatDiffPath}>
+          <span title={diffPath}>{diffPath}</span>
+          <button type="button" className={styles.gitFoldToggle} onClick={() => setDiffTabs(tabs => tabs.map(tab =>
+            tab.id === activeDiffTab.id ? { ...tab, hideUnchanged: !foldDiffContext } : tab))}>
+            {foldDiffContext ? 'Show unchanged lines' : 'Hide unchanged lines'}
+          </button>
+        </div>}
+        {!hidden && visibleDiffTabs.filter(tab => retainedIds.includes(tab.id)).map(tab => {
+          const selected = tab.id === activeDiffTab?.id
+          return <div key={tab.id} className={styles.warmDiffPane} data-warm-diff={tab.id} hidden={!selected}>
+            {tab.kind === 'git' ? <GitFileDiff projectId={tab.projectId} request={tab.request} inTab selected={selected}
+              hideUnchanged={tab.hideUnchanged ?? true} /> : <ChatDiffTab file={tab.file} selected={selected} hideUnchanged={tab.hideUnchanged ?? true} />}
+          </div>
+        })}
+      </> : undefined} />
+        </div>
+      </>}
       {terminals.decks.map(deck => {
         const current = terminalProject === deck.project.id && deck.visible
         return <div key={deck.project.id} className={styles.terminalSlot} hidden={!current}>

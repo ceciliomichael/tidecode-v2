@@ -42,10 +42,11 @@
 
 .toolbar button[aria-label="Send message"] { --ss-control-height-md: 32px; flex: none; }
 
-.leftControls { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
+.rightControls { display: flex; align-items: center; gap: 4px; flex: none; }
+.leftControls { display: flex; flex: 1 1 auto; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; }
 .leftControls > div { width: auto; max-width: 100%; }
-.selectorGroup { position: relative; }
-.selectorGroup > div:first-child { width: auto; }
+.selectorGroup { position: relative; min-width: 38px; flex: 0 1 auto; }
+.selectorGroup > div:first-child { width: auto; min-width: 0; }
 .menuSizer {
   position: absolute;
   visibility: hidden;
@@ -120,3 +121,14 @@
   min-height: 28px;
   padding: 5px 8px;
 }
+
+.settingsPopover { --ss-control-height-sm: 24px; --ss-icon-size-sm: 16px; }
+.toolbarSizer { position: fixed !important; left: -10000px; top: 0; width: max-content !important; max-width: none !important; display: flex; visibility: hidden; pointer-events: none; font: var(--ss-weight-regular) 14px / 16px var(--ss-font); }
+.toolbarSizer > span { white-space: nowrap; padding-inline: 15px; }
+.settingsPopover :has(> .settingsGroups) { padding: 0; }
+.settingsGroups { display: grid; gap: 3px; padding: 4px; font-size: 14px; }
+.settingsGroups section { display: grid; gap: 2px; min-width: 0; }
+.settingsGroups section + section { border-block-start: 1px solid var(--ss-line); padding-block-start: 3px; }
+.settingsGroups h3 { font-size: 12px; color: var(--ss-muted); font-weight: var(--ss-weight-strong); margin: 3px 7px 1px; }
+.settingsGroups .settingOption { width: 100%; justify-content: flex-start; min-height: 26px; padding: 3px 7px; font-size: 14px; }
+.settingsGroups .settingOption[aria-pressed="true"] { background: var(--ss-hover); font-weight: var(--ss-weight-strong); }

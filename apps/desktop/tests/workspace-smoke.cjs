@@ -740,6 +740,8 @@ app.whenReady().then(async () => {
     await loaded
     await wait(500)
     if (process.argv.includes('--chat-activity-only')) {
+      mkdirSync(path.join(alpha, 'examples/obsolete'), { recursive: true })
+      writeFileSync(path.join(alpha, 'examples/obsolete/legacy.ts'), 'const fixture = true;')
       await click('Settings')
       await until("!!document.querySelector('[aria-label=\"Settings content\"]')", 'Settings opens')
       assert.ok(await js(`(() => {
@@ -796,25 +798,50 @@ app.whenReady().then(async () => {
           titleInset: getComputedStyle(node).paddingLeft, composer: [composer.paddingTop, composer.paddingLeft, composer.rowGap, getComputedStyle(prompt).fontSize, getComputedStyle(prompt).paddingTop] }
       })()`)
       const openHeader = await chatHeaderGeometry()
+      assert.equal(await js(`getComputedStyle(document.querySelector('[class*=chatWorkspaceHeader] header')).borderBottomColor`), 'rgba(0, 0, 0, 0)', 'Chat header divider is invisible')
       assert.deepEqual(openHeader.composer, ['7px', '9px', '5px', '14px', '3px'], 'Standalone composer matches Editor padding and text scale')
       assert.equal(openHeader.titleInset, '24px', 'Expanded Chat header title has breathing room')
+      assert.equal(await js(`getComputedStyle(document.querySelector('[class*=chatWorkspaceHeader] header')).paddingRight`), '8px', 'Chat header actions have a balanced right inset')
       assert.ok(await js(`(() => {
-        const labels = ['Collapse sidebar', 'New chat', 'Terminal', 'Source Control', 'Diff']
+        const labels = ['Collapse sidebar', 'New chat', 'Terminal', 'Open side panel']
         const buttons = labels.map(label => document.querySelector('button[aria-label="' + label + '"]'))
-        return buttons.every(button => {
+        return buttons.every((button, index) => {
           const icon = button?.querySelector('svg')
           const rect = button?.getBoundingClientRect()
-          return icon && rect.width === 32 && rect.height === 32 &&
+          const size = ['Terminal', 'Open side panel'].includes(labels[index]) ? 26 : 32
+          return icon && rect.width === size && rect.height === size &&
             icon.getBoundingClientRect().width === 16 && icon.getBoundingClientRect().height === 16 &&
-            getComputedStyle(button).borderRadius === '10px'
+            getComputedStyle(button).borderRadius === '10px' && getComputedStyle(button, '::before').inset === (size === 26 ? '0px' : '2px')
         })
-      })()`), 'All five Chat header buttons have matching 32px boxes, 16px glyphs and 10px corners')
+      })()`), 'Chat header icons match, with compact Editor-sized right controls')
       assert.ok(openHeader.height === 40 && openHeader.centers.every(delta => delta <= 0.5) && openHeader.send === 32, 'Chat header and send button have the compact scale: ' + JSON.stringify(openHeader))
       await click('Collapse sidebar')
       await until("!!document.querySelector('button[aria-label=\"Open sidebar\"]')", 'Sidebar closes')
       const closedHeader = await chatHeaderGeometry()
       assert.ok(closedHeader.height === 40 && closedHeader.centers.every(delta => delta <= 0.5), 'Both floating buttons remain vertically centered when sidebar is closed: ' + JSON.stringify(closedHeader))
       await click('Open sidebar')
+      for (const panel of ['Source Control']) {
+        await click('Open side panel')
+        await until(`!!document.querySelector('[aria-label="${panel} panel"]')`, 'Chat side panel opens')
+        assert.ok(await js(`(() => {
+          const header = document.querySelector('[class*=chatWorkspaceHeader] header').getBoundingClientRect()
+          const side = document.querySelector('[aria-label="${panel} panel"]').getBoundingClientRect()
+          const layout = document.querySelector('[aria-label="${panel} panel"]').closest('[data-chat-side-open]').getBoundingClientRect()
+          const controls = ['Terminal', 'Collapse side panel'].map(label => document.querySelector('button[aria-label="' + label + '"]').getBoundingClientRect())
+          return Math.abs(header.top - side.top) < 1 && Math.abs(header.right - side.left) < 1 &&
+            Math.abs(side.bottom - layout.bottom) < 1 && controls.every(box => box.left >= side.left && box.right <= side.right && box.top >= side.top && box.bottom <= side.top + 40)
+        })()`), 'The side panel fills the workspace vertically and controls move into its tab header')
+        assert.ok(await js(`!document.querySelector('[aria-label=\"Close ${panel} panel\"]')`), 'Chat side panels have no extra close button')
+        if (panel === 'Source Control') {
+          const divider = await dividerGeometry('Resize Chat side panel')
+          await dragMouse(divider.x, divider.y, -48, 0)
+        }
+      }
+      assert.ok(await js(`!document.querySelector('button[aria-label="Diff"]')`), 'No separate Diff action remains')
+      await click('Collapse side panel')
+      await until("!document.querySelector('[data-chat-workspace-panel]')", 'Collapse hides the shared workspace')
+      await click('Open side panel')
+      await click('Close Source Control tab')
       await until("!!document.querySelector('button[aria-label=\"Collapse sidebar\"]')", 'Sidebar reopens')
       const region = '[aria-label="Conversation"]'
       const latest = label => `[...document.querySelectorAll('${region} article[aria-label="Assistant"] ${label}')].at(-1)`
@@ -861,16 +888,20 @@ app.whenReady().then(async () => {
           const frames = []
           const sample = () => {
             const box = dock.getBoundingClientRect()
-            frames.push([box.height, box.bottom, details.getBoundingClientRect().width])
+            const detailBox = details.getBoundingClientRect()
+            const action = [...details.querySelectorAll('button')].at(-2).getBoundingClientRect()
+            frames.push([box.height, box.bottom, detailBox.width, detailBox.top, detailBox.left, action.top, action.left, getComputedStyle(details.parentElement).opacity])
             if (frames.length < 20) requestAnimationFrame(sample)
             else resolve(frames)
           }
           requestAnimationFrame(sample)
         })`)
-        assert.ok(frames.every(([height, bottom, detailWidth], i) =>
+        assert.ok(frames.every(([height, bottom, detailWidth, detailTop, detailLeft, actionTop, actionLeft, opacity], i) =>
           Math.abs(bottom - collapsed.bottom) < 1 && Math.abs(detailWidth - frames[0][2]) < 1 &&
+          Math.abs(detailTop - frames[0][3]) < 1 && Math.abs(detailLeft - frames[0][4]) < 1 &&
+          Math.abs(actionTop - frames[0][5]) < 1 && Math.abs(actionLeft - frames[0][6]) < 1 && opacity === '1' &&
           (i === 0 || height >= frames[i - 1][0] - 1)),
-        'The dock stays anchored and details do not reflow as height grows')
+        'The dock grows while the details and decision buttons remain stationary')
         assert.ok(new Set(frames.map(([height]) => Math.round(height))).size >= 3,
           'The approval tray grows through intermediate heights rather than jumping')
         await until(`(() => {
@@ -881,11 +912,19 @@ app.whenReady().then(async () => {
         await until(`(() => {
           const dock = document.querySelector('[data-approval-dock]').getBoundingClientRect()
           const composer = document.querySelector('textarea[aria-label=Message]').closest('form').getBoundingClientRect()
-          return Math.abs(dock.left - composer.left) < 1 && Math.abs(dock.right - composer.right) < 1
-        })()`, 'Expanded approval tray aligns with both edges of the chat input')
+          const editor = !!document.querySelector('[data-editor-chat=true] [data-approval-dock]')
+          const expectedWidth = editor ? composer.width : Math.min(composer.width, 420)
+          return Math.abs(dock.width - expectedWidth) < 1 && Math.abs((dock.left + dock.right) / 2 - (composer.left + composer.right) / 2) < 1
+        })()`, 'Expanded approval tray is centered and only Editor matches composer width')
         return r
       }
       const approvalTrigger = 'button[aria-label="Approval mode"]'
+      const contextBox = await js(`document.querySelector('[data-context-indicator]').getBoundingClientRect().toJSON()`)
+      assert.ok(await js(`(() => { const context = document.querySelector('[data-context-indicator]'); const send = document.querySelector('button[aria-label="Send message"]'); const box = context.querySelector('svg').getBoundingClientRect(); return context.dataset.pressure === 'normal' && box.width === 18 && box.height === 18 && context.getBoundingClientRect().right < send.getBoundingClientRect().left })()`), 'Compact context ring sits beside Send')
+      await mouse('mouseMoved', contextBox.x + contextBox.width / 2, contextBox.y + contextBox.height / 2)
+      assert.equal(await js(`getComputedStyle(document.querySelector('[data-context-indicator]')).backgroundColor`), 'rgba(0, 0, 0, 0)', 'Context ring has no hover background')
+      await until(`[...document.querySelectorAll('[role=tooltip]')].some(el => el.matches(':popover-open') && el.textContent.includes('Context estimate') && el.textContent.includes('24%') && el.textContent.includes('30.7k / 128k tokens'))`, 'Context tooltip shows only concise estimated usage')
+      await mouse('mouseMoved', 1, 1)
       const manualWidth = await js(`(() => {
         const trigger = document.querySelector('${approvalTrigger}')
         const clip = trigger.closest('form').querySelector('.lucide-paperclip')
@@ -999,7 +1038,7 @@ app.whenReady().then(async () => {
         const dock = document.querySelector('[data-approval-dock]')
         const header = ${reviewButton}
         const panel = document.querySelector('${initialLookup}')
-        const [deny, approve] = panel.querySelectorAll('button')
+        const [deny, approve] = [...panel.querySelectorAll('button')].slice(-2)
         const inner = dock.getBoundingClientRect()
         const border = parseFloat(getComputedStyle(dock).borderTopWidth)
         const badge = header.lastElementChild.getBoundingClientRect()
@@ -1039,6 +1078,26 @@ app.whenReady().then(async () => {
         await mouse('mouseMoved', left, y)
         assert.ok(await js('document.elementFromPoint(' + left + ',' + y + ')?.closest("[data-change]")?.matches(":hover")'), 'Hover stays active at the left edge: ' + change)
       }
+      const ensureReviewOpen = async () => {
+        if (!(await js(`!!document.querySelector('${initialLookup}')`))) await click('Approvals needed')
+        await until(`!!document.querySelector('${initialLookup}')`, 'Pending approval remains available')
+        await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval tray settles')
+      }
+      assert.ok(await js(`!document.querySelector('${initialLookup} [data-change=delete] button')`), 'Standalone folder row is not clickable')
+      for (const [file, label] of [['src/examples/actionCustomizations.tsx', 'actionCustomizations.tsx'], ['docs/selectionNotes.md', 'selectionNotes.md']]) {
+        await ensureReviewOpen()
+        await click('Preview proposed changes to ' + file)
+        await until(`document.querySelector('[aria-label="Diff panel"] button[aria-label="${label} (proposed diff)"]')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('[aria-label="Diff panel"] [data-editor-chat-diff] .monaco-diff-editor')`, 'Standalone proposal opens a read-only diff tab in its full-height panel')
+        assert.ok(await js(`!document.querySelector('${lastAssistant} [data-streaming=true]')`), 'Inspecting a proposal does not approve it')
+      }
+      await click('actionCustomizations.tsx (proposed diff)')
+      await click('Close actionCustomizations.tsx (proposed diff)')
+      await until(`document.querySelector('button[aria-label="selectionNotes.md (proposed diff)"]')?.getAttribute('aria-pressed') === 'true'`, 'Closing a Chat diff selects the next tab')
+      await click('Close selectionNotes.md (proposed diff)')
+      await until("!document.querySelector('[aria-label=\"Diff panel\"]')", 'Closing the final Chat diff tab returns to the restored Source Control tab')
+      await until("!!document.querySelector('[aria-label=\"Source Control panel\"]')", 'Source Control is restored when a proposed diff opens')
+      await click('Close Source Control tab')
+      await ensureReviewOpen()
       await clickText(`${initialLookup} button`, 'Deny')
       await until(`!!document.querySelector('${lastAssistant} [data-streaming=true]')`, 'Deny lets the assistant resume without running rejected tools')
       await openWorked()
@@ -1101,10 +1160,27 @@ app.whenReady().then(async () => {
       await openWorked()
       await checkNoToolSummary()
       assert.ok(await js(`[...document.querySelectorAll('${lastAssistant} [data-worked-steps] button')].some(button => button.textContent.trim() === 'Listed src/examples')`))
-      await clickText(lastAssistant + ' button', 'Edited actionCustomizations.tsx')
-      await until(`document.querySelector('${lastAssistant}')?.textContent.includes('Modified src/examples/actionCustomizations.tsx (mock).')`, 'Approve renders normal tool results')
+      await clickText(lastAssistant + ' button', 'Edited actionCustomizations.tsx+1−0')
+      await until("!!document.querySelector('[aria-label=\"Diff panel\"] [data-editor-chat-diff] .monaco-diff-editor')", 'Approved change opens the normal Chat diff panel')
+      await click('Close actionCustomizations.tsx (chat diff)')
+      await until("!document.querySelector('[aria-label=\"Diff panel\"]')", 'Closing last completed diff returns to Source Control')
+      await until("!!document.querySelector('[aria-label=\"Source Control panel\"]')", 'Completed tool diff also restores Source Control')
+      await click('Close Source Control tab')
       assert.ok(await js(`!document.querySelector('${lastAssistant}')?.textContent.includes('Approved by you') && !document.querySelector('${lastAssistant} [data-rejected-tool]')`))
       await selectView('Editor View', 'editor')
+      const aiHeaderButtons = async open => js(`(() => {
+        const terminal = document.querySelector('button[aria-label="Terminal"]')
+        const toggle = document.querySelector('button[aria-label="' + (${open} ? 'Collapse AI chat' : 'Open AI chat') + '"]')
+        return [terminal, toggle].map(button => {
+          const box = button.getBoundingClientRect(), icon = button.querySelector('svg').getBoundingClientRect()
+          return [box.width, box.height, icon.width, icon.height, getComputedStyle(button).borderRadius, box.y]
+        })
+      })()`)
+      const expandedControls = await aiHeaderButtons(true)
+      await click('Collapse AI chat')
+      const collapsedControls = await aiHeaderButtons(false)
+      assert.ok(collapsedControls.every((metrics, index) => metrics.slice(0,5).every((value,i) => value === expandedControls[index][i]) && Math.abs(metrics[5] - expandedControls[index][5]) < 1), 'Collapsed Editor controls match the AI header geometry and styling')
+      await click('Open AI chat')
       await js("document.documentElement.dataset.theme = 'dark'")
       await until(`!!document.querySelector('${region} [data-variant=compact]')`, 'Editor chat uses compact Markdown')
       assert.ok(await js(`(() => {
@@ -1141,6 +1217,17 @@ app.whenReady().then(async () => {
       await send('Check narrow labels')
       await until(`!!document.querySelector('${initialLookup}')`, 'Manual approval is available in the Editor')
       await until("!document.querySelector('[data-approval-dock]').getAnimations({ subtree: true }).some(animation => animation.playState === 'running')", 'Approval open animation settles')
+      for (const [file, label] of [['src/examples/actionCustomizations.tsx', 'actionCustomizations.tsx'], ['docs/selectionNotes.md', 'selectionNotes.md']]) {
+        await ensureReviewOpen()
+        await click('Preview proposed changes to ' + file)
+        await until(`document.querySelector('button[aria-label="${label} (proposed diff)"]')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('[data-editor-chat-diff] .monaco-diff-editor')`, 'Proposed file opens a read-only Editor diff tab')
+        assert.ok(await js(`!document.querySelector('${lastAssistant} [data-streaming=true]')`), 'Editor preview does not approve the request')
+      }
+      await click('actionCustomizations.tsx (proposed diff)')
+      await click('Close actionCustomizations.tsx (proposed diff)')
+      await until("document.querySelector('button[aria-label=\"selectionNotes.md (proposed diff)\"]')?.getAttribute('aria-pressed') === 'true'", 'Closing active diff selects the next open tab')
+      await click('Close selectionNotes.md (proposed diff)')
+      await ensureReviewOpen()
       const widthBeforeMinimum = await dividerGeometry('Resize AI chat')
       await js("document.querySelector('[aria-label=\"Resize AI chat\"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))")
       await until("Math.abs(document.querySelector('[data-editor-chat=true]').getBoundingClientRect().width - 280) < 1", 'The AI panel stops at 280px')
@@ -1153,8 +1240,18 @@ app.whenReady().then(async () => {
           Math.abs(path.closest('[data-change]').getBoundingClientRect().height - 30) < 1 &&
           path.parentElement.lastElementChild.getBoundingClientRect().width > 0
       })()`), 'The longest Read label and approval path truncate without wrapping or hiding the status')
+      await until(`!!document.querySelector('button[aria-label="Chat settings"]') && !!document.querySelector('button[aria-label="Approval mode"]') && !document.querySelector('button[aria-label="Reasoning effort"]')`, 'Narrow composer keeps Approval visible and overflows only controls that do not fit')
+      await click('Chat settings')
+      assert.ok(await js(`!!document.querySelector('[aria-label="Model options"]') && !!document.querySelector('[aria-label="Reasoning options"]') && !document.querySelector('[aria-label="Approval options"]')`), 'Only hidden settings are directly selectable inside the popover')
+      await clickText('[aria-label="Model options"] button', 'Claude Haiku 4.5')
+      assert.ok(await js(`!document.querySelector('[aria-label="Reasoning options"]')`), 'Unsupported models hide reasoning in the grouped settings')
+      await clickText('[aria-label="Model options"] button', 'gpt-6.1-sol')
+      await clickText('[aria-label="Reasoning options"] button', 'High')
+      assert.ok(await js(`[...document.querySelectorAll('[aria-label="Reasoning options"] button')].some(button => button.textContent.trim() === 'High' && button.getAttribute('aria-pressed') === 'true')`), 'Reasoning selection is highlighted')
+      await click('Chat settings')
       const minimumGeometry = await dividerGeometry('Resize AI chat')
       await dragMouse(minimumGeometry.x, minimumGeometry.y, -(widthBeforeMinimum.width - minimumGeometry.width), 0)
+      await until("!!document.querySelector('button[aria-label=\"Approval mode\"]')", 'Wide composer restores original selectors')
       await clickText(initialLookup + ' button', 'Deny')
       await openWorked()
       await click('Approval mode')
@@ -1249,10 +1346,46 @@ app.whenReady().then(async () => {
         const composer = document.querySelector('button[aria-label="Approval mode"]').closest('form')
         const send = composer.querySelector('button[aria-label="Send message"]')
         return area.clientWidth > 0 && area.scrollWidth <= area.clientWidth + 1 &&
+          !!composer.querySelector('[data-context-indicator]') &&
           Math.abs(send.getBoundingClientRect().height - 32) < 1 &&
           getComputedStyle(composer.querySelector('textarea')).fontSize === '14px' &&
           composer.scrollWidth <= composer.clientWidth + 1
       })()`), 'The mock fits the narrow dark Editor panel')
+      assert.deepEqual(errors, [])
+      const gitPreviewFixture = (...args) => require('node:child_process').execFileSync('git', args, { cwd: alpha, windowsHide: true, stdio: 'pipe' })
+      gitPreviewFixture('init', '-b', 'main')
+      writeFileSync(path.join(alpha, '.git/info/exclude'), '/*\n!/src/\n/src/*\n!/src/main.ts\n')
+      gitPreviewFixture('add', 'src/main.ts')
+      gitPreviewFixture('-c', 'user.name=TideCode fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', 'commit', '-m', 'Base preview')
+      writeFileSync(path.join(alpha, 'src/main.ts'), 'const answer = 43;')
+      await click('Projects')
+      await pick(alpha)
+      await until(`!!document.querySelector('[data-ss-explorer-row=""]')`, 'Project Explorer is available')
+      await click('Approval mode')
+      await clickText('[role=option]', 'Manual')
+      await send('Preview proposed folder removal')
+      await until(`!!document.querySelector('${initialLookup}')`, 'Folder removal is awaiting approval')
+      await ensureReviewOpen()
+      await click('Reveal folder examples/obsolete')
+      await until(`document.activeElement?.getAttribute('data-ss-explorer-row') === 'examples/obsolete' && document.activeElement?.getAttribute('aria-expanded') === 'true'`, 'Proposed folder deletion reveals and focuses the existing folder')
+      assert.ok(existsSync(path.join(alpha, 'examples/obsolete/legacy.ts')), 'Previewing a folder never deletes it')
+      await selectView('Chat View', 'chat')
+      if (!(await js(`!!document.querySelector('[aria-label="Source Control panel"]')`))) await click('Open side panel')
+      await until(`!!document.querySelector('button[aria-label="Preview src/main.ts"]')`, 'Real Git change is visible in Chat Source Control')
+      assert.ok(await js(`getComputedStyle(document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]')).backgroundColor === getComputedStyle(document.querySelector('button[aria-label="Source Control tab"]').closest('[data-active]')).backgroundColor`), 'Source Control background matches the selected tab')
+      assert.ok(await js(`(() => { const working = document.querySelector('[aria-label="Source Control panel"] [aria-label="Working changes"]'); return working.dataset.open === 'true' && ![...working.querySelectorAll('button')].some(button => button.textContent.trim() === 'Changes') && !!working.querySelector('[aria-label="Commit message"]') && getComputedStyle(working.querySelector('[data-attached=true]')).borderTopWidth === '0px' })()`), 'Chat working changes are permanently visible without the redundant outer dropdown')
+      const gitPanelWidth = await js(`document.querySelector('[aria-label="Source Control panel"]').getBoundingClientRect().width`)
+      await click('Preview src/main.ts')
+      await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`, 'Chat Source Control file opens in the Diff panel')
+      assert.ok(await js(`Math.abs(document.querySelector('[aria-label="Diff panel"]').getBoundingClientRect().width - ${gitPanelWidth}) < 1 && !document.querySelector('dialog[open]') && !!document.querySelector('button[aria-label="Source Control tab"]')`), 'Git diff attaches next to the Source Control tab at the same resized width')
+      await click('Source Control tab')
+      await until(`!!document.querySelector('[aria-label="Source Control panel"] button[aria-label="Preview src/main.ts"]')`, 'Returning to Source Control preserves the change list')
+      assert.ok(await js(`!document.querySelector('[aria-label="Source Control panel"]').textContent.includes('Checking for Git.')`), 'Chat Source Control returns without loading text')
+      await click('main.ts (unstaged diff)')
+      await click('Close main.ts (unstaged diff)')
+      await until(`!!document.querySelector('[aria-label="Source Control panel"]')`, 'Last diff closes back to Source Control when that tab remains')
+      await click('Close Source Control tab')
+      await until(`!document.querySelector('[data-chat-workspace-panel]')`, 'Closing the final shared tab closes the workspace')
       assert.deepEqual(errors, [])
       console.log('PASS: Mock thinking, streaming, tool results, approval and follow-scroll')
       app.exit(0)
@@ -2107,9 +2240,9 @@ app.whenReady().then(async () => {
       writeFileSync(path.join(repo, '-literal.txt'), 'untracked change\n')
       writeFileSync(contextPath, contextLines.map((line, index) => index === 40 ? '// modified middle' : line).join('\n') + '\n')
 
-      await click('Source Control')
+      await click('Open side panel')
       await until("document.querySelector('[aria-label=\"Source Control panel\"]')?.textContent.includes('Choose a project')", 'Chat shows no-project state')
-      await click('Close Source Control panel')
+      await click('Collapse side panel')
       await selectView('Editor View', 'editor')
       await click('Projects')
       await pick(beta)
@@ -2446,7 +2579,7 @@ app.whenReady().then(async () => {
       })()`, 'Stage tooltip has room for a long filename and opens beside the action')
       unlinkSync(path.join(repo, longPath))
       await selectView('Chat View', 'chat')
-      await click('Source Control')
+      await click('Open side panel')
       await until("document.querySelector('[aria-label=\"Source Control panel\"] [data-source-commit][data-head]')?.textContent.includes('Advanced fixture')", 'Chat shows the same repository')
       assert.deepEqual(errors, [])
       console.log('PASS: Real repository detection, diffs, merge history, staging, guarded discard, commits, and local-remote Git in both views')
