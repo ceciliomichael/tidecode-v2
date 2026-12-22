@@ -1,3 +1,4 @@
+import type { AiProviderController } from '../../../hooks/useAiProvider'
 import type { AppSettings, Appearance, AppLanguage, FollowUpBehavior } from '../../../hooks/useAppSettings'
 import { Select } from '../../ui/components/select/Select'
 import { Tabs } from '../../ui/components/tabs/Tabs'
@@ -7,6 +8,7 @@ import styles from './GeneralSettingsPanel.module.css'
 export interface SettingsPageProps {
   settings: AppSettings
   onUpdate: (patch: Partial<AppSettings>) => void
+  ai: AiProviderController
 }
 
 const appearances = [{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System' }]

@@ -1,0 +1,59 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AiTextMessage } from '../shared/ai'
+import type { ChatMessage } from '../components/chat/ChatMessages'
+import { chatContextMessages, type ContextEstimate } from '../shared/chatContext'
+
+type Job = { key: string; messages: AiTextMessage[] }
+const empty: readonly ChatMessage[] = []
+
+export function useContextEstimate(conversationId: string | undefined, model: string, messages: readonly ChatMessage[] = empty): ContextEstimate {
+  const latest = messages.at(-1)
+  const usage = latest?.live?.status === 'completed' && latest.live.model === model ? latest.live.usage : undefined
+  const measured = usage ? usage.inputTokens + usage.outputTokens : undefined
+  const key = `${conversationId ?? ''}:${model}:${latest?.live?.id ?? messages.length}`
+  const context = useMemo(() => chatContextMessages(messages), [messages])
+  const desired = useRef<Job | undefined>(undefined)
+  const schedule = useRef<(() => void) | undefined>(undefined)
+  const [estimated, setEstimated] = useState<{ key: string; used: number }>()
+  const enabled = Boolean(model)
+
+  // One lazy, session-local worker; no network calls, and at most one job in flight.
+  useEffect(() => {
+    if (!enabled) return
+    const worker = new Worker(new URL('../shared/contextTokenizer.worker.ts', import.meta.url), { type: 'module' })
+    let sent: Job | undefined, busy = false, timer: number | undefined, lastSent = 0
+    function flush() {
+      timer = undefined
+      const job = desired.current
+      if (busy || !job || sent === job) return
+      if (sent?.key === job.key && sent.messages.length === job.messages.length && sent.messages.every((item, index) => item.role === job.messages[index].role && item.content === job.messages[index].content)) { sent = job; return }
+      busy = true
+      sent = job
+      lastSent = performance.now()
+      worker.postMessage(job)
+    }
+    function queue() {
+      if (busy || timer !== undefined || !desired.current || desired.current === sent) return
+      const delay = sent?.key === desired.current.key ? Math.max(0, 120 - (performance.now() - lastSent)) : 0
+      timer = window.setTimeout(flush, delay)
+    }
+    schedule.current = queue
+    worker.onmessage = (event: MessageEvent<{ key: string; used: number }>) => {
+      busy = false
+      if (desired.current?.key === event.data.key) setEstimated(event.data)
+      queue()
+    }
+    worker.onerror = () => { busy = false; schedule.current = undefined; worker.terminate() }
+    queue()
+    return () => { schedule.current = undefined; if (timer !== undefined) window.clearTimeout(timer); worker.terminate() }
+  }, [enabled])
+
+  useEffect(() => {
+    desired.current = enabled && measured === undefined && context.length ? { key, messages: context } : undefined
+    schedule.current?.()
+  }, [enabled, key, context, measured])
+
+  // In the current conversation-only request, the provider total (including its framing and reasoning) belongs to the conversation. System is zero because no TideCode instructions are sent.
+  const conversationTokens = measured ?? (context.length === 0 ? 0 : estimated?.key === key ? estimated.used : undefined)
+  return { usedTokens: conversationTokens, conversationTokens, systemTokens: 0 }
+}

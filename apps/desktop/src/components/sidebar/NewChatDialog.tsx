@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Archive, ChevronRight, Folder, FolderPlus, History, MessageSquareText, Pin, PinOff, Settings, SquarePen } from 'lucide-react'
+import { Archive, ArchiveRestore, Trash2, ChevronRight, Folder, FolderPlus, History, MessageSquareText, Pin, PinOff, Settings, SquarePen } from 'lucide-react'
 import { UNASSIGNED_PROJECT, type ChatProject, type Conversation } from '../../hooks/useConversations'
 import type { AppLanguage } from '../../hooks/useAppSettings'
 import { projectLocationHint } from '../../shared/projectWorkspace'
@@ -21,6 +21,7 @@ interface NewChatDialogProps {
   activeThreadId?: string
   onPinThread: (id: string) => void
   onArchiveThread: (id: string) => void
+  onDeleteThread: (id: string) => void
   onAddProject: () => void
   onOpenSettings: () => void
   onClose: () => void
@@ -28,7 +29,7 @@ interface NewChatDialogProps {
 
 export function NewChatDialog({
   conversations, projects, projectId, language, editorView, initialPage = 'commands',
-  onNewChat, onChooseProject, onSelectChat, activeThreadId, onPinThread, onArchiveThread, onAddProject, onOpenSettings, onClose,
+  onNewChat, onChooseProject, onSelectChat, activeThreadId, onPinThread, onArchiveThread, onDeleteThread, onAddProject, onOpenSettings, onClose,
 }: NewChatDialogProps) {
   const [page, setPage] = useState<Page>(initialPage)
   const [query, setQuery] = useState('')
@@ -146,6 +147,11 @@ export function NewChatDialog({
               group,
               onSelect: () => onArchiveThread(thread.id),
             },
+          )
+        } else {
+          historyItems.push(
+            { id: 'restore-thread-' + thread.id, label: 'Restore thread ' + thread.title, icon: <ArchiveRestore />, group, onSelect: () => onArchiveThread(thread.id) },
+            { id: 'delete-thread-' + thread.id, label: 'Delete thread ' + thread.title, icon: <Trash2 />, group, onSelect: () => onDeleteThread(thread.id) },
           )
         }
       }

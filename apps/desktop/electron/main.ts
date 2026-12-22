@@ -1,3 +1,6 @@
+import { ChatStore } from './chat/chatStore'
+import { registerChatIpc } from './chat/registerChatIpc'
+import { registerAiIpc } from './ai/registerAiIpc'
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -81,11 +84,14 @@ app.on('activate', () => {
 
 void app.whenReady().then(() => {
   const { flushWorkspaceState, closeTerminals } = registerProjectIpc(devServerUrl || pathToFileURL(rendererPath).href)
+  const history = new ChatStore(app.getPath('home'))
+  registerChatIpc(devServerUrl || pathToFileURL(rendererPath).href, history)
+  const closeAi = registerAiIpc(devServerUrl || pathToFileURL(rendererPath).href, history)
   app.once('will-quit', event => {
     event.preventDefault()
     closeTerminals()
     // Re-enter after Electron has finished cancelling this quit, even when there was nothing to write.
-    void flushWorkspaceState().finally(() => { setImmediate(() => app.quit()) })
+    void Promise.all([flushWorkspaceState(), closeAi().finally(() => history.close())]).finally(() => { setImmediate(() => app.quit()) })
   })
   return createWindow()
 })

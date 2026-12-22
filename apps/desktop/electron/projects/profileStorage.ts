@@ -12,7 +12,7 @@ function invalidProfileLocation() {
   return new Error('Invalid TideCode V2 profile location or file.')
 }
 
-async function profileDirectory(home: string, create: boolean) {
+export async function profileDirectory(home: string, create: boolean) {
   let directory = await realpath(home)
   for (const segment of ['.tidecode', 'v2']) {
     directory = path.join(directory, segment)

@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Pin, PinOff } from 'lucide-react'
+import { Archive, ArchiveRestore, Pin, PinOff, Trash2 } from 'lucide-react'
 import { IconButton } from '../ui/components/button/Button'
 import { SidebarItem } from '../ui/components/sidebar/Sidebar'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
@@ -13,6 +13,7 @@ interface ThreadItemProps {
   onSelect: () => void
   onPin: () => void
   onArchive: () => void
+  onDelete: () => void
 }
 
 function updatedLabel(timestamp: number, language: AppLanguage) {
@@ -21,7 +22,7 @@ function updatedLabel(timestamp: number, language: AppLanguage) {
   return new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(timestamp)
 }
 
-export function ThreadItem({ conversation, active, language, onSelect, onPin, onArchive }: ThreadItemProps) {
+export function ThreadItem({ conversation, active, language, onSelect, onPin, onArchive, onDelete }: ThreadItemProps) {
   const pinLabel = conversation.pinned ? 'Unpin thread' : 'Pin thread'
   const archiveLabel = conversation.archived ? 'Restore thread' : 'Archive thread'
   return (
@@ -43,6 +44,7 @@ export function ThreadItem({ conversation, active, language, onSelect, onPin, on
             {conversation.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
           </IconButton>
         </Tooltip>
+        {conversation.archived && <Tooltip content="Delete permanently"><IconButton className={styles.archive} label={'Delete thread ' + conversation.title} size="sm" variant="ghost" shape="circle" onClick={onDelete}><Trash2 size={14} /></IconButton></Tooltip>}
       </div>
     </div>
   )

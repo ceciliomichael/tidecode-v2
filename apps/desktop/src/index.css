@@ -12,6 +12,9 @@
   --ss-line-body: 1.55;
   --ss-weight-option: 500;
   --ss-button-weight: 600;
+  --ss-button-shadow: none;
+  --ss-checkbox-shadow: none;
+  --ss-checkbox-border: 1px solid var(--ss-line);
   --ss-dropdown-weight: 600;
   --ss-sidebar-weight: 600;
   --ss-tab-weight: 600;

@@ -17,8 +17,11 @@
 .trigger[aria-expanded="true"] svg { rotate: 90deg; }
 .body { margin-block-start: var(--activity-gap); }
 .workBody, .toolRows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--activity-gap); }
-.workBody { padding-inline-start: 6px; opacity: .9; }
+.workBody { opacity: .9; }
+.disclosure[data-activity-kind="work"] > .body > .workBody { padding-inline-start: var(--chat-content-indent, 6px); }
 .summary, .result p, .approval p { margin: 0; color: var(--ss-muted); }
+.reasoningProse.reasoningProse { --ss-md-gap: 6px; color: var(--ss-muted); }
+.reasoningProse :is(h1,h2,h3,h4,h5,h6) { color: inherit; }
 .result { display: grid; }
 .result ul, .approval ul, .directoryListing { display: grid; padding: 0; margin: 0; list-style: none; }
 .directoryListing { color: var(--ss-muted); overflow-wrap: anywhere; }

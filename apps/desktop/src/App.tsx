@@ -2,10 +2,11 @@ import { Activity, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorWorkspace } from './components/layout/EditorWorkspace'
 import { ChatWorkspacePanelActions, type ChatWorkspaceTool } from './components/layout/ChatWorkspacePanels'
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer'
-import { defaultMockModelSelection } from './components/chat/mockModelOptions'
+import { useAiProvider } from './hooks/useAiProvider'
+import { useContextEstimate } from './hooks/useContextEstimate'
 import { ChatHeader } from './components/chat/ChatHeader'
 import { EditorChatTabHeader } from './components/chat/EditorChatTabHeader'
-import { ChatMessages, mockRunEndAt } from './components/chat/ChatMessages'
+import { ChatMessages, mockRunEndAt, type ChatMessagesHandle } from './components/chat/ChatMessages'
 import { WorkspaceShell } from './components/layout/WorkspaceShell'
 import { ChatSidebar } from './components/sidebar/ChatSidebar'
 import { NewChatDialog } from './components/sidebar/NewChatDialog'
@@ -49,12 +50,22 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   const retainedChats = useTabRetention(activeChatTab ? { key: activeChatTab, value: activeChatTab, bytes: chatBytes } : undefined,
     new Set(chat.editorTabs.allIds))
   const composer = useRef<ChatComposerHandle>(null)
+  const activeMessages = useRef<ChatMessagesHandle>(null)
   const [composerMenuOpen, setComposerMenuOpen] = useState(false)
   const standaloneDraftKey = chat.draftVersion + ':' + (chat.active?.id ?? chat.currentProjectId)
   const [standaloneDraft, setStandaloneDraft] = useState({ key: '', text: '' })
-  const [modelSelection, setModelSelection] = useState(defaultMockModelSelection)
+  const ai = useAiProvider()
+  const sameAccount = !chat.active?.providerProfileId || chat.active.providerProfileId === ai.state.activeId
+  const modelOptions = (sameAccount ? ai.state.models : []).filter(model => model.enabled).map(model => ({ value: model.id, label: model.name, efforts: model.efforts, defaultEffort: model.efforts.includes('medium') ? 'medium' : model.efforts[0] ?? '' }))
+  const [chosenModel, setModelSelection] = useState({ model: '', effort: '' })
+  const selectedModel = modelOptions.find(model => model.value === chosenModel.model) ?? modelOptions[0]
+  const modelSelection = selectedModel ? { model: selectedModel.value, effort: selectedModel.efforts.includes(chosenModel.effort) ? chosenModel.effort : selectedModel.defaultEffort } : { model: '', effort: '' }
+  const contextUsage = useContextEstimate(chat.active?.id, modelSelection.model, chat.active?.messages)
+  const running = chat.active?.messages.some(message => message.live?.status === 'running') ?? false
   const pickingProject = useRef(false)
   const [pendingSwitch, setPendingSwitch] = useState<ContextSwitch | null>(null)
+  const [deletingThread, setDeletingThread] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
   const [projectsError, setProjectsError] = useState(startup.projectsError)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsLayout, setSettingsLayout] = useState(() => ({ ...workspace.layout, chatSidebarOpen: true }))
@@ -200,7 +211,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
   }
 
   function archiveHistoryThread(id: string) {
-    if (isRecentHistoryThread(id)) toggleEditorArchive(id)
+    if (chat.conversations.some(thread => thread.id === id && thread.projectId === editorProject?.id)) toggleEditorArchive(id)
   }
 
   function closeChatTab(id: string) {
@@ -221,14 +232,14 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
     return {
       id,
       label: thread?.title ?? (draft.title || 'New conversation'),
-      runningUntil: thread?.messages.reduce((end, message) => message.demo ? Math.max(end, mockRunEndAt(message.demo)) : end, 0) ?? 0,
+      runningUntil: thread?.messages.reduce((end, message) => message.demo ? Math.max(end, mockRunEndAt(message.demo)) : message.live?.status === 'running' ? Infinity : end, 0) ?? 0,
     }
   })
 
   const history = (
     <ChatSidebar
       conversations={chat.conversations} projects={chat.projects} projectId={chat.projectId}
-      activeId={chat.active?.id} language={settings.language} onPin={chat.togglePin} onArchive={chat.toggleArchive}
+      activeId={chat.active?.id} language={settings.language} onPin={chat.togglePin} onArchive={chat.toggleArchive} onDelete={setDeletingThread}
       query={sidebarQuery} onQueryChange={setSidebarQuery} onOpenProjects={() => setDialog('projects')}
       onSelectChat={chat.selectChat} onFilterChange={chat.setProjectId}
       onAddProject={addProject} onOpenSettings={openSettings}
@@ -284,16 +295,17 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
             const selected = editorView && id === activeChatTab
             const thread = chat.conversations.find(item => item.id === id)
             return <Activity key={id} mode={selected ? 'visible' : 'hidden'}>
-              <ChatMessages messages={thread?.messages ?? []} visible={selected} tabId={id}
+              <ChatMessages ref={selected ? activeMessages : undefined} messages={thread?.messages ?? []} loading={thread?.loaded === false} visible={selected} tabId={id}
                 onDecision={chat.decideMockAction}
                 composerMenuOpen={selected && composerMenuOpen} scrollState={chat.editorTabs.scrollFor(id)} approvalState={chat.editorTabs.approvalFor(id)}
                 emptyStateFolderName={chat.projects.find(project => project.id === chat.editorTabs.projectFor(id))?.name ?? 'Chats'} />
             </Activity>
           })}
-          {!editorView && <ChatMessages key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []}
+          {!editorView && <ChatMessages ref={activeMessages} key={chat.active?.id ?? 'new'} messages={chat.active?.messages ?? []} loading={chat.historyLoading}
             onDecision={chat.decideMockAction}
             composerMenuOpen={composerMenuOpen} approvalState={chat.active ? chat.editorTabs.approvalFor(chat.active.id) : undefined} />}
           <footer className={styles.footer}>
+            {chat.historyError && <div role="alert" className={styles.archived}><span>{chat.historyError}</span><Button variant="ghost" onClick={chat.retryHistory}>Dismiss / retry</Button></div>}
             {chat.active?.archived ? (
               <div className={styles.archived}>
                 <span>This thread is archived.</span>
@@ -302,7 +314,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
             ) : (
               <>
                 <ChatComposer ref={composer} key={editorView ? chat.editorTabs.activeId : chat.draftVersion}
-                  onSend={chat.send} sendOnEnter={settings.sendMessageOnEnter}
+                  onSend={text => chat.send(text, ai.state.activeId ?? '', modelSelection.model, modelSelection.effort || undefined)} models={modelOptions} running={running} historyLoading={chat.historyLoading} onStop={() => { activeMessages.current?.pauseFollow(); chat.cancelActive() }} contextUsage={contextUsage} sendOnEnter={settings.sendMessageOnEnter}
                   draft={editorView ? { text: chat.editorTabs.draft.text, onChange: chat.editorTabs.setDraftText } : {
                     text: standaloneDraft.key === standaloneDraftKey ? standaloneDraft.text : '',
                     onChange: text => setStandaloneDraft({ key: standaloneDraftKey, text }),
@@ -339,12 +351,17 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
           onSelectChat={openRecentChat}
           activeThreadId={chat.active?.id}
           onPinThread={pinHistoryThread}
-          onArchiveThread={archiveHistoryThread}
+          onArchiveThread={archiveHistoryThread} onDeleteThread={setDeletingThread}
           onAddProject={addProject}
           onOpenSettings={openSettings}
           onClose={() => setDialog(null)}
         />
       )}
+      {deletingThread && <Dialog open role="alertdialog" title="Permanently delete thread?" description="This chat and its messages will be permanently removed from TideCode. This cannot be undone." size="sm" hideClose
+        onOpenChange={open => { if (!open && !deleteBusy) setDeletingThread(null) }} actions={<>
+          <Button autoFocus variant="ghost" disabled={deleteBusy} onClick={() => setDeletingThread(null)}>Cancel</Button>
+          <Button variant="destructive" disabled={deleteBusy} onClick={async () => { setDeleteBusy(true); await chat.deleteArchived(deletingThread); setDeleteBusy(false); setDeletingThread(null) }}>Delete permanently</Button>
+        </>} />}
       {projectsError && (
         <Dialog open role="alertdialog" title="Projects unavailable" description={projectsError} size="sm" hideClose
           onOpenChange={open => { if (!open) setProjectsError(undefined) }}
@@ -368,7 +385,7 @@ function AppWorkspace({ startup, settings: appSettings, updateSettings: updateAp
       {settingsOpen && <div className={styles.settingsLayer}>
         <WorkspaceShell layout={settingsLayout} onLayoutChange={patch => setSettingsLayout(previous => ({ ...previous, ...patch }))}
           sidebarTitle="Settings" sidebar={<SettingsSidebar activeId={settingsPage} onSelect={setSettingsPage} onBack={() => setSettingsOpen(false)} />}>
-          <SettingsScreen pageId={settingsPage} settings={settings} onUpdate={updateSettings} />
+          <SettingsScreen pageId={settingsPage} settings={settings} onUpdate={updateSettings} ai={ai} />
         </WorkspaceShell>
       </div>}
     </div>

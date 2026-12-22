@@ -1,17 +1,22 @@
 .palette[data-size="lg"] {
   --ss-command-results-height: auto;
-  width: min(768px, calc(100% - 32px));
+  width: min(640px, calc(100% - 32px));
+  --editor-palette-row-height: 36px;
+  --editor-palette-row-radius: 10px;
+  --ss-font-size-control: 14px;
+  --ss-font-size-small: 12px;
   max-height: calc(90dvh - 16px);
   margin: 10vh auto auto;
   border: 1px solid var(--ss-line);
 }
 
 .palette :global([data-command-search]) {
-  padding: 0 12px;
+  padding: 0 8px;
 }
 
 .palette :global([data-command-search] input) {
-  min-height: 48px;
+  min-height: 40px;
+  font-size: 14px;
   background: transparent;
   box-shadow: none;
 }
@@ -24,24 +29,37 @@
 }
 
 .palette :global([data-command-results]) {
-  max-height: min(600px, calc(90dvh - 112px));
+  max-height: min(520px, calc(90dvh - 96px));
+  --command-results-padding: 6px;
 }
 
 .palette :global([data-command-id]) {
-  min-height: 48px;
-  padding-inline: 12px;
-  gap: 12px;
+  min-height: var(--editor-palette-row-height);
+  border-radius: var(--editor-palette-row-radius);
+  padding: 5px 14px;
+  gap: 8px;
 }
 
-.palette :global([data-command-id^="thread-"]) {
-  min-height: 56px;
+.palette :global([data-command-id]:has([data-command-description])) {
+  min-height: 44px;
 }
+
+.palette :global([data-command-id] > [aria-hidden="true"]:first-child:has(svg)) {
+  width: 16px;
+  height: 16px;
+}
+.palette :global([data-command-id] > [aria-hidden="true"]:first-child > svg) {
+  width: 16px;
+  height: 16px;
+}
+.palette :global([data-command-trailing] > svg) { width: 16px; height: 16px; }
 
 .palette :global([role="group"] + [role="group"]) {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .palette :global([data-command-group-label]) {
+  padding: 6px 14px 4px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-weight: 600;
@@ -60,21 +78,17 @@
 }
 
 .palette :global([data-command-footer]) {
-  min-height: 48px;
-}
-
-.palette.editorPalette,
-.palette.projectPalette {
-  --editor-palette-row-height: 44px;
-  --editor-palette-row-radius: 12px;
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 6px 12px;
 }
 
 .palette.editorLauncher :global([data-command-id]),
 .palette.projectPalette :global([data-command-id]),
 .palette.historyPalette :global([data-command-id="history-view"]),
-.palette.historyPalette :global([data-command-id^="thread-"]:has(+ [data-command-id^="pin-thread-"])),
-.palette.historyPalette :global([data-command-id^="pin-thread-"]),
-.palette.historyPalette :global([data-command-id^="archive-thread-"]) {
+.palette.historyPalette :global([data-command-id^="thread-"]:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))),
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])) {
   min-height: var(--editor-palette-row-height);
   border-radius: var(--editor-palette-row-radius);
 }
@@ -91,14 +105,14 @@
 
 /* The glyph's painted ink sits below its SVG center; share the optical lift across Editor recent rows. */
 .palette.editorLauncher :global([data-command-id^="thread-"] > [aria-hidden="true"]:first-child > svg),
-.palette.historyPalette :global([data-command-id^="thread-"]:has(+ [data-command-id^="pin-thread-"]) > [aria-hidden="true"]:first-child > svg) {
+.palette.historyPalette :global([data-command-id^="thread-"]:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])) > [aria-hidden="true"]:first-child > svg) {
   translate: 0 -0.5px;
 }
 
 /* History keeps separate, keyboard-selectable options in one visual thread row. */
-.palette.historyPalette :global([role="group"]:has(> [data-command-id^="pin-thread-"])) {
-  --history-pin-width: 36px;
-  --history-archive-width: 40px;
+.palette.historyPalette :global([role="group"]:has(> :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))) {
+  --history-pin-width: 26px;
+  --history-archive-width: 34px;
   isolation: isolate;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--history-pin-width) var(--history-archive-width);
@@ -108,15 +122,15 @@
   grid-column: 1 / -1;
 }
 
-.palette.historyPalette :global([data-command-id^="thread-"]:has(+ [data-command-id^="pin-thread-"])) {
+.palette.historyPalette :global([data-command-id^="thread-"]:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))) {
   min-width: 0;
   position: relative;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"]),
-.palette.historyPalette :global([data-command-id^="archive-thread-"]) {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])) {
   position: relative;
   justify-content: center;
   padding-inline: 0;
@@ -124,34 +138,34 @@
   border-end-start-radius: 0;
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"]) {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])) {
   border-radius: 0;
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"] > :has(> [data-command-label])),
-.palette.historyPalette :global([data-command-id^="archive-thread-"] > :has(> [data-command-label])) {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) > :has(> [data-command-label])),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]) > :has(> [data-command-label])) {
   display: none;
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"] svg),
-.palette.historyPalette :global([data-command-id^="archive-thread-"] svg) {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) svg),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]) svg) {
   position: relative;
   width: 15px;
   height: 15px;
   transition: transform var(--ss-motion), opacity var(--ss-motion);
 }
 
-.palette.historyPalette :global([data-command-id^="thread-"]:has(+ [data-command-id^="pin-thread-"])),
-.palette.historyPalette :global([data-command-id^="pin-thread-"]),
-.palette.historyPalette :global([data-command-id^="archive-thread-"]) {
+.palette.historyPalette :global([data-command-id^="thread-"]:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))),
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])) {
   background: transparent;
 }
 
 /* Paint one CommandPalette highlight across the title and its sibling actions. */
-.palette.historyPalette :global([data-command-id^="thread-"]:has(+ [data-command-id^="pin-thread-"]):is(
+.palette.historyPalette :global([data-command-id^="thread-"]:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])):is(
   [data-active="true"],
-  :has(+ [data-command-id^="pin-thread-"][data-active="true"]),
-  :has(+ [data-command-id^="pin-thread-"] + [data-command-id^="archive-thread-"][data-active="true"])
+  :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])[data-active="true"]),
+  :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) + :is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])[data-active="true"])
 ))::before {
   content: "";
   position: absolute;
@@ -168,12 +182,12 @@
   background: var(--ss-selected);
 }
 
-.palette.historyPalette :global([data-command-id^="thread-"]:hover:not(:has(+ [data-command-id^="pin-thread-"])):not(:has([data-history-current]))) {
+.palette.historyPalette :global([data-command-id^="thread-"]:hover:not(:has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))):not(:has([data-history-current]))) {
   background: var(--ss-hover);
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"])::before,
-.palette.historyPalette :global([data-command-id^="archive-thread-"])::before {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]))::before,
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]))::before {
   content: "";
   position: absolute;
   width: var(--ss-control-height-sm);
@@ -182,39 +196,39 @@
   pointer-events: none;
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"]:hover)::before,
-.palette.historyPalette :global([data-command-id^="archive-thread-"]:hover)::before {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]):hover)::before,
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]):hover)::before {
   background: var(--ss-panel);
 }
 
-.palette.historyPalette :global([data-command-id^="pin-thread-"]:hover svg),
-.palette.historyPalette :global([data-command-id^="archive-thread-"]:hover svg) {
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]):hover svg),
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]):hover svg) {
   transform: scale(1.08);
 }
 
-.palette.historyPalette[data-history-keyboard="true"] :global([data-command-id^="pin-thread-"][data-active="true"])::before,
-.palette.historyPalette[data-history-keyboard="true"] :global([data-command-id^="archive-thread-"][data-active="true"])::before {
+.palette.historyPalette[data-history-keyboard="true"] :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])[data-active="true"])::before,
+.palette.historyPalette[data-history-keyboard="true"] :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])[data-active="true"])::before {
   background: var(--ss-focus-surface);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .palette.historyPalette :global([data-command-id^="pin-thread-"] svg:not([data-history-pinned])),
-  .palette.historyPalette :global([data-command-id^="archive-thread-"] svg) {
+  .palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) svg:not([data-history-pinned])),
+  .palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]) svg) {
     opacity: 0;
   }
 
   .palette.historyPalette :global([data-command-id^="thread-"]:is(
     :hover,
-    :has(+ [data-command-id^="pin-thread-"]:hover),
-    :has(+ [data-command-id^="pin-thread-"] + [data-command-id^="archive-thread-"]:hover)
+    :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]):hover),
+    :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) + :is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]):hover)
   )),
   .palette.historyPalette[data-history-keyboard="true"] :global([data-command-id^="thread-"]:is(
     [data-active="true"],
-    :has(+ [data-command-id^="pin-thread-"][data-active="true"]),
-    :has(+ [data-command-id^="pin-thread-"] + [data-command-id^="archive-thread-"][data-active="true"])
+    :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"])[data-active="true"]),
+    :has(+ :is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) + :is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])[data-active="true"])
   )) {
-    & + :global([data-command-id^="pin-thread-"] svg),
-    & + :global([data-command-id^="pin-thread-"] + [data-command-id^="archive-thread-"] svg) {
+    & + :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) svg),
+    & + :global(:is([data-command-id^="pin-thread-"],[data-command-id^="restore-thread-"]) + :is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"]) svg) {
       opacity: 1;
     }
   }
@@ -231,3 +245,9 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Keep action hitboxes accessible, but only the glyph changes on hover. */
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="archive-thread-"],[data-command-id^="restore-thread-"],[data-command-id^="delete-thread-"]):hover)::before { background: transparent; }
+.palette.historyPalette :global(:is([data-command-id^="pin-thread-"],[data-command-id^="archive-thread-"],[data-command-id^="restore-thread-"],[data-command-id^="delete-thread-"]):hover svg) { color: var(--ss-text); transform: scale(1.08); }
+
+.palette.historyPalette :global(:is([data-command-id^="archive-thread-"],[data-command-id^="delete-thread-"])){ padding-inline-end: 8px; }

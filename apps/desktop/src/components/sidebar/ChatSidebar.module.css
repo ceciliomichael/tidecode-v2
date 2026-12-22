@@ -2,7 +2,7 @@
   padding-bottom: 4px;
 }
 
-.header .search {
+.search.search.search {
   --ss-hover: var(--workspace-sidebar-raised);
   --ss-field-focus: var(--workspace-sidebar-raised);
   --ss-field-hover-shadow: none;
@@ -12,11 +12,7 @@
   box-shadow: none;
 }
 
-.header .search.search.search {
-  background: var(--workspace-sidebar-raised);
-}
-
-.header .search::placeholder {
+.search.search::placeholder {
   color: var(--workspace-subtle);
 }
 

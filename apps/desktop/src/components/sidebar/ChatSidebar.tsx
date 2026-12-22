@@ -17,6 +17,7 @@ export interface ThreadListProps {
   language: AppLanguage
   onPin: (id: string) => void
   onArchive: (id: string) => void
+  onDelete: (id: string) => void
   onSelectChat: (id: string) => void
 }
 
@@ -26,7 +27,7 @@ interface ConversationRowsProps extends ThreadListProps {
 }
 
 export function ConversationRows({
-  conversations, activeId, language, onPin, onArchive, onSelectChat, archived, searching,
+  conversations, activeId, language, onPin, onArchive, onDelete, onSelectChat, archived, searching,
 }: ConversationRowsProps) {
   return (
     <SidebarContent aria-label="Conversation history" className={styles.history}>
@@ -38,7 +39,7 @@ export function ConversationRows({
           language={language}
           onSelect={() => onSelectChat(conversation.id)}
           onPin={() => onPin(conversation.id)}
-          onArchive={() => onArchive(conversation.id)}
+          onArchive={() => onArchive(conversation.id)} onDelete={() => onDelete(conversation.id)}
         />
       ))}
       {!conversations.length && (

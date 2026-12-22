@@ -1,11 +1,11 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useImperativeHandle, type Ref, type MouseEvent } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
 import { Button } from '../ui/components/button/Button'
 import { FileDiffPreview, type PreviewFileDiff } from './FileDiffPreview'
 import { ChatDiffTabHost, ChatFolderRevealHost } from './ChatDiffTab'
 import { Markdown } from '../ui/components/markdown/Markdown'
-import { ChatActivity, mockTimeline, requiresMockApproval, useMockClock, type MockActivity } from './ChatActivity'
+import { ChatActivity, LiveChatActivity, mockTimeline, requiresMockApproval, useMockClock, type MockActivity } from './ChatActivity'
 import { ChatApprovalDock, type ApprovalChange, type ApprovalDecision, type ApprovalMode, type ChatApprovalPresentation, type ChatApprovalHandle } from './ChatApproval'
 import { useChatFollowScroll, type ChatScrollState } from './useChatFollowScroll'
 import compactMarkdown from '../../shared/CompactMarkdown.module.css'
@@ -14,6 +14,7 @@ import styles from './ChatMessages.module.css'
 export interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
+  live?: { id: string; status: 'running' | 'completed' | 'cancelled' | 'error'; reasoning: string; startedAt: number; reasoningStartedAt?: number; firstTextAt?: number; finishedAt?: number; error?: string; usage?: { inputTokens: number; outputTokens: number }; model?: string }
   fileDiffs?: PreviewFileDiff[]
   activity?: MockActivity
   demo?: { id: string; startedAt: number; mode: ApprovalMode; decision?: ApprovalDecision; decidedAt?: number }
@@ -27,8 +28,11 @@ export function mockRunEndAt(demo: NonNullable<ChatMessage['demo']>) {
   return resumesAt === undefined ? Infinity : Math.max(resumesAt, reviewAt) + mockTimeline.finished - mockTimeline.streaming
 }
 
+export interface ChatMessagesHandle { pauseFollow(): void }
 interface ChatMessagesProps {
+  ref?: Ref<ChatMessagesHandle>
   messages: ChatMessage[]
+  loading?: boolean
   emptyStateFolderName?: string
   onDecision: (id: string, decision: ApprovalDecision) => void
   composerMenuOpen?: boolean
@@ -45,12 +49,12 @@ const streamedIntro = [
 ].join('\n\n')
 
 function AssistantBody({ message, compact }: { message: ChatMessage; compact: boolean }) {
-  return <DiagramGallery>
+  return <div className={styles.responseBody} data-response-body><DiagramGallery>
     <Markdown content={message.text} size="md" variant={compact ? 'compact' : 'default'}
       className={compactMarkdown.prose}
       codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
     {message.fileDiffs && <FileDiffPreview files={message.fileDiffs} />}
-  </DiagramGallery>
+  </DiagramGallery></div>
 }
 
 function MockAssistant({ message, demo, compact }: {
@@ -76,10 +80,12 @@ function MockAssistant({ message, demo, compact }: {
   </>
 }
 
-export function ChatMessages({ messages, emptyStateFolderName, onDecision, composerMenuOpen = false, scrollState, approvalState, visible = true, tabId }: ChatMessagesProps) {
+export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onDecision, composerMenuOpen = false, scrollState, approvalState, visible = true, tabId }: ChatMessagesProps) {
   const approvalDock = useRef<ChatApprovalHandle>(null)
   const collapseOnScroll = useCallback(() => approvalDock.current?.collapse(), [])
-  const { scrollArea, content, following, jumpToLatest } = useChatFollowScroll(messages.length > 0, scrollState, collapseOnScroll, visible)
+  const streaming = messages.some(message => message.live?.status === 'running' || (message.demo && mockRunEndAt(message.demo) > Date.now()))
+  const { scrollArea, content, following, jumpToLatest, pauseFollow } = useChatFollowScroll(messages.length > 0, scrollState, collapseOnScroll, visible, streaming, messages)
+  useImperativeHandle(ref, () => ({ pauseFollow }))
   const compact = emptyStateFolderName !== undefined
   const openDiff = useContext(ChatDiffTabHost)
   const revealFolder = useContext(ChatFolderRevealHost)
@@ -131,7 +137,7 @@ export function ChatMessages({ messages, emptyStateFolderName, onDecision, compo
   return (
     <div className={styles.viewport} data-chat-tab-content={tabId}>
     <section ref={scrollArea} className={styles.scrollArea} data-workspace-edge-fade data-chat-following={following} aria-label={visible ? "Conversation" : undefined} onClick={navigateFragment}>
-      {messages.length === 0 ? (
+      {loading ? <div aria-busy="true" /> : messages.length === 0 ? (
         emptyStateFolderName !== undefined ? (
           <div className={styles.editorEmpty}>
             <span className={styles.wordmark} role="img" aria-label="TideCode"
@@ -158,7 +164,12 @@ export function ChatMessages({ messages, emptyStateFolderName, onDecision, compo
             >
               {message.role === 'assistant' ? (
                 message.demo ? <MockAssistant message={message} demo={message.demo} compact={compact} /> :
-                  <AssistantBody message={message} compact={compact} />
+                  <>
+                    {message.live && <LiveChatActivity {...message.live} running={message.live.status === 'running'} hasText={!!message.text} />}
+                    {message.text && <AssistantBody message={message} compact={compact} />}
+                    {message.live?.status === 'error' && <p role="alert">{message.live.error}</p>}
+                    {message.live?.status === 'cancelled' && <p role="status">Stopped</p>}
+                  </>
               ) : (
                 <p>{message.text}</p>
               )}

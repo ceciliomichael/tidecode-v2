@@ -14,7 +14,7 @@
   color: var(--ss-text);
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: var(--button-shadow);
+  box-shadow: var(--ss-button-shadow, var(--button-shadow));
   background: var(--button-background);
   transition:
     background var(--ss-motion),

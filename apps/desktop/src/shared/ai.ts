@@ -1,0 +1,27 @@
+export function formatReasoningEffort(effort: string): string {
+  return effort === 'xhigh' ? 'Extra High' : effort.charAt(0).toUpperCase() + effort.slice(1)
+}
+export interface AiModelSelection { model: string; effort: string }
+export interface AiModel { id: string; name: string; efforts: string[]; enabled: boolean }
+export interface AiProfile { id: string; label: string; email?: string; connected: boolean; planEnabled: boolean }
+export interface AiProviderState { profiles: AiProfile[]; activeId?: string; models: AiModel[] }
+export interface AiTextMessage { role: 'user' | 'assistant'; content: string }
+export interface AiRunRequest { id: string; profileId: string; model: string; effort?: string; messages: AiTextMessage[] }
+export type AiRunEvent = { id: string; type: 'text' | 'reasoning'; delta: string }
+  | { id: string; type: 'completed'; usage?: { inputTokens: number; outputTokens: number } }
+  | { id: string; type: 'cancelled' }
+  | { id: string; type: 'error'; message: string }
+export type AiResult<T> = { ok: true; value: T } | { ok: false; message: string }
+export interface AiBridge {
+  state(): Promise<AiResult<AiProviderState>>
+  signIn(profileId?: string): Promise<AiResult<AiProviderState>>
+  cancelSignIn(): Promise<AiResult<void>>
+  select(profileId: string): Promise<AiResult<AiProviderState>>
+  disconnect(profileId: string): Promise<AiResult<AiProviderState>>
+  refreshModels(): Promise<AiResult<AiProviderState>>
+  setModelEnabled(modelId: string, enabled: boolean): Promise<AiResult<AiProviderState>>
+  manageUsage(): Promise<AiResult<void>>
+  start(request: import('./chatHistory').ChatStartRequest): Promise<AiResult<void>>
+  cancel(id: string): Promise<AiResult<void>>
+  onRunEvent(receive: (event: AiRunEvent) => void): () => void
+}

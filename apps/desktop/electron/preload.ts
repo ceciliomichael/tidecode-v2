@@ -67,3 +67,30 @@ const terminal: TerminalWorkspaceBridge = {
   },
 }
 contextBridge.exposeInMainWorld('tidecodeTerminal', terminal)
+
+const ai: import('../src/shared/ai').AiBridge = {
+  state: () => ipcRenderer.invoke('tidecode:ai:state'),
+  signIn: id => ipcRenderer.invoke('tidecode:ai:sign-in', id),
+  cancelSignIn: () => ipcRenderer.invoke('tidecode:ai:cancel-sign-in'),
+  select: id => ipcRenderer.invoke('tidecode:ai:select', id),
+  disconnect: id => ipcRenderer.invoke('tidecode:ai:disconnect', id),
+  refreshModels: () => ipcRenderer.invoke('tidecode:ai:refresh-models'),
+  setModelEnabled: (id, enabled) => ipcRenderer.invoke('tidecode:ai:set-model-enabled', id, enabled),
+  manageUsage: () => ipcRenderer.invoke('tidecode:ai:manage-usage'),
+  start: request => ipcRenderer.invoke('tidecode:ai:start', request),
+  cancel: id => ipcRenderer.invoke('tidecode:ai:cancel', id),
+  onRunEvent: receive => {
+    const handler = (_event: Electron.IpcRendererEvent, part: import('../src/shared/ai').AiRunEvent) => receive(part)
+    ipcRenderer.on('tidecode:ai:run-event', handler)
+    return () => { ipcRenderer.removeListener('tidecode:ai:run-event', handler) }
+  },
+}
+contextBridge.exposeInMainWorld('tidecodeAi', ai)
+
+const chatHistory: import('../src/shared/chatHistory').ChatHistoryBridge = {
+  list: () => ipcRenderer.invoke('tidecode:chat:list'),
+  read: id => ipcRenderer.invoke('tidecode:chat:read',id),
+  update: (id,patch) => ipcRenderer.invoke('tidecode:chat:update',id,patch),
+  deleteArchived: id => ipcRenderer.invoke('tidecode:chat:delete',id),
+}
+contextBridge.exposeInMainWorld('tidecodeChatHistory',chatHistory)

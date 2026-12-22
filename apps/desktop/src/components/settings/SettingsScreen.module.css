@@ -2,7 +2,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 24px 24px 32px;
+  padding: calc(var(--workspace-panel-header-height, 40px) + 24px) 24px 32px;
   --ss-font-size-body: 14px;
   --ss-font-size-control: 14px;
   --ss-control-height-sm: 26px;
@@ -17,5 +17,5 @@
   font-weight: var(--ss-weight-strong);
 }
 @media (max-width: 600px) {
-  .content { padding: 16px 16px 24px; }
+  .content { padding: calc(var(--workspace-panel-header-height, 40px) + 16px) 16px 24px; }
 }

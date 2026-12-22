@@ -65,3 +65,6 @@
 @media (hover: none), (pointer: coarse) {
   .timestamp { display: none; }
 }
+.actions { padding-inline: 3px; gap: 2px; }
+.actions button:hover { background: transparent !important; transform: none; color: var(--ss-text); }
+.actions button:hover svg { transform: scale(1.08); }

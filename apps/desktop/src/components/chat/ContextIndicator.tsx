@@ -1,32 +1,41 @@
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
+import type { ContextEstimate } from '../../shared/chatContext'
 import styles from './ContextIndicator.module.css'
 
 interface ContextIndicatorProps {
-  usedTokens: number
-  maxTokens: number
+  usage: ContextEstimate
+  maxTokens?: number
 }
 
 const segments = 8
+const exactTokens = new Intl.NumberFormat('en')
 
 function formatTokens(tokens: number) {
   return tokens < 1000 ? String(tokens) : new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(tokens / 1000) + 'k'
 }
 
-export function ContextIndicator({ usedTokens, maxTokens }: ContextIndicatorProps) {
-  if (!Number.isFinite(usedTokens) || !Number.isFinite(maxTokens) || maxTokens <= 0 || usedTokens < 0) return null
-  const ratio = usedTokens / maxTokens
-  const percent = Math.round(ratio * 100)
+export function ContextIndicator({ usage, maxTokens }: ContextIndicatorProps) {
+  const { usedTokens, conversationTokens, systemTokens } = usage
+  const hasUsage = typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens >= 0
+  const hasLimit = typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0
+  const ratio = hasUsage && hasLimit ? usedTokens / maxTokens : 0
+  const percent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: ratio > 0 && ratio < .0001 ? 4 : 2 }).format(ratio)
   const activeSegments = Math.min(segments, Math.ceil(ratio * segments))
   const pressure = ratio >= 0.9 ? 'critical' : ratio >= 0.75 ? 'warning' : 'normal'
   return (
     <Tooltip side="top" align="end" content={(
       <span className={styles.details}>
-        <span className={styles.heading}>Context estimate <strong>{percent}%</strong></span>
-        <span className={styles.tokens}>{formatTokens(usedTokens)} / {formatTokens(maxTokens)} tokens</span>
+        <span className={styles.heading}>Context estimate {hasUsage && hasLimit && <strong>{percent}</strong>}</span>
+        <span className={styles.tokens}>{hasLimit ? `${hasUsage ? formatTokens(usedTokens) : '-'} / ${formatTokens(maxTokens)} tokens` : hasUsage ? `${formatTokens(usedTokens)} tokens` : 'Context usage unavailable'}</span>
+        {!hasLimit && <span className={styles.tokens}>Context limit unavailable</span>}
+        <span className={styles.breakdown} data-context-breakdown>
+          <span><span>Chat history</span><strong data-conversation-tokens>{conversationTokens === undefined ? '—' : exactTokens.format(conversationTokens)}</strong></span>
+          <span><span>System</span><strong data-system-tokens>{exactTokens.format(systemTokens)}</strong></span>
+        </span>
       </span>
     )}>
-      <span className={styles.indicator} data-context-indicator data-pressure={pressure} role="img"
-        aria-label={`Estimated context usage: ${percent}%`}>
+      <span className={styles.indicator} data-context-indicator data-context-used={hasUsage ? usedTokens : undefined} data-context-max={hasLimit ? maxTokens : undefined} data-pressure={pressure} role="img"
+        aria-label={hasUsage && hasLimit ? `Estimated context usage: ${percent}` : hasUsage ? `Context estimate: ${formatTokens(usedTokens)} tokens` : 'Context usage unavailable'}>
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
           {Array.from({ length: segments }, (_, index) => (
             <circle key={index} cx="9" cy="9" r="7.5" pathLength="100" strokeDasharray="8 92"

@@ -40,7 +40,21 @@
   --ss-field-shadow: none;
 }
 
-.toolbar button[aria-label="Send message"] { --ss-control-height-md: 32px; flex: none; }
+.toolbar .sendButton.sendButton {
+  --ss-control-height-md: 32px;
+  --ss-primary-text: var(--ss-text);
+  --ss-button-shadow: inset 0 0 0 1px var(--workspace-active-border);
+  flex: none;
+  transition: background-color 150ms, color 150ms, transform 150ms;
+}
+.toolbar .sendButton.sendButton:disabled { --ss-button-shadow: none; }
+.toolbar .sendButton.sendButton:not(:disabled):active { transform: scale(.95); }
+.toolbar .sendButton.sendButton svg { height: 16px; width: 16px; stroke-width: 2; }
+.toolbar .sendButton.sendButton[aria-label="Stop response"] svg { height: 14px; width: 14px; stroke-width: 2.5; fill: currentColor; }
+@media (prefers-reduced-motion: reduce) {
+  .toolbar .sendButton.sendButton { transition: none; }
+  .toolbar .sendButton.sendButton:not(:disabled):active { transform: none; }
+}
 
 .rightControls { display: flex; align-items: center; gap: 4px; flex: none; }
 .leftControls { display: flex; flex: 1 1 auto; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; }

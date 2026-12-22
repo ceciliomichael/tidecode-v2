@@ -1,4 +1,6 @@
-import { useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { AiRunEvent } from '../shared/ai'
+import type { ChatThreadPatch } from '../shared/chatHistory'
 import { useEditorChatTabs } from './useEditorChatTabs'
 import type { ChatMessage } from '../components/chat/ChatMessages'
 import type { ApprovalDecision, ApprovalMode } from '../components/chat/ChatApproval'
@@ -9,8 +11,10 @@ export interface Conversation {
   projectId: string
   updatedAt: number
   messages: ChatMessage[]
+  providerProfileId?: string
   pinned: boolean
   archived: boolean
+  loaded?: boolean
 }
 
 export type ChatProject = import('../shared/projectWorkspace').WorkspaceProject
@@ -20,189 +24,14 @@ export const ALL_PROJECTS = 'all'
 export const UNASSIGNED_PROJECT = 'chats'
 export const ARCHIVED_PROJECT = 'archived'
 
-const exampleBefore = [
-  ...Array.from({ length: 10 }, (_, i) => 'const initial' + (i + 1) + ' = ' + (i + 1)),
-  'const [fullWidth, setFullWidth] = useState(true)',
-  ...Array.from({ length: 85 }, (_, i) => 'const value' + (i + 1) + ' = ' + (i + 1)),
-  'const props = {',
-  '  fullWidth,',
-  '}',
-  ...Array.from({ length: 10 }, (_, i) => 'const final' + (i + 1) + ' = ' + (i + 1)),
-].join('\n')
-const exampleAfter = exampleBefore
-  .replace('useState(true)', 'useState(true)\nconst [selectionOnly, setSelectionOnly] = useState(false)')
-  .replace('  fullWidth,', '  fullWidth,\n  selectionOnly,')
-
-const readExcerpt = "  const [fullWidth, setFullWidth] = useState(true)\n  const [disabled, setDisabled] = useState(false)\n\n  const actionLabel = `Full width`"
-const fullExampleBefore = [
-  ...Array.from({ length: 70 }, (_, i) => 'const initialContext' + (i + 1) + ' = ' + (i + 1)),
-  ...exampleBefore.split('\n').slice(0, 10),
-  readExcerpt,
-  ...exampleBefore.split('\n').slice(14),
-].join('\n')
-const fullExampleAfter = fullExampleBefore.replace('useState(true)', 'useState(true)\n  const [selectionOnly, setSelectionOnly] = useState(false)')
-
-const mockResponse: ChatMessage = {
-  role: 'assistant',
-  activity: {
-    summary: 'I’ll look at the action bar example and show how the proposed changes would affect the selection controls.',
-    explore: [
-      { result: { kind: 'list', path: 'src/examples', entries: ['actionCustomizations.tsx', 'example.ts'] } },
-      { label: 'Searched for fullWidth', result: { kind: 'search', summary: 'Two matches in one example file.', matches: [
-        { path: 'src/examples/actionCustomizations.tsx', line: 81, text: 'const [fullWidth, setFullWidth] = useState(true)' },
-        { path: 'src/examples/actionCustomizations.tsx', line: 168, text: 'fullWidth,' },
-      ] } },
-      { label: 'Read actionCustomizations.tsx', result: { kind: 'read',
-        path: 'src/examples/actionCustomizations.tsx', startLine: 81, endLine: 84,
-        text: readExcerpt } },
-    ],
-    changes: [
-      { label: 'Edit actionCustomizations.tsx', result: { kind: 'diff', summary: 'Proposed: add a selection-only control alongside the full-width option.', addedLines: 1, removedLines: 0, file: {
-        filename: 'src/examples/actionCustomizations.tsx',
-        oldContent: fullExampleBefore,
-        newContent: fullExampleAfter,
-        status: 'modified',
-      } } },
-      { label: 'Write selectionNotes.md', result: { kind: 'diff', summary: 'Proposed: create a short note about the selection control.', addedLines: 3, removedLines: 0, file: {
-        filename: 'docs/selectionNotes.md', oldContent: '', newContent: '# Selection-only actions\n\nThe new option limits actions to selected items.', status: 'added',
-      } } },
-      { label: 'Delete examples/obsolete', result: { kind: 'delete', summary: 'Proposed: remove the obsolete example folder.', path: 'examples/obsolete', folder: true, entries: [
-        { kind: 'text', path: 'examples/obsolete/legacy.ts', before: 'export function legacy() {\n  return false\n}', removedLines: 3 },
-        { kind: 'binary', path: 'examples/obsolete/preview.png' },
-      ] } },
-    ],
-  },
-  fileDiffs: [
-    {
-      filename: 'actionCustomizations.tsx',
-      status: 'modified',
-      startLineNumber: 71,
-      oldContent: exampleBefore,
-      newContent: exampleAfter,
-    },
-    {
-      filename: 'example.ts',
-      status: 'modified',
-      startLineNumber: 5,
-      oldContent: "function update() {\n  const status = 'pending'\n  return status\n}",
-      newContent: "function update() {\n  const status = 'ready'\n  return status\n}",
-    },
-  ],
-  text: [
-    "## Markdown rendering preview",
-    "",
-    "This is a **mock assistant response**, not a real agent result. It demonstrates *formatted text*, ***combined emphasis***, ~~removed text~~, and `inline code`.",
-    "",
-    "# Heading 1",
-    "## Heading 2",
-    "### Heading 3",
-    "#### Heading 4",
-    "##### Heading 5",
-    "###### Heading 6",
-    "",
-    "## Implementation checklist",
-    "",
-    "1. Inspect the existing project.",
-    "2. Review the implementation.",
-    "   - Read relevant source files.",
-    "   - Identify dependencies.",
-    "     - Keep changes focused.",
-    "3. Verify the result.",
-    "",
-    "- [x] Markdown rendering sample",
-    "- [ ] Connect the coding agent",
-    "",
-    "> A useful change should be easy to understand and verify.",
-    ">",
-    "> > Nested quotations are supported too.",
-    "",
-    "> [!NOTE]",
-    "> This is a demonstration using SoftSurfaceUI.",
-    "",
-    "> [!WARNING]",
-    "> No actual project files were analyzed by this mock response.",
-    "",
-    "---",
-    "",
-    "## Summary table",
-    "",
-    "| Feature | Status | Count |",
-    "| :--- | :---: | ---: |",
-    "| Markdown | Ready | 1 |",
-    "| Code highlighting | Demo | 3 |",
-    "| Agent integration | Pending | 0 |",
-    "",
-    "Status badges: :badge[Ready]{tone=success} :badge[Needs review]{tone=warning}.",
-    "",
-    "## Links and images",
-    "",
-    "See the [Markdown guide](https://commonmark.org/help/) or the [GFM specification][gfm].",
-    "",
-    "[gfm]: https://github.github.com/gfm/",
-    "",
-    "![TideCode wordmark](./assets/tidecode-wordmark.svg)",
-    "",
-    "## Mathematics",
-    "",
-    "Inline math: $E = mc^2$.",
-    "",
-    "$$",
-    "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
-    "$$",
-    "",
-    "## Workflow diagram",
-    "",
-    "```mermaid",
-    "flowchart TD",
-    "  A[Request] --> B[Inspect project]",
-    "  B --> C[Implement changes]",
-    "  C --> D[Verify result]",
-    "```",
-    "",
-    "## Verification diagram",
-    "",
-    "```mermaid",
-    "flowchart TD",
-    "  A[Run checks] --> B{Checks passed?}",
-    "  B -->|Yes| C[Report result]",
-    "  B -->|No| D[Review errors]",
-    "```",
-    "",
-    "## Footnotes and line breaks",
-    "",
-    "Markdown supports references.[^demo]",
-    "",
-    "First line.  ",
-    "Second line.",
-    "",
-    "[^demo]: This sample is illustrative. It does not report completed agent work.",
-    "",
-    "## Code examples",
-    "",
-    "```typescript filename=\"example.ts\"",
-    "interface Project {",
-    "  name: string",
-    "  ready: boolean",
-    "}",
-    "",
-    "function describe(project: Project): string {",
-    "  return `${project.name}: ${project.ready ? 'ready' : 'pending'}`",
-    "}",
-    "",
-    "console.log(describe({ name: 'TideCode', ready: true }))",
-    "```",
-    "",
-    "```bash",
-    "pnpm install",
-    "pnpm build",
-    "```",
-    "",
-    "## File change preview",
-  ].join('\n'),
-}
-
 export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null, editorView = false) {
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const history = window.tidecodeChatHistory
+  const [historyReady, setHistoryReady] = useState(!history)
+  const [historyError, setHistoryError] = useState<string>()
+  const [retryVersion, retryHistory] = useState(0)
+  const activeRuns = useRef(new Map<string, string>())
+  const accessed = useRef(new Map<string, number>())
   const [projects, setProjects] = useState(initialProjects)
   const [projectId, setProjectId] = useState(() =>
     initialProjectId && initialProjects.some(project => project.id === initialProjectId) ? initialProjectId : ALL_PROJECTS)
@@ -213,6 +42,52 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('Manual')
 
   const active = conversations.find((conversation) => conversation.id === activeId)
+  const historyLoading = !historyReady || active?.loaded === false
+  useEffect(() => {
+    if (!history || historyReady) return
+    let live = true
+    void history.list().then(result => {
+      if (!live) return
+      if (!result.ok) { setHistoryError(result.message); return }
+      setConversations(result.value.map(thread => ({ ...thread, messages: [], loaded: false })))
+      setHistoryReady(true); setHistoryError(undefined)
+    }).catch(() => { if (live) setHistoryError('Chat history could not be loaded.') })
+    return () => { live = false }
+  }, [history,historyReady,retryVersion])
+  useEffect(() => {
+    if (!history || !activeId || active?.loaded !== false) return
+    let live = true
+    void history.read(activeId).then(result => {
+      if (!live) return
+      if (!result.ok) { setHistoryError(result.message); return }
+      accessed.current.set(activeId, Date.now())
+      setConversations(previous => previous.map(thread => thread.id === activeId && thread.loaded === false ? { ...thread, messages: result.value.map(message => message.live?.status === 'running' && !activeRuns.current.has(activeId) ? { ...message, live: { ...message.live, status: 'cancelled' as const, finishedAt: Date.now() } } : message), loaded: true } : thread))
+      setHistoryError(undefined)
+    }).catch(() => { if (live) setHistoryError('Chat history could not be loaded.') })
+    return () => { live = false }
+  }, [history,activeId,active?.loaded,retryVersion])
+  useEffect(() => {
+    if (!activeId) return
+    accessed.current.set(activeId,Date.now())
+    return () => { accessed.current.set(activeId,Date.now()) }
+  }, [activeId])
+  // Keep warm histories for five minutes, but never evict the selected or running thread.
+  useEffect(() => {
+    if (!history) return
+    const timer = window.setInterval(() => {
+      const cutoff = Date.now() - 300_000
+      setConversations(previous => {
+        let changed = false
+        const next = previous.map(thread => {
+          if (thread.id === activeId || thread.loaded === false || activeRuns.current.has(thread.id) || (accessed.current.get(thread.id) ?? Date.now()) >= cutoff) return thread
+          changed = true; accessed.current.delete(thread.id)
+          return { ...thread, messages: [],loaded: false }
+        })
+        return changed ? next : previous
+      })
+    }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [activeId,history])
 
   // Chat sidebar filters are not workspaces. An open thread owns its Editor context.
   const currentProjectId = active?.projectId ?? (
@@ -301,78 +176,84 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     setProjects(previous => previous.some(item => item.id === project.id) ? previous : [...previous, project])
   }
 
+  async function updateThread(id: string, patch: ChatThreadPatch) {
+    if (!history) return false
+    try {
+      const result = await history.update(id,patch)
+      if (!result.ok) { setHistoryError(result.message); return false }
+      setConversations(previous => previous.map(thread => thread.id === id ? { ...thread,...result.value } : thread))
+      setHistoryError(undefined); return true
+    } catch { setHistoryError('Chat history could not be saved.'); return false }
+  }
   function renameChat(id: string, title: string) {
-    const nextTitle = title.trim()
-    if (!nextTitle) return
-
-    setConversations((previous) => previous.map((conversation) =>
-      conversation.id === id && conversation.title !== nextTitle
-        ? { ...conversation, title: nextTitle }
-        : conversation,
-    ))
+    const name = title.trim().slice(0,500)
+    if (name) void updateThread(id,{title:name})
   }
-
   function togglePin(id: string) {
-    setConversations((previous) => previous.map((conversation) =>
-      conversation.id === id && !conversation.archived
-        ? { ...conversation, pinned: !conversation.pinned }
-        : conversation,
-    ))
+    const thread = conversations.find(item => item.id === id)
+    if (thread && !thread.archived) void updateThread(id,{pinned:!thread.pinned})
   }
-
-  function toggleArchive(id: string) {
-    setConversations((previous) => previous.map((conversation) =>
-      conversation.id === id
-        ? { ...conversation, archived: !conversation.archived, pinned: false }
-        : conversation,
-    ))
-    if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
-    else if (activeId === id) {
-      setActiveId(null)
-      setChatDraftTitle('')
-      setDraftVersion((version) => version + 1)
+  async function toggleArchive(id: string) {
+    const thread = conversations.find(item => item.id === id)
+    if (!thread || !await updateThread(id,{archived:!thread.archived})) return
+    if (!thread.archived) {
+      if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
+      else if (activeId === id) { setActiveId(current => current === id ? null : current); setChatDraftTitle(''); setDraftVersion(version => version + 1) }
     }
   }
+  async function deleteArchived(id: string) {
+    if (!history || !conversations.some(item => item.id === id && item.archived) || activeRuns.current.has(id)) return false
+    try {
+      const result = await history.deleteArchived(id)
+      if (!result.ok) { setHistoryError(result.message); return false }
+      setConversations(previous => previous.filter(thread => thread.id !== id)); accessed.current.delete(id)
+      if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
+      else setActiveId(current => current === id ? null : current)
+      setHistoryError(undefined); return true
+    } catch { setHistoryError('Chat history could not be deleted.'); return false }
+  }
+  function applyEvent(event: AiRunEvent) {
+    const conversationId = [...activeRuns.current].find(([, run]) => run === event.id)?.[0]
+    if (!conversationId) return
+    const now = Date.now()
+    setConversations(previous => previous.map(conversation => conversation.id !== conversationId ? conversation : ({ ...conversation, messages: conversation.messages.map(message => {
+      if (message.live?.id !== event.id) return message
+      if (event.type === 'text') return { ...message, text: message.text + event.delta, live: { ...message.live, firstTextAt: message.live.firstTextAt ?? now } }
+      if (event.type === 'reasoning') return { ...message, live: { ...message.live, reasoning: message.live.reasoning + event.delta, reasoningStartedAt: message.live.reasoningStartedAt ?? now } }
+      return { ...message, live: { ...message.live, status: event.type, finishedAt: now, error: event.type === 'error' ? event.message : undefined, usage: event.type === 'completed' ? event.usage : undefined } }
+    }) })))
+    if (event.type !== 'text' && event.type !== 'reasoning') {
+      for (const [id, run] of activeRuns.current) if (run === event.id) activeRuns.current.delete(id)
+    }
+  }
+  useEffect(() => window.tidecodeAi?.onRunEvent(applyEvent), [])
 
-  function send(text: string) {
-    if (active?.archived) return
-    const updatedAt = Date.now()
-    const messages: ChatMessage[] = [{ role: 'user', text }, {
-      ...mockResponse, demo: { id: crypto.randomUUID(), startedAt: updatedAt, mode: approvalMode },
-    }]
-
+  function send(text: string, profileId: string, model: string, effort?: string) {
+    const bridge = window.tidecodeAi
+    if (!bridge || !historyReady || active?.loaded === false || !model || active?.archived || (active?.providerProfileId && active.providerProfileId !== profileId) || (activeId && activeRuns.current.has(activeId))) return false
+    const updatedAt = Date.now(), runId = crypto.randomUUID()
+    const id = active?.id ?? (editorView && activeId ? activeId : crypto.randomUUID())
+    const messages: ChatMessage[] = [{ role: 'user', text }, { role: 'assistant', text: '', live: { id: runId, status: 'running', reasoning: '', model, startedAt: updatedAt } }]
+    const title = active?.title ?? (draftTitle.trim() || text.replace(/\s+/g, ' ').slice(0,100)).slice(0,500)
+    accessed.current.set(id,updatedAt)
+    activeRuns.current.set(id, runId)
     if (active) {
-      setConversations((previous) =>
-        previous.map((conversation) => {
-          if (conversation.id !== activeId) return conversation
-          return {
-            ...conversation,
-            updatedAt,
-            messages: [...conversation.messages, ...messages],
-          }
-        }),
-      )
-      return
+      setConversations(previous => previous.map(conversation => conversation.id === id ? { ...conversation, providerProfileId: profileId, updatedAt, messages: [...conversation.messages, ...messages] } : conversation))
+    } else {
+      const conversation: Conversation = { id, title, projectId: currentProjectId, providerProfileId: profileId, updatedAt, messages, loaded: true, pinned: false, archived: false }
+      setConversations(previous => [conversation, ...previous])
+      if (editorView) { editorTabs.open(currentProjectId, id); editorTabs.updateDraft(id, { title: '' }) }
+      setActiveId(id)
+      if (projectId === ARCHIVED_PROJECT) setProjectId(ALL_PROJECTS)
     }
-
-    const id = editorView && activeId ? activeId : crypto.randomUUID()
-    const title = draftTitle.trim() || text.replace(/\s+/g, ' ').slice(0, 100)
-    const conversation: Conversation = {
-      id,
-      title,
-      projectId: currentProjectId,
-      updatedAt,
-      messages,
-      pinned: false,
-      archived: false,
-    }
-    setConversations((previous) => [conversation, ...previous])
-    if (editorView) {
-      editorTabs.open(currentProjectId, id)
-      editorTabs.updateDraft(id, { title: '' })
-    }
-    setActiveId(id)
-    if (projectId === ARCHIVED_PROJECT) setProjectId(ALL_PROJECTS)
+    void bridge.start({ id: runId, profileId, model, effort, threadId: id, projectId: currentProjectId, title, text }).then(result => {
+      if (!result.ok) applyEvent({ id: runId, type: 'error', message: result.message })
+    }).catch(() => applyEvent({ id: runId, type: 'error', message: 'Could not start the ChatGPT request.' }))
+    return true
+  }
+  function cancelActive() {
+    const id = activeId ? activeRuns.current.get(activeId) : undefined
+    if (id) void window.tidecodeAi?.cancel(id)
   }
 
   function decideMockAction(id: string, decision: ApprovalDecision) {
@@ -386,6 +267,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
 
   return {
     conversations,
+    historyLoading, historyError, retryHistory: () => { setHistoryError(undefined); retryHistory(value => value + 1) }, deleteArchived,
     projects,
     projectId,
     currentProjectId,
@@ -415,7 +297,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     renameChat,
     togglePin,
     toggleArchive,
-    send,
+    send, cancelActive,
     approvalMode,
     setApprovalMode,
     decideMockAction,

@@ -1,5 +1,8 @@
 import { useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
+import { Markdown } from '../ui/components/markdown/Markdown'
+import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
+import compactMarkdown from '../../shared/CompactMarkdown.module.css'
 import type { ApprovalDecision, ApprovalMode } from './ChatApproval'
 import { ChatToolResult, deletedFileDiff, type ToolResult } from './ChatToolResult'
 import { ChatDiffTabHost } from './ChatDiffTab'
@@ -36,6 +39,12 @@ function Disclosure({ label, active = false, kind, rejected = false, children }:
   </div>
 }
 
+function ReasoningMarkdown({ content }: { content: string }) {
+  return <DiagramGallery>
+    <Markdown content={content} size="md" variant="compact" className={`${compactMarkdown.prose} ${styles.reasoningProse}`} codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
+  </DiagramGallery>
+}
+
 const splashMessages = ['Working on it', 'Still working on your request', 'Waiting for the response'] as const
 
 function WaitingSplash() {
@@ -45,6 +54,24 @@ function WaitingSplash() {
     return () => window.clearInterval(timer)
   }, [])
   return <p className={styles.waiting} role="status" aria-label="Assistant is working">{splashMessages[index]}</p>
+}
+
+export function LiveChatActivity({ reasoning, running, hasText, startedAt, reasoningStartedAt, firstTextAt, finishedAt }: {
+  reasoning: string; running: boolean; hasText: boolean; startedAt: number; reasoningStartedAt?: number; firstTextAt?: number; finishedAt?: number
+}) {
+  if (!reasoning.trim() && (!running || hasText)) return null
+  const thinking = running && !hasText
+  const thoughtEnd = firstTextAt ?? finishedAt
+  const label = thinking ? 'Thinking' : thoughtEnd !== undefined && reasoningStartedAt !== undefined ? 'Thought for ' + formatWorkDuration(thoughtEnd - reasoningStartedAt) : 'Thought'
+  const steps = <div className={styles.workBody} data-worked-steps>
+    {reasoning.trim() ? <Disclosure label={label} active={thinking}>
+      <ReasoningMarkdown content={reasoning} />
+    </Disclosure> : reasoningStartedAt !== undefined ? <p className={styles.waiting} role="status">Thinking</p> : <WaitingSplash />}
+  </div>
+  return <div className={styles.activity} aria-label="Agent activity">
+    {running || reasoningStartedAt === undefined || finishedAt === undefined ? steps :
+      <Disclosure label={'Worked for ' + formatWorkDuration(finishedAt - startedAt)} kind="work">{steps}</Disclosure>}
+  </div>
 }
 
 export const mockTimeline = { thinking: 440, exploring: 1150, streaming: 1930, finished: 3800 }
@@ -96,7 +123,7 @@ export function ChatActivity({ activity, activityId, elapsed, mode, decision, wo
   }))
   const work = <div className={styles.workBody} data-worked-steps>
     <Disclosure label={thinking ? 'Thinking' : 'Thought for 0.7s'} active={thinking}>
-      <p className={styles.summary}>{activity.summary}</p>
+      <ReasoningMarkdown content={activity.summary} />
     </Disclosure>
     {!thinking && <>
       {exploring && <p className={styles.waiting} role="status">Exploring</p>}

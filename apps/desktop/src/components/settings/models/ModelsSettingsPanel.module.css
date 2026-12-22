@@ -1,0 +1,4 @@
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.toolbar > :first-child { flex: 1; min-width: 0; max-width: 420px; }
+.toolbar > span:last-child, .preview, .empty { color: var(--ss-muted); font-size: 13px; }
+.preview, .empty { margin: 0; }

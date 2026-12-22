@@ -1,3 +1,5 @@
+import { ModelsSettingsPanel } from './models/ModelsSettingsPanel'
+import { ProvidersSettingsPanel } from './providers/ProvidersSettingsPanel'
 import { GeneralSettingsPanel, type SettingsPageProps } from './general/GeneralSettingsPanel'
 import type { ComponentType } from 'react'
 
@@ -10,4 +12,6 @@ interface SettingsPage {
 
 export const settingsPages: SettingsPage[] = [
   { id: 'general', label: 'General', description: 'Theme, language, and preferences for this client.', panel: GeneralSettingsPanel },
+  { id: 'providers', label: 'Providers', description: 'Connect AI providers and accounts.', panel: ProvidersSettingsPanel },
+  { id: 'models', label: 'Models', description: 'Browse available AI models.', panel: ModelsSettingsPanel },
 ]
