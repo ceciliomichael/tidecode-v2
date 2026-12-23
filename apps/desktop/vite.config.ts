@@ -13,7 +13,7 @@ export default defineConfig({
           build: {
             emptyOutDir: false,
             lib: { entry: 'electron/main.ts', formats: ['cjs'], fileName: () => 'main.cjs' },
-            rollupOptions: { external: ['node-pty'] },
+            rollupOptions: { external: ['node-pty', '@vscode/ripgrep'] },
           },
         },
       },

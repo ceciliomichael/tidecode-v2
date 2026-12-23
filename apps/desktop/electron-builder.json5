@@ -3,7 +3,7 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "YourAppID",
   "asar": true,
-  "asarUnpack": ["**/node_modules/node-pty/**/*"],
+  "asarUnpack": ["**/node_modules/node-pty/**/*", "**/node_modules/@vscode/ripgrep-*/bin/**/*"],
   // node-pty uses Node-API prebuilds. A rebuild clears the ConPTY helpers installed by its package script.
   "npmRebuild": false,
   "productName": "YourAppName",

@@ -1,11 +1,20 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const assert = require('node:assert/strict')
-const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
-const { execFile } = require('node:child_process')
+const { execFile, execFileSync } = require('node:child_process')
 const { promisify } = require('node:util')
 const profileTerminals = process.argv.includes('--profile-terminals')
+const nativeProfileOnly = process.argv.includes('--native-profile-only')
+const nativeCmdOnly = process.argv.includes('--native-cmd-only')
+const nativeCore = [
+  ...[process.env.ProgramW6432, process.env.ProgramFiles].filter(Boolean).map(root => path.join(root,'PowerShell/7/pwsh.exe')),
+  process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA,'Microsoft/WindowsApps/pwsh.exe'),
+  ...(process.env.PATH ?? '').split(';').filter(root=>path.isAbsolute(root)).map(root=>path.join(root,'pwsh.exe'))
+].find(candidate=>candidate && existsSync(candidate))
+assert.ok(nativeCore,'PowerShell 7 is required for this safely isolated native-profile fixture')
+
 
 delete process.env.VITE_DEV_SERVER_URL
 const tempRoot = realpathSync(tmpdir())
@@ -22,6 +31,38 @@ Object.assign(process.env, {
   HOMEDRIVE: path.parse(home).root.slice(0, 2), HOMEPATH: home.slice(2), TEMP: childTemp, TMP: childTemp,
 })
 for (const folder of folders) writeFileSync(path.join(folder, 'README.txt'), 'Isolated terminal check')
+// Verify profile isolation before launching an interactive process. In
+// particular legacy Windows PowerShell can resolve the real Known Folder
+// Documents path despite USERPROFILE substitution, so this smoke uses Core.
+const shellProfiles=JSON.parse(execFileSync(nativeCore,['-NoLogo','-NoProfile','-NonInteractive','-Command',
+  '[pscustomobject]@{current=$PROFILE.CurrentUserCurrentHost;allHosts=$PROFILE.CurrentUserAllHosts;globalProfile=(Test-Path $PROFILE.AllUsersAllHosts) -or (Test-Path $PROFILE.AllUsersCurrentHost)}|ConvertTo-Json -Compress'
+],{env:process.env,encoding:'utf8',windowsHide:true,timeout:15000}).trim())
+for(const location of [shellProfiles.current,shellProfiles.allHosts]){
+  const rel=path.relative(home,location)
+  assert.ok(rel && !path.isAbsolute(rel) && !rel.startsWith('..'),'Shell profile must resolve inside fixture')
+}
+assert.equal(shellProfiles.globalProfile,false,'Fixture refuses to run real system-wide profile scripts')
+const historyPath=path.join(roaming,'Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt')
+mkdirSync(path.dirname(historyPath),{recursive:true})
+writeFileSync(historyPath,"Write-Output ('TIDE_HISTORY' + '_SEED')\r\n",'utf8')
+mkdirSync(path.dirname(shellProfiles.current),{recursive:true})
+writeFileSync(shellProfiles.current,[
+  "function Get-TideCodeFixtureMarker { 'TIDE_PROFILE' + '_LOADED' }",
+  "Set-PSReadLineOption -HistorySaveStyle SaveIncrementally -HistorySavePath '"+historyPath.replaceAll("'","''")+"'"
+].join('\r\n'),'utf8')
+const terminalSettings=path.join(local,'Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json')
+mkdirSync(path.dirname(terminalSettings),{recursive:true})
+if(nativeCmdOnly){
+  // Do not run real machine/user CMD AutoRun scripts in an isolated fixture.
+  const registry=path.join(process.env.SystemRoot,'System32/reg.exe')
+  for(const hive of ['HKCU','HKLM']){
+    let configured=false
+    try{execFileSync(registry,['query',hive+'\\Software\\Microsoft\\Command Processor','/v','AutoRun'],{stdio:'ignore',windowsHide:true});configured=true}catch{}
+    assert.equal(configured,false,'Native CMD fixture refuses to execute a real AutoRun script')
+  }
+}
+writeFileSync(terminalSettings,JSON.stringify({defaultProfile:'fixture-native',profiles:{list:[{guid:'fixture-native',commandline:nativeCmdOnly?'%SystemRoot%\\System32\\cmd.exe':'"'+nativeCore+'" -nologo'}]}}),'utf8')
+
 app.setPath('home', home)
 app.setPath('userData', profile)
 
@@ -319,7 +360,7 @@ async function run() {
       const attached = new Map()
       window.ResizeObserver = class extends ResizeObserver {
         observe(target, options) {
-          if (target.matches('[aria-label="PowerShell terminal"]')) attached.set(this, target)
+          if (target.matches('[aria-label="Terminal session"]')) attached.set(this, target)
           super.observe(target, options)
         }
         unobserve(target) { if (attached.get(this) === target) attached.delete(this); super.unobserve(target) }
@@ -384,12 +425,13 @@ async function run() {
   assert.ok(await term())
   assert.ok(await js(q => document.querySelector(q).innerText.includes('No project selected'), selector))
   assert.deepEqual(opens, [])
-  assert.ok(!existsSync(path.join(home, '.tidecode')))
+  assert.ok(!existsSync(path.join(home, '.tidecode/v2/projects.json')),'Opening an empty terminal does not create the project catalog')
   const invalidRoot = await js(root => window.tidecodeTerminal.open(root, { columns: 80, rows: 24 }, crypto.randomUUID()), folders[0])
   assert.equal(invalidRoot.ok, false, 'A raw folder path must not authorize a shell')
   await hot(selector + ' button', 'Add project')
   await waitFor(async () => !(await term()), 'Choosing a folder should not automatically launch a shell')
   assert.deepEqual(opens, [])
+  const appProfileEntries = new Set(readdirSync(path.join(home, '.tidecode/v2')))
   await label('Terminal')
   await waitFor(() => opens.length === 1, 'The Chat Terminal UI did not start Windows PowerShell')
   assert.equal(await js(pane => /Starting PowerShell/i.test(document.querySelector(pane)?.textContent ?? ''), selector), false)
@@ -411,13 +453,46 @@ async function run() {
   })
   assert.equal(chatDensity.heading, 'What are we building?')
   assert.equal(await js(pane => Math.round(document.querySelector(pane + ' [role="tablist"]').parentElement.getBoundingClientRect().height), selector), 40)
+  if(nativeCmdOnly){
+    await output('>')
+    await command('echo TIDE_CMD_%CD%')
+    try { await output('TIDE_CMD_'+realpathSync(folders[0])) }
+    catch(error){ console.log('Isolated CMD output:', await snapshot()); throw error }
+    assert.deepEqual(errors,[])
+    console.log('PASS: Windows Terminal Command Prompt preference launches native CMD in the selected project')
+    return
+  }
   await output('PS ')
+  const focusTerminal = () => js(q => document.querySelector(q + ' .xterm-helper-textarea').focus(), activePane)
+  await focusTerminal()
+  await key('ArrowUp','ArrowUp',38)
+  await key('Enter','Enter',13)
+  await output('TIDE_HISTORY_SEED')
+  await command('Get-TideCodeFixtureMarker')
+  await output('TIDE_PROFILE_LOADED')
+  await command("Write-Output ('TIDE_SHARED' + '_HISTORY')")
+  await output('TIDE_SHARED_HISTORY')
+  await waitFor(()=>readFileSync(historyPath,'utf8').includes("Write-Output ('TIDE_SHARED' + '_HISTORY')"),'Native PSReadLine saves commands to the profile history file')
+  if(nativeProfileOnly){
+    await addTab()
+    await waitFor(()=>opens.length===2,'Fresh native shell opens')
+    await output('PS ')
+    await focusTerminal()
+    await key('ArrowUp','ArrowUp',38)
+    await key('Enter','Enter',13)
+    await output('TIDE_SHARED_HISTORY')
+    await command('Get-TideCodeFixtureMarker')
+    await output('TIDE_PROFILE_LOADED')
+    assert.deepEqual(errors,[])
+    console.log('PASS: native PowerShell Core loads isolated user profile and reads/writes shared history across separate PTY sessions')
+    return
+  }
   await command("Write-Output ('TIDECODE_' + 'FIRST')")
   await output('TIDECODE_FIRST')
   await command("Write-Output ('WORKSPACE=' + (Get-Location).Path)")
   await output('WORKSPACE=' + realpathSync(folders[0]))
   await command("Write-Output ('HISTORY=' + (Get-PSReadLineOption).HistorySaveStyle)")
-  await output('HISTORY=SaveNothing')
+  await output('HISTORY=SaveIncrementally')
 
   await command("function prompt { 'TIDE' + '> ' }")
   await output('TIDE> ')
@@ -518,7 +593,7 @@ async function run() {
   }, selector)
   assert.equal(editorDensity.terminalBorder, editorDensity.fileBorder, 'Active terminal and file tabs should have matching top borders')
   closeTo(editorDensity.composer, chatDensity.composer, 'Editor and Chat use the same compact composer')
-  assert.deepEqual(editorDensity.prompt, ['14px', '24px', 30], 'Match the unified chat font without changing the single-line field height')
+  assert.deepEqual(editorDensity.prompt, ['14px', '21px', 21], 'Match the current unified single-line composer typography')
   assert.equal(editorDensity.heading, 'Start a conversation in TermOne')
   assert.equal(editorDensity.subtitle, 'Send a message to begin chatting')
   assert.match(editorDensity.wordmark, /tidecode-word\.svg/)
@@ -662,7 +737,7 @@ async function run() {
   await command("Write-Output ('B_RETURN=' + $TideCodeTestTab)")
   await output('B_RETURN=PROJECT_TWO')
   await command('exit')
-  await waitFor(() => js(q => document.querySelector(q)?.textContent.includes('PowerShell exited (0).'), selector),
+  await waitFor(() => js(q => document.querySelector(q)?.textContent.includes('Terminal exited (0).'), selector),
     'An exited process must remain as an identifiable tab')
   assert.deepEqual(await tabOrder(), ['Terminal 1'])
   await output('B_RETURN=PROJECT_TWO')
@@ -682,15 +757,15 @@ async function run() {
   assert.equal(expired.ok, false)
   assert.deepEqual(await tabOrder(), ['Terminal 2', 'Terminal 3'])
   assert.ok(readdirSync(path.join(home, '.tidecode/v2')).every(name =>
-    name === 'projects.json' || name === 'workspace-state.json' || /^workspace-state\.json-.*\.tmp$/.test(name)))
-  assert.ok(!existsSync(path.join(roaming, 'Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt')))
+    appProfileEntries.has(name) || name === 'projects.json' || name === 'workspace-state.json' || /^workspace-state\.json-.*\.tmp$/.test(name)))
+  assert.ok(readFileSync(historyPath,'utf8').includes('Get-TideCodeFixtureMarker'),'Native shell-managed history persisted only in fixture')
   assert.deepEqual(errors, [])
 }
 
 const watchdog = setTimeout(() => { console.error('The isolated Terminal smoke timed out.'); app.exit(1) }, 90_000)
 void run().then(() => {
   clearTimeout(watchdog)
-  console.log(profileTerminals ? 'PASS: Profiled 1 and 5 live Windows shells, shown and hidden, with preserved background output.' :
+  if (!nativeProfileOnly && !nativeCmdOnly) console.log(profileTerminals ? 'PASS: Profiled 1 and 5 live Windows shells, shown and hidden, with preserved background output.' :
     'PASS: Independent Windows PTYs, compact V1 terminal tabs, launch/teardown, dark/light gutter and scrolling in Chat and Editor.')
   app.quit()
 }, error => { clearTimeout(watchdog); console.error(error); app.exit(1) })

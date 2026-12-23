@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronRight,
-  LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
+  GitBranch, LocateFixed, Minus, Plus, RefreshCw, Undo2, Upload, X,
 } from 'lucide-react'
 import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
 import { Button, IconButton } from '../ui/components/button/Button'
@@ -9,6 +9,8 @@ import { Textarea } from '../ui/components/input/Input'
 import { DropdownMenu } from '../ui/components/dropdown-menu/DropdownMenu'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { Dialog } from '../ui/components/dialog/Dialog'
+import { EmptyState } from '../ui/components/empty-state/EmptyState'
+import emptyStyles from '../../shared/ScalableEmptyState.module.css'
 import { GitFileDiff } from './GitFileDiff'
 import { graphRows, laneWidth } from './sourceControlGraph'
 import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
@@ -231,6 +233,20 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
   const unavailable = error || (!projectId ? 'Choose a project to use Source Control.' :
     snapshot?.kind === 'git-unavailable' ? 'Git was not found. Install Git and refresh.' :
       snapshot?.kind === 'not-repository' ? 'This folder is not a Git repository. Open a repository root.' : quietInitialRead ? '' : 'Checking for Git…')
+  // Only a confirmed empty/unavailable repository replaces the panel chrome.
+  // Keep the existing prewarmed draft surface during the initial status read.
+  if (!repo && !checking) {
+    const title = !projectId ? 'No project open' : error ? 'Source Control unavailable'
+      : snapshot?.kind === 'git-unavailable' ? 'Git unavailable' : 'No Git repository'
+    return <section className={styles.panel} aria-label="Source Control">
+      <div className={emptyStyles.centered} data-source-empty role="status">
+        <EmptyState size="compact" icon={<GitBranch size={20} />} title={title}
+          description={unavailable || 'Open a Git repository to view changes and history.'}
+          action={projectId && (error || snapshot?.kind === 'git-unavailable')
+            ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh(true)}>Retry</Button> : undefined} />
+      </div>
+    </section>
+  }
   return <section className={styles.panel} aria-label="Source Control" aria-busy={checking || undefined}>
     <div ref={body} className={styles.body}>
       <section className={styles.changes} data-open={changesOpen} aria-label="Working changes">

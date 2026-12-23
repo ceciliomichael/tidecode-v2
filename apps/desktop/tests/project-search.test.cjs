@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { mkdir, mkdtemp, opendir, readFile, realpath, rm, stat, utimes, writeFile } = require('node:fs/promises')
+const { mkdir, mkdtemp, opendir, readFile, realpath, rm, stat, symlink, utimes, writeFile } = require('node:fs/promises')
 const { registerHooks } = require('node:module')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
@@ -19,7 +19,7 @@ registerHooks({
 const backend = import('../electron/projects/projectSearch.ts')
 const defaults = { regex: false, wholeWord: false, matchCase: false }
 
-async function fixture(t) {
+async function fixture(t, engine = 'auto') {
   const parent = await realpath(tmpdir())
   const root = await mkdtemp(path.join(parent, 'tidecode-search-test-'))
   t.after(async () => {
@@ -31,12 +31,12 @@ async function fixture(t) {
     root,
     write: (file, text) => writeFile(path.join(root, file), text),
     search: async (query, options, previous, signal = new AbortController().signal) =>
-      (await backend).searchProject(root, query, { ...defaults, ...options }, signal, previous?.misses),
+      (await backend).searchProject(root, query, { ...defaults, ...options }, signal, previous?.misses, engine),
   }
 }
 
 test('incremental search reuses only verified negatives; edited, new and deleted files stay current', async t => {
-  const { root, write, search } = await fixture(t)
+  const { root, write, search } = await fixture(t, 'guarded')
   const padding = 'one ordinary line\r\n'.repeat(900)
   const original = padding + 'abc_000\r\n'
   await write('edited.txt', original)
@@ -93,7 +93,7 @@ test('ordered capped matches, regex captures, exclusions and cancellation surviv
   assert.equal((await underway).results.matches.length, 0)
 })
 
-test('aborting a pending four-file batch stops delivery and releases its handles', async t => {
+test('aborting a pending bounded file batch stops delivery and releases its handles', async t => {
   const { root, write } = await fixture(t)
   for (let i = 0; i < 8; i++) await write(String(i), 'fixture')
   const { projectSearchFiles } = await import('../electron/projects/projectSearchFiles.ts')
@@ -157,4 +157,59 @@ test('Mixed LF, CRLF and old CR keep Search coordinates and replacement captures
     'num=$<number>', false, (relative, version, text) => saveProjectDocument(root, relative, version, text))
   assert.deepEqual(outcome, { changed: ['mixed.txt'], replaced: 3, skipped: [] })
   assert.equal(await readFile(path.join(root, 'mixed.txt'), 'utf8'), '\uFEFFnum=123\r\nnum=456\r\nnum=789\r\n')
+})
+
+test('bundled native ripgrep is a conservative candidate filter and preserves guarded results', async t => {
+  const { root, write, search } = await fixture(t)
+  const { findRipgrepCandidates, requiredSearchLiteral } = await import('../electron/projects/projectRipgrep.ts')
+  const outside = await fixture(t)
+  await outside.write('outside.txt', 'needle_123')
+  await symlink(outside.root, path.join(root, 'outside-link'), 'junction')
+  await mkdir(path.join(root, 'NODE_MODULES'))
+  await write('NODE_MODULES/ignored.txt', 'needle_123')
+  await write('.gitignore', 'ignored.txt\n')
+  await write('ignored.txt', 'needle_123')
+  await write('.hidden.txt', 'needle_123')
+  await write('.tidecode-save-hidden', 'needle_123')
+  await write('binary.txt', Buffer.from('needle_123\0invalid'))
+  await write('legacy.txt', '\uFEFFfirst\rneedle_123\r\nNeedle_456\n')
+  await write('unicode.txt', '\u212aey \u017fearch needle_123')
+  await write('optional.txt', 'needl_789')
+  for (let i = 0; i < 64; i++) await write('padding-' + i, 'ordinary')
+  const native = await findRipgrepCandidates(root, 'needle_', false, new AbortController().signal)
+  assert.ok(native, 'The platform prebuilt binary actually runs')
+  assert.ok(native.paths.includes('legacy.txt') && native.paths.includes('ignored.txt') && native.paths.includes('.hidden.txt'))
+  assert.ok(native.paths.every(p => !p.startsWith('outside-link/') && !p.startsWith('NODE_MODULES/') && !p.startsWith('.tidecode-save-')))
+  for (const [query, options] of [
+    ['needle_', {}], ['needle_', { matchCase: true }], ['needle_123', { wholeWord: true }],
+    ['key', {}], ['search', {}], ['needle_(?<number>\\d+)', { regex: true }],
+    ['needle?_(\\d+)', { regex: true }], ['needle|needl', { regex: true }], ['^needle_', { regex: true }],
+    ['\\bneedle_', { regex: true }], ['^.*?needle_', { regex: true }],
+  ]) {
+    const auto = await search(query, options)
+    const guarded = await (await backend).searchProject(root, query, { ...defaults, ...options }, new AbortController().signal, undefined, 'guarded')
+    const order = result => [...result.results.matches].sort((a,b) => a.path.localeCompare(b.path) || a.line-b.line || a.column-b.column)
+    assert.deepEqual(order(auto), order(guarded), query)
+    assert.equal(auto.results.limited, guarded.results.limited, query)
+    if (auto.regexDetails) for (const match of auto.results.matches) {
+      const other = guarded.results.matches.find(m => m.path === match.path && m.line === match.line && m.column === match.column)
+      assert.deepEqual(auto.regexDetails.get(match), guarded.regexDetails.get(other), query)
+    }
+    assert.deepEqual([...auto.versions].sort(), [...guarded.versions].sort(), query)
+  }
+  assert.equal(requiredSearchLiteral('needle?_(\\d+)', { ...defaults, regex: true }), 'needl')
+  assert.equal(requiredSearchLiteral('needle|other', { ...defaults, regex: true }), undefined)
+  assert.equal(requiredSearchLiteral('\u00e9', defaults), undefined)
+  const ctl = new AbortController()
+  const pending = findRipgrepCandidates(root, 'needle_', false, ctl.signal)
+  ctl.abort()
+  assert.deepEqual(await pending, { paths: [] })
+  const result = await search('needle_123')
+  await write('ignored.txt', 'changed')
+  const { replaceProjectMatches } = await import('../electron/projects/projectReplace.ts')
+  const { saveProjectDocument } = await import('../electron/projects/projectDocuments.ts')
+  const outcome = await replaceProjectMatches(root, result.results.matches, result.versions, result.regexDetails,
+    'replacement', false, (relative, version, text) => saveProjectDocument(root, relative, version, text))
+  assert.ok(outcome.skipped.some(item => item.path === 'ignored.txt'))
+  assert.equal(await readFile(path.join(outside.root, 'outside.txt'), 'utf8'), 'needle_123')
 })

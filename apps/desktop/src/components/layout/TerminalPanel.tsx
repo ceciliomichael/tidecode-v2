@@ -45,7 +45,7 @@ export function TerminalPanel({
           focusOnShow={deck.focusOnShow} focusRequest={deck.focusRequest}
           onPhase={next => terminals.markPhase(deck.project.id, tab.id, next)} />)}
         {!deck.tabs.length && <div className={styles.empty}>
-          <EmptyState size="compact" title="No terminal sessions" description="Start PowerShell in this project."
+          <EmptyState size="compact" title="No terminal sessions" description="Start a terminal in this project."
             action={<Button size="sm" disabled={terminals.starting} onClick={() => terminals.add(deck.project.id)}>New terminal</Button>} />
         </div>}
       </> : <>
@@ -55,7 +55,7 @@ export function TerminalPanel({
         </header>
         <div className={styles.empty}>
           {window.tidecodeTerminal ? <EmptyState size="compact" title="No project selected"
-            description="Choose a project to start PowerShell in its folder."
+            description="Choose a project to start a terminal in its folder."
             action={<Button size="sm" onClick={hasProjects ? onChoose : onAdd}>{hasProjects ? 'Choose project' : 'Add project'}</Button>} />
             : <p>Open TideCode Desktop to use Terminal.</p>}
         </div>

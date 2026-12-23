@@ -8,6 +8,8 @@ const { pathToFileURL } = require('node:url')
 delete process.env.VITE_DEV_SERVER_URL
 const verify = process.argv.includes('--verify-warmup')
 const stress = process.argv.includes('--stress')
+const searchBenchmark = process.argv.includes('--search-benchmark')
+const resizeBenchmark = process.argv.includes('--resize-benchmark')
 const retention = process.argv.includes('--retention')
 const began = performance.now()
 const tempRoot = fs.realpathSync(os.tmpdir())
@@ -28,7 +30,7 @@ fs.writeFileSync(path.join(folder, 'Dockerfile'), 'FROM scratch\nLABEL sample=\\
 const nested = path.join(folder, 'collapsed')
 fs.mkdirSync(nested)
 fs.writeFileSync(path.join(nested, 'untouched.rs'), 'pub const COLLAPSED: usize = 42;\n')
-if (stress) {
+if (stress || searchBenchmark || resizeBenchmark) {
   const many = path.join(folder, 'many')
   fs.mkdirSync(many)
   for (let i = 0; i < 2100; i++) {
@@ -36,6 +38,18 @@ if (stress) {
       i === 2099 ? 'tidecode_probe_single_hit\n' : 'ordinary fixture\n')
   }
   for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(folder, 'stress' + i + '.ts'), typescript('stress' + i + 'Probe'))
+}
+if (resizeBenchmark) {
+  const git = (...args) => require('node:child_process').execFileSync('git', ['-c','core.hooksPath=NUL','-c','commit.gpgsign=false','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args], {cwd:folder,stdio:'ignore'})
+  fs.writeFileSync(path.join(folder,'.gitignore'),'many/\n')
+  git('init','-q')
+  git('add','alpha.ts','beta.ts','Dockerfile','.gitignore')
+  git('commit','-qm','Initial fixture')
+  for(let i=0;i<8;i++) {
+    fs.writeFileSync(path.join(folder,'history.txt'),'fixture revision '+i+'\n')
+    git('add','history.txt');git('commit','-qm','Fixture revision '+i)
+  }
+  for(let i=0;i<140;i++) fs.writeFileSync(path.join(folder,'change'+String(i).padStart(3,'0')+'.txt'),'untracked change\n')
 }
 if (retention) {
   for (let group=0; group<3; group++) {
@@ -45,8 +59,26 @@ if (retention) {
 }
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
 const reads = { documents: [], directories: [] }
+const resizeProjectId='9d11d291-e620-4c43-a712-5d31da7246a0'
+const emptyProjectId='9d11d291-e620-4c43-a712-5d31da7246a1'
+const resizeChat=resizeBenchmark ? {id:'perf-chat-thread',title:'Resize benchmark chat',projectId:resizeProjectId,providerProfileId:'fixture-provider',updatedAt:Date.now(),pinned:false,archived:false} : undefined
+if(resizeBenchmark) {
+  const profileDir=path.join(home,'.tidecode','v2')
+  fs.mkdirSync(profileDir,{recursive:true})
+  const emptyFolder=path.join(scratch,'Empty fixture')
+  fs.mkdirSync(emptyFolder)
+  fs.writeFileSync(path.join(profileDir,'projects.json'), JSON.stringify({version:1,projects:[{id:resizeProjectId,root:fs.realpathSync(folder)},{id:emptyProjectId,root:fs.realpathSync(emptyFolder)}]}))
+}
+const resizeMessages = resizeBenchmark ? Array.from({length:22},(_,i)=>{
+  const id='perf-turn-'+i
+  const text='## Analysis '+i+'\n\n'+('The file handles a workspace operation and preserves existing data. This paragraph represents a typical explanation, with several words that reflow when a panel gets narrower.\n\n').repeat(3)+'- First finding\n- Second finding\n\n~~~ts\nconst fixture = "example";\n~~~'
+  return [{role:'user',text:'Explain implementation '+i,turnId:id},{role:'assistant',text,turnId:id,live:{id,status:'completed',reasoning:'Fixture summary',model:'fixture',startedAt:1700000000000,finishedAt:1700000001000}}]
+}).flat() : []
+
 const register = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, callback) => register(channel, (event, ...args) => {
+  if (resizeChat && channel === 'tidecode:chat:list') return {ok:true,value:[resizeChat]}
+  if (resizeChat && channel === 'tidecode:chat:read' && args[0]===resizeChat.id) return {ok:true,value:resizeMessages}
   if (channel === 'tidecode:projects:directory') reads.directories.push(args[1] ?? '')
   if (channel === 'tidecode:projects:document') reads.documents.push(args[1])
   return callback(event, ...args)
@@ -165,6 +197,212 @@ async function run() {
   const projectMs = ms(beforeProject)
   await wait(1500)
   const idleProject = memory()
+  if (resizeBenchmark) {
+    await openColored('alpha.ts', 'alphaProbe0')
+    await click(explored, 'many')
+    await entry('sample0000.txt')
+    await wait(1200)
+    if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+    const cdp = win.webContents.debugger
+    await cdp.sendCommand('Performance.enable')
+    const sendMouse = (type, x, y, pressed) => cdp.sendCommand('Input.dispatchMouseEvent', {
+      type, x: Math.round(x), y: Math.round(y), button: pressed || type === 'mouseReleased' ? 'left' : 'none',
+      buttons: pressed ? 1 : 0, ...(type === 'mouseMoved' ? {} : { clickCount: 1 }),
+    })
+    const measures = []
+    async function measureResize(scenario, separator = 'Resize sidebar', reverse = false) {
+    for (let run = 0; run < 3; run++) {
+      const bounds = await js(separator => {
+        const layout = document.querySelector('nav[aria-label="Workspace activity"]').parentElement
+        const handle = layout.querySelector('[aria-label="'+separator+'"]')
+        const panel = document.getElementById(handle.getAttribute('aria-controls'))
+        const rect = handle.getBoundingClientRect()
+        const edge = panel.getBoundingClientRect()
+        const x=Math.round((separator==='Resize AI chat'?edge.left:edge.right)+4)
+        const y=[.48,.25,.75].map(f=>Math.round(rect.top+rect.height*f)).find(y=>document.elementFromPoint(x,y)===handle)
+        return {x,y:y ?? Math.round(rect.top+rect.height*.48),hit:y!==undefined,width: edge.width,
+          min: Number(handle.getAttribute('aria-valuemin')), max: Number(handle.getAttribute('aria-valuemax') || (separator==='Resize AI chat'?innerWidth*.5:180+innerWidth*.12))}
+      }, separator)
+      if (!bounds.hit) {
+        console.log(JSON.stringify({scenario,skipped:'divider not hit-testable in fixture',bounds}))
+        if (process.argv.includes('--verify-resize')) assert.ok(bounds.hit,'Divider reachable: '+separator)
+        return
+      }
+      await sendMouse('mouseMoved', bounds.x, bounds.y, false)
+      await sendMouse('mousePressed', bounds.x, bounds.y, true)
+      await until(separator=>document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="'+separator+'"]').dataset.dragging==='true',separator)
+      await js(() => {
+        const layout = document.querySelector('nav[aria-label="Workspace activity"]').parentElement
+        const samples = [], changes = {count:0}, observed = new MutationObserver(records=>changes.count+=records.length)
+        observed.observe(layout,{attributes:true,attributeFilter:['style']})
+        let last=performance.now(), frame
+        const tick=time=>{samples.push(time-last);last=time;frame=requestAnimationFrame(tick)}
+        frame=requestAnimationFrame(tick)
+        window.finishResizeMeasurement=()=>{cancelAnimationFrame(frame);observed.disconnect();return {samples,styleChanges:changes.count}}
+      })
+      const before = (await cdp.sendCommand('Performance.getMetrics')).metrics
+      const started = performance.now()
+      const count = 120, interval = 7, moves = []
+      const target = run%2 ? bounds.min+25 : bounds.max-25
+      for(let i=0;i<count;i++) {
+        const untilTime = started + i*interval
+        if (untilTime > performance.now()) await wait(untilTime-performance.now())
+        const next = i===count-1 ? target : bounds.min + (bounds.max-bounds.min)*(0.5+0.46*Math.sin(i*Math.PI/12))
+        moves.push(sendMouse('mouseMoved',bounds.x+(next-bounds.width)*(reverse?-1:1),bounds.y,true))
+      }
+      await Promise.all(moves)
+      const duration = ms(started)
+      const sampled = await js(()=>window.finishResizeMeasurement())
+      await sendMouse('mouseReleased',bounds.x+(target-bounds.width)*(reverse?-1:1),bounds.y,false)
+      await until(separator=>document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="'+separator+'"]').dataset.dragging!=='true',separator)
+      await wait(80)
+      const actual = await js(separator=>{
+        const handle=document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="'+separator+'"]')
+        return document.getElementById(handle.getAttribute('aria-controls')).getBoundingClientRect().width
+      },separator)
+      const finalWidthError = Math.round(Math.abs(actual-target)*10)/10
+      if (process.argv.includes('--verify-resize')) assert.ok(finalWidthError<=3,'Final drag width: '+actual+' vs '+target)
+      const after = (await cdp.sendCommand('Performance.getMetrics')).metrics
+      const diff=name=>Math.round((after.find(m=>m.name===name).value-before.find(m=>m.name===name).value)*1000)/1000
+      const sorted=sampled.samples.filter(t=>t>0).sort((a,b)=>a-b)
+      measures.push({scenario,duration,finalWidthError,frames:sorted.length,p95FrameMs:Math.round(sorted[Math.floor((sorted.length-1)*.95)]*10)/10,
+        maxFrameMs:Math.round(sorted.at(-1)*10)/10,framesOver25ms:sorted.filter(t=>t>25).length,widthWrites:sampled.styleChanges,
+        scriptSeconds:diff('ScriptDuration'),layoutSeconds:diff('LayoutDuration'),recalcSeconds:diff('RecalcStyleDuration'),layoutCount:diff('LayoutCount')})
+      await wait(300)
+    }
+      console.log(JSON.stringify({scenario,measures:measures.filter(m=>m.scenario===scenario)}))
+    }
+    await measureResize('Explorer + empty chat')
+    await label('Search')
+    await measureResize('Blank Search + empty chat')
+    if (process.argv.includes('--verify-resize')) {
+      const emptyGeometry=()=>js(()=>{
+        const scope=document.querySelector('[data-search-empty]'), group=scope.firstElementChild
+        const a=scope.getBoundingClientRect(), b=group.getBoundingClientRect()
+        return {width:group.offsetWidth,height:group.offsetHeight,paintedWidth:b.width,scale:parseFloat(getComputedStyle(group).scale),centerError:Math.abs((a.left+a.right-b.left-b.right)/2)}
+      })
+      const moveTo = async key => {
+        await js(key=>document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="Resize sidebar"]').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})),key)
+        await wait(100)
+      }
+      await moveTo('Home');const narrow=await emptyGeometry()
+      await until(()=>!!document.querySelector('[aria-label="More search options"]'))
+      assert.ok(await js(()=>!!document.querySelector('[aria-label="Match case"]')&&!document.querySelector('[aria-label="Use regular expression"]')))
+      await label('More search options')
+      await until(()=>!!document.querySelector('[aria-label="Use regular expression"]')?.getClientRects().length)
+      assert.ok(await js(()=>document.querySelectorAll('[aria-label="Match case"]').length===1))
+      await label('Use regular expression')
+      assert.ok(await js(()=>{const button=document.querySelector('[aria-label="Use regular expression"]');return button.textContent.trim()==='Use regular expression'&&button.getAttribute('aria-pressed')==='true'&&!button.querySelector('svg')}),'Overflow uses text-only active toggle, without check/on copy')
+      await label('More search options')
+      await label('Show replace')
+      await until(()=>!!document.querySelector('[aria-label="Preserve case"]')?.getClientRects().length)
+      assert.ok(await js(()=>!document.querySelector('[aria-label="More replacement options"]')))
+      await label('Preserve case')
+      await moveTo('End');const wide=await emptyGeometry()
+      await until(()=>document.querySelector('[aria-label="Use regular expression"]')?.getAttribute('aria-pressed')==='true'&&document.querySelector('[aria-label="Preserve case"]')?.getAttribute('aria-pressed')==='true')
+      await label('Use regular expression');await label('Preserve case');await label('Hide replace')
+      assert.equal(narrow.width,wide.width,'Empty Search has fixed intrinsic width')
+      assert.equal(narrow.height,wide.height,'Empty Search text does not reflow')
+      assert.ok(narrow.scale<wide.scale && Math.abs(wide.scale-1)<.01 && narrow.centerError<1 && wide.centerError<1,JSON.stringify({narrow,wide}))
+      console.log(JSON.stringify({emptySearch:{narrow,wide}}))
+      if (process.argv.includes('--resize-ui-only')) {
+        console.log('PASS: fixed empty-state scaling and progressive text-only Search overflow')
+        return
+      }
+    }
+    await js(()=>{
+      const input=document.querySelector('[aria-label="Search project files"]')
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,'ordinary')
+      input.dispatchEvent(new Event('input',{bubbles:true}))
+    })
+    await until(()=>document.querySelector('[aria-label="Workspace search"] [role=status]')?.textContent.includes('500 matches'))
+    await measureResize('500 Search matches + empty chat')
+    await label('Explorer')
+    await wait(500)
+    await label('Chat history')
+    await until(()=>!!document.querySelector('[data-command-id="thread-perf-chat-thread"]'))
+    await click('[data-command-id="thread-perf-chat-thread"]')
+    await until(()=>document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Analysis 21'))
+    await wait(1200)
+    if (!await js(selector=>[...document.querySelectorAll(selector)].some(el=>el.textContent.trim()==='sample0000.txt'&&el.getClientRects().length),explored)) await click(explored,'many')
+    await entry('sample0000.txt')
+    await measureResize('Explorer + 44 chat messages')
+    await label('Source Control')
+    await until(()=>!!document.querySelector('[data-source-commit]')&&document.body.textContent.includes('change139.txt'))
+    await measureResize('Source Control + 44 chat messages')
+    await measureResize('Resize AI chat + populated Source Control','Resize AI chat',true)
+    if (process.argv.includes('--verify-resize')) {
+      await label('Projects')
+      await click('[data-command-id="'+emptyProjectId+'"]')
+      await until(()=>!!document.querySelector('[data-source-empty]'))
+      const sourceGeometry=()=>js(()=>{
+        const scope=document.querySelector('[data-source-empty]'), group=scope.firstElementChild
+        const a=scope.getBoundingClientRect(),b=group.getBoundingClientRect()
+        return {height:group.offsetHeight,scale:parseFloat(getComputedStyle(group).scale),centerError:Math.abs((a.left+a.right-b.left-b.right)/2)}
+      })
+      await js(()=>document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="Resize sidebar"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true,cancelable:true})))
+      await wait(100);const narrow=await sourceGeometry()
+      await js(()=>document.querySelector('nav[aria-label="Workspace activity"]').parentElement.querySelector('[aria-label="Resize sidebar"]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true})))
+      await wait(100);const wide=await sourceGeometry()
+      assert.ok(narrow.height===wide.height&&narrow.scale<wide.scale&&wide.scale===1&&narrow.centerError<1&&wide.centerError<1,JSON.stringify({narrow,wide}))
+      assert.ok(await js(()=>!document.querySelector('[aria-label="Source Control"] [aria-label="Working changes"]')))
+      await label('Explorer')
+      await until(()=>!!document.querySelector('[data-empty-project=true] [data-explorer-entry=""]'))
+      const geometry=await js(()=>{
+        const row=document.querySelector('[data-empty-project=true] [data-explorer-entry=""]'),list=row.closest('[data-empty]')
+        const a=row.getBoundingClientRect(),b=list.getBoundingClientRect()
+        return {x:a.right-12,y:a.top+a.height/2,blankY:a.bottom+50,rowWidth:a.width,listWidth:b.width,background:getComputedStyle(list).backgroundColor}
+      })
+      assert.ok(Math.abs(geometry.rowWidth-geometry.listWidth)<1,JSON.stringify(geometry))
+      await sendMouse('mouseMoved',geometry.x,geometry.y,false); await wait(180)
+      assert.ok(await js(()=>{const row=document.querySelector('[data-empty-project=true] [data-explorer-entry=""]');return row.matches(':hover')&&getComputedStyle(row).backgroundColor!=='rgba(0, 0, 0, 0)'}),'Empty-project row has full-width hover')
+      await sendMouse('mouseMoved',geometry.x,geometry.blankY,false); await wait(180)
+      assert.equal(await js(()=>getComputedStyle(document.querySelector('[data-empty-project=true] [data-empty]')).backgroundColor),geometry.background,'Hover does not fill blank Explorer space')
+      console.log('PASS: Source Control empty-state scaling; empty Explorer row-only full-width hover')
+    }
+    console.log(JSON.stringify({fixture:'2100-file Explorer + TypeScript + 500 search matches + 140 Git changes + 44 chat messages',measures}))
+    return
+  }
+  if (searchBenchmark) {
+    await label('Search')
+    const measurements = []
+    for (let i = 0; i < 3; i++) {
+      for (const [term, regex, expected] of [
+        ['tidecode_probe_single_hit', false, 1], ['tidecode_probe_single_(hit)', true, 1],
+        ['absent_xyz', false, 0], ['ordinary', false, 500],
+      ]) {
+        await js(({ regex }) => {
+          const panel = document.querySelector('[aria-label="Workspace search"]')
+          const toggle = panel.querySelector('[aria-label="Use regular expression"]')
+          if ((toggle.getAttribute('aria-pressed') === 'true') !== regex) toggle.click()
+          const input = panel.querySelector('[aria-label="Search project files"]')
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, '')
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        }, { regex })
+        await until(() => document.querySelector('[aria-label="Workspace search"] [data-search-empty] h3')?.textContent === 'Search project files')
+        const before = memory()
+        let peak = before.appMiB
+        const sampler = setInterval(() => { peak = Math.max(peak, memory().appMiB) }, 75)
+        const started = performance.now()
+        try {
+          await js(term => {
+            const input = document.querySelector('[aria-label="Search project files"]')
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, term)
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+          }, term)
+          await until(expected => {
+            const panel = document.querySelector('[aria-label="Workspace search"]')
+            if (expected === 0) return panel.querySelector('[data-search-empty] h3')?.textContent === 'No matches found.'
+            const status = panel.querySelector('[role="status"]')?.textContent ?? ''
+            return !panel.querySelector('[aria-busy="true"]') && (expected === 500 ? panel.querySelectorAll('mark').length > 0 && panel.querySelectorAll('mark').length < 80 && !!panel.querySelector('[data-virtualized]') : panel.querySelectorAll('mark').length === expected) && status.includes(String(expected) + (expected === 1 ? ' match' : ' matches'))
+          }, expected)
+          measurements.push({ term, regex, expected, ms: ms(started), peakAppMiB: peak, beforeAppMiB: before.appMiB })
+        } finally { clearInterval(sampler) }
+      }
+    }
+    console.log(JSON.stringify({ fixture: '2100 files plus 14 TypeScript files', measurements, after: memory() }))
+    return
+  }
   if (verify) {
     await waitForGrammar('typescript')
     await waitForGrammar('dockerfile')

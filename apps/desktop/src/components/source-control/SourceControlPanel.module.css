@@ -125,7 +125,7 @@
 :global([data-theme="dark"]) .count { background: #2c2c30; }
 .count[data-multiple-digits="true"] { width: auto; min-width: 16px; padding-inline: 5px; }
 .count > span { font-variant-numeric: tabular-nums; text-box: trim-both cap alphabetic; }
-.fileRow { position: relative; display: flex; min-width: 0; height: var(--source-file-row-height); align-items: center; gap: 4px; padding-inline-start: 12px; }
+.fileRow { content-visibility: auto; contain-intrinsic-block-size: var(--source-file-row-height); position: relative; display: flex; min-width: 0; height: var(--source-file-row-height); align-items: center; gap: 4px; padding-inline-start: 12px; }
 .fileRow:hover, .fileRow:focus-within, .historyRow:hover { background: var(--ss-hover); }
 .fileHint.fileHint { display: flex; flex: 1; min-width: 0; }
 .fileHint > span:first-child { flex: 1; min-width: 0; }

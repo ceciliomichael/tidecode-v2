@@ -4,6 +4,7 @@ export function formatReasoningEffort(effort: string): string {
   return !effort ? 'Default' : effort === 'xhigh' ? 'Extra High' : /^\d+$/.test(effort) ? Number(effort).toLocaleString('en-US') + ' tokens' : effort.charAt(0).toUpperCase() + effort.slice(1)
 }
 export interface AiModelSelection { model: string; effort: string }
+export interface AiTaskModelSelection { profileId: string; modelId: string; effort: string }
 export const approvalModes = ['Manual', 'Approve for me', 'Full access'] as const
 export type ApprovalMode = typeof approvalModes[number]
 export interface AiModel {

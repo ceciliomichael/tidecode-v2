@@ -24,12 +24,12 @@ export function WorkspaceShell({
   compact = false, sidebar, onNewChat, sidebarTitle = 'Chats', children,
   layout = defaultWorkspaceLayout, onLayoutChange,
 }: WorkspaceShellProps) {
+  const body = useRef<HTMLDivElement>(null)
   const split = useRef<HTMLDivElement>(null)
   const sidebarPanel = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
   const [mobile, setMobile] = useState(() => window.matchMedia(`(width < ${MOBILE_BREAKPOINT}px)`).matches)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [dragWidth, setDragWidth] = useState<number>()
   const [sidebarTransitioning, setSidebarTransitioning] = useState(false)
 
   useLayoutEffect(() => {
@@ -44,7 +44,7 @@ export function WorkspaceShell({
   }, [])
 
   const desktopOpen = layout.chatSidebarOpen
-  const preferredWidth = dragWidth ?? layout.chatSidebarWidth
+  const preferredWidth = layout.chatSidebarWidth
   const minimumWidth = compact ? 220 : defaultWorkspaceLayout.chatSidebarWidth
   const sidebarOpen = !compact && !mobile && desktopOpen
   const toggleLabel = (mobile ? mobileOpen : desktopOpen) ? 'Collapse sidebar' : 'Open sidebar'
@@ -111,6 +111,7 @@ export function WorkspaceShell({
       </div>
 
       <div
+        ref={body}
         className={styles.body}
         data-editor-layout={compact}
         data-sidebar-open={sidebarOpen}
@@ -166,11 +167,9 @@ export function WorkspaceShell({
             controlsId={sidebarId}
             minWidth={minimumWidth}
             disabled={!sidebarOpen || sidebarTransitioning}
-            onResizePreview={setDragWidth}
-            onResize={width => {
-              setDragWidth(undefined)
-              onLayoutChange?.({ chatSidebarWidth: Math.round(width) })
-            }}
+            previewTarget={body}
+            previewProperty="--workspace-sidebar-preview-width"
+            onResize={width => onLayoutChange?.({ chatSidebarWidth: Math.round(width) })}
           />
           <div className={styles.workspace} data-workspace-panel="">
             {children}

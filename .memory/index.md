@@ -23,7 +23,8 @@ Read [persistent context](../PERSISTENT.md) for current essentials and [project 
 - [2026-12-20](2026-12-20/index.md): native Explorer, saved workspace, editor and PowerShell.
 - [2026-12-21](2026-12-21/index.md): full-file diffs, real Git, preview parity, Search and measured optimization.
 - [2026-12-22](2026-12-22/index.md): Explorer responsiveness, interaction polish and AI chat handoff.
-- [2026-12-23](2026-12-23/index.md): real diff scrollbar edge, shared tab expiration and proper Markdown preview.
+- [2026-12-23](2026-12-23/index.md): real diff scrollbar edge, shared tab expiration, AI provider/chat, native terminal, ripgrep Search and Git-task setup preview.
+- [2026-12-24](2026-12-24/index.md): responsive panel resize, progressive Search overflow and scaling empty states.
 
 Dates use Michael’s Philippine local time. Reconstructed milestones use Git author dates; the dates do not establish when every decision was first discussed. Days with no verifiable milestone or reusable note are not invented.
 

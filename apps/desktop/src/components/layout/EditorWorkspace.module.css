@@ -1,3 +1,9 @@
+/* Only the grid consumes preview widths. Do not invalidate inherited style
+   in every message, file row or editor token on each drag frame. */
+@property --editor-sidebar-preview-width { syntax: "*"; inherits: false; }
+@property --editor-chat-preview-width { syntax: "*"; inherits: false; }
+@property --chat-side-preview-width { syntax: "*"; inherits: false; }
+
 .chatLayout, .chatContent, .chatPanel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .editorFrame { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .chatFrame { display: contents; }
@@ -33,7 +39,7 @@
   grid-template-rows: auto minmax(0, 1fr) 0;
   overflow: hidden;
 }
-.chatLayout[data-chat-side-open="true"] { grid-template-columns: minmax(0, 1fr) 0px clamp(min(260px, 50%), var(--chat-side-width, min(37%, 340px)), 50%); }
+.chatLayout[data-chat-side-open="true"] { grid-template-columns: minmax(0, 1fr) 0px clamp(min(260px, 50%), var(--chat-side-preview-width, var(--chat-side-width, min(37%, 340px))), 50%); }
 .chatDiffTabs {
   --ss-icon-button-radius: 10px;
   min-width: 0; flex: none; background: var(--ss-panel-2);
@@ -70,7 +76,7 @@
   --workspace-file-font: var(--ss-weight-regular) 14px / var(--workspace-file-line-height) var(--ss-font);
   border-top: 1px solid var(--ss-line);
   display: grid;
-  grid-template-columns: 48px clamp(180px, var(--editor-sidebar-width), 32vw) 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-width), 50%);
+  grid-template-columns: 48px clamp(180px, var(--editor-sidebar-preview-width, var(--editor-sidebar-width)), 32vw) 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-preview-width, var(--editor-chat-width)), 50%);
   grid-template-rows: minmax(0, 1fr);
   flex: 1; min-width: 0; min-height: 0; overflow: hidden;
   background: var(--ss-panel);
@@ -80,8 +86,8 @@
   --workspace-git-modified: #e8c56a;
   --workspace-git-untracked: #8bd6a1;
 }
-.editorLayout[data-navigation-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-width), 50%); }
-.editorLayout[data-chat-open="false"] { grid-template-columns: 48px clamp(180px, var(--editor-sidebar-width), 32vw) 0px minmax(0, 1fr) 0px; }
+.editorLayout[data-navigation-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) clamp(280px, var(--editor-chat-preview-width, var(--editor-chat-width)), 50%); }
+.editorLayout[data-chat-open="false"] { grid-template-columns: 48px clamp(180px, var(--editor-sidebar-preview-width, var(--editor-sidebar-width)), 32vw) 0px minmax(0, 1fr) 0px; }
 .editorLayout[data-navigation-open="false"][data-chat-open="false"] { grid-template-columns: 48px 0px 0px minmax(0, 1fr) 0px; }
 .editorLayout[data-terminal-open="true"] { grid-template-rows: minmax(0, 1fr) var(--terminal-height); }
 .editorLayout[data-terminal-open="true"] > :is(nav, .navigation, [role="separator"], .chatPanel) { grid-row: 1 / -1; }
@@ -118,6 +124,10 @@
 }
 .explorerTree .explorerRow.explorerSelected {
   background: transparent;
+}
+/* An empty project's root uses a full-width row highlight, not a panel fill. */
+.explorerTree[data-empty-project="true"]:not(:where([data-root-drop-target] *)) .explorerRow:hover {
+  background: var(--ss-hover);
 }
 .explorerTree .explorerRow.explorerSelected.explorerTabHighlight {
   background: var(--explorer-selection);

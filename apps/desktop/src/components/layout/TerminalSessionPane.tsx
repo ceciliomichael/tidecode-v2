@@ -188,7 +188,7 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
           queuedInput = ''
           emulator.options.disableStdin = true
           showStatus(update.type === 'exit'
-            ? { phase: 'ended', message: 'PowerShell exited (' + update.code + ').' }
+            ? { phase: 'ended', message: 'Terminal exited (' + update.code + ').' }
             : { phase: 'error', message: update.message })
         }
       })
@@ -224,7 +224,7 @@ export function TerminalSessionPane({ id, tabId, projectId, visible, focusOnShow
 
   return (
     <div className={styles.sessionPane} role="tabpanel" id={id} aria-labelledby={tabId} aria-busy={status.phase === 'starting' || undefined} hidden={!visible}>
-      <div ref={host} className={styles.emulator} aria-label="PowerShell terminal" />
+      <div ref={host} className={styles.emulator} aria-label="Terminal session" />
       {(status.phase === 'ended' || status.phase === 'error') && <div className={styles.status}>
         <span role={status.phase === 'error' ? 'alert' : 'status'}>{status.message}</span>
       </div>}

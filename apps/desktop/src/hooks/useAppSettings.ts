@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { WorkspaceView } from '../shared/workspaceState'
-import { approvalModes, type ApprovalMode, type AiModelSelection } from '../shared/ai'
+import { approvalModes, type ApprovalMode, type AiModelSelection, type AiTaskModelSelection } from '../shared/ai'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export type AppLanguage = 'en-US' | 'en-GB' | 'fil-PH'
@@ -14,6 +14,7 @@ export interface AppSettings {
   editorWordWrap: boolean
   sendMessageOnEnter: boolean
   chatModelSelection: AiModelSelection
+  gitTaskModel: AiTaskModelSelection | null
   chatApprovalMode: ApprovalMode
 }
 
@@ -26,6 +27,7 @@ const defaults: AppSettings = {
   editorWordWrap: false,
   sendMessageOnEnter: true,
   chatModelSelection: { model: '', effort: '' },
+  gitTaskModel: null,
   chatApprovalMode: 'Manual',
 }
 
@@ -33,6 +35,7 @@ function loadSettings(): AppSettings {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
     const selection = stored?.chatModelSelection
+    const git = stored?.gitTaskModel
     const validModel = typeof selection?.model === 'string' && selection.model.length <= 256
     return {
       workspaceView: stored?.workspaceView === 'editor' ? 'editor' : 'chat',
@@ -42,6 +45,10 @@ function loadSettings(): AppSettings {
       editorWordWrap: stored?.editorWordWrap === true,
       sendMessageOnEnter: typeof stored?.sendMessageOnEnter === 'boolean' ? stored.sendMessageOnEnter : defaults.sendMessageOnEnter,
       chatModelSelection: validModel ? { model: selection.model, effort: typeof selection.effort === 'string' && selection.effort.length <= 32 ? selection.effort : '' } : defaults.chatModelSelection,
+      gitTaskModel: typeof git?.profileId === 'string' && git.profileId.length > 0 && git.profileId.length <= 256 &&
+        typeof git.modelId === 'string' && git.modelId.length > 0 && git.modelId.length <= 256 &&
+        typeof git.effort === 'string' && git.effort.length <= 32
+        ? { profileId: git.profileId, modelId: git.modelId, effort: git.effort } : null,
       chatApprovalMode: approvalModes.find(mode => mode === stored?.chatApprovalMode) ?? defaults.chatApprovalMode,
     }
   } catch {

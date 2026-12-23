@@ -3,7 +3,8 @@ import type { ProjectSearchMatch, ProjectSearchOptions, ProjectSearchResults } f
 import { decodeProjectText, normalizeProjectLineEndings, WorkspaceAccessError } from './projectFilesystem'
 import { projectDocumentVersion } from './projectDocuments'
 import { createProjectRegexScanner, type RegexScanMatch } from './projectRegexWorker'
-import { projectSearchFiles } from './projectSearchFiles'
+import { maxSearchBytes, projectSearchFiles, projectSearchCandidates } from './projectSearchFiles'
+import { findRipgrepCandidates, requiredSearchLiteral } from './projectRipgrep'
 
 const maxMatches = 500
 const minRememberedBytes = 8 * 1024
@@ -24,7 +25,7 @@ export interface ProjectSearchSnapshot {
   misses?: LiteralMisses
 }
 
-export async function searchProject(root: string, query: unknown, raw: unknown, signal: AbortSignal, previous?: LiteralMisses): Promise<ProjectSearchSnapshot> {
+export async function searchProject(root: string, query: unknown, raw: unknown, signal: AbortSignal, previous?: LiteralMisses, engine: 'auto' | 'guarded' = 'auto'): Promise<ProjectSearchSnapshot> {
   const options = raw as Partial<ProjectSearchOptions> | undefined
   if (typeof query !== 'string' || !query.trim() || query.length > 256 || /[\r\n]/.test(query) ||
       typeof options?.matchCase !== 'boolean' || typeof options.wholeWord !== 'boolean' || typeof options.regex !== 'boolean') {
@@ -38,16 +39,51 @@ export async function searchProject(root: string, query: unknown, raw: unknown, 
   let pattern: RegExp
   try { pattern = new RegExp(expression, flags) }
   catch { throw new WorkspaceAccessError('Invalid regular expression.') }
-  const scanner = options.regex && !signal.aborted ? createProjectRegexScanner(expression, flags + 'd', signal) : undefined
+  const nativeMatchCase = options.matchCase
+  const necessary = engine === 'auto' ? requiredSearchLiteral(query, options as ProjectSearchOptions) : undefined
+  let scanner: ReturnType<typeof createProjectRegexScanner> | undefined
   const matches: ProjectSearchMatch[] = []
   const versions = new Map<string, string>()
-  const regexDetails = scanner ? new Map<ProjectSearchMatch, RegexScanMatch>() : undefined
+  const regexDetails = options.regex ? new Map<ProjectSearchMatch, RegexScanMatch>() : undefined
   const misses = !options.regex && !options.wholeWord && !/[\uD800-\uDFFF]/u.test(query) ? { query, matchCase: options.matchCase, hashes: new Set<string>() } : undefined
   const reuse = !options.regex && previous && (!previous.matchCase || options.matchCase) && query.includes(previous.query) ? previous.hashes : undefined
   const budget = { limited: false }
 
+  // The guarded walker wins on tiny projects and dense queries that hit the result
+  // cap immediately. Probe a few live files, then use ripgrep only for sparse work.
+  // The same walker continues if native discovery is unavailable or exceeds a budget.
+  async function* searchFiles() {
+    const walker = projectSearchFiles(root, signal, budget)
+    const visited = new Set<string>()
+    let bytes = 0
+    let totalBytes = 0
+    let probeAt = 12
+    let attempted = !necessary
+    for await (const file of walker) {
+      if (!attempted) {
+        visited.add(file.path)
+        bytes += file.read.bytes.length
+        totalBytes += file.read.bytes.length
+      }
+      yield file
+      if (attempted || !necessary || signal.aborted) continue
+      if (visited.size < probeAt && bytes < 512 * 1024) continue
+      if (versions.size * 4 > visited.size) {
+        probeAt = visited.size * 2
+        bytes = 0
+        continue
+      }
+      attempted = true
+      const candidates = await findRipgrepCandidates(root, necessary, nativeMatchCase, signal)
+      if (!candidates || signal.aborted) continue
+      await walker.return(undefined)
+      yield* projectSearchCandidates(root, candidates.paths.filter(path => !visited.has(path)), signal, budget, Math.max(0, maxSearchBytes - totalBytes))
+      return
+    }
+  }
+
   try {
-    scan: for await (const { path, read, partialAllowance } of projectSearchFiles(root, signal, budget)) {
+    scan: for await (const { path, read, partialAllowance } of searchFiles()) {
       let hash: string | undefined
       const digest = () => hash ??= createHash('sha256').update(read.bytes).digest('base64')
       const worthRemembering = read.bytes.length >= minRememberedBytes
@@ -74,7 +110,8 @@ export async function searchProject(root: string, query: unknown, raw: unknown, 
         if (detail) regexDetails?.set(item, detail)
         return true
       }
-      if (scanner) {
+      if (options.regex) {
+        scanner ??= createProjectRegexScanner(expression, flags + 'd', signal)
         const found = await scanner.scan(text, maxMatches - matches.length + 1)
         for (const item of found) {
           const start = item.offset - item.column + 1

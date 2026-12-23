@@ -9,6 +9,9 @@
   background: var(--ss-bg);
 }
 .searchForm.searchForm {
+  /* Match Chat sidebar typography on the Input wrapper and its icon as well as the field. */
+  --ss-font-size-control: 14px;
+  --ss-line-control: 18px;
   flex: none;
   padding: 10px 10px 4px;
 }
@@ -33,32 +36,55 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
+.fitGroup.fitGroup { flex-wrap: nowrap; }
 .optionsBlock .toolbarRow .replaceToggle.replaceToggle {
   width: auto;
   gap: 3px;
   padding-inline: 5px 7px;
   font-size: var(--ss-font-size-small);
 }
+.overflowTrigger.overflowTrigger { width: 28px; height: 28px; min-height: 28px; }
+.replacementOverflow { margin-inline-start: auto; }
+.optionsOverflow[data-filters-active="true"] > button { background: var(--find-option-active, #dedede); color: var(--ss-text); }
+.optionsOverflow :has(> .overflowControls) { padding: 4px; }
+.overflowControls.overflowControls { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 2px; }
+.optionsBlock .overflowControls .overflowButton.overflowButton { width: 100%; height: 28px; min-height: 28px; justify-content: flex-start; gap: 8px; padding: 4px 8px; font-size: 13px; }
 .replaceArea { display: grid; gap: 4px; margin-block-start: 6px; }
 .replaceArea[hidden] { display: none; }
 .match[aria-current="true"] { background: var(--ss-panel-2); }
 .optionsBlock button[data-design-only]:disabled:hover { background: var(--ss-hover); }
 .empty {
+  composes: centered from "../../shared/ScalableEmptyState.module.css";
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  padding-inline: 10px;
-  pointer-events: none;
 }
 .status {
   margin: 8px 12px;
   color: var(--ss-muted);
   font-size: var(--ss-font-size-small);
 }
+.summaryLine { display: flex; align-items: center; min-height: var(--ss-line-small); line-height: var(--ss-line-small); }
+.limitNotice { margin-block-start: 2px; line-height: var(--ss-line-small); }
 .results { flex: 1; min-height: 0; overflow: auto; }
+.results[data-virtualized] { overflow-anchor: none; }
+.resultsSkeleton { flex: 1; min-height: 0; overflow: hidden; pointer-events: none; }
+.skeletonGroup, .skeletonMatch { display: flex; align-items: center; gap: 5px; box-sizing: border-box; }
+.skeletonGroup { height: 30px; padding-inline: 8px; }
+.skeletonMatch { height: 28px; padding-inline: 27px 8px; }
+.statusSkeleton.statusSkeleton, .skeletonGroup > *, .skeletonMatch > * {
+  background: color-mix(in srgb, var(--ss-text) 14%, var(--ss-bg));
+  border-radius: 4px;
+}
+.statusSkeleton.statusSkeleton { width: min(132px, 100%); height: .8em; }
+.skeletonIcon.skeletonIcon { flex: none; width: 14px; height: 12px; }
+.skeletonName.skeletonName { width: min(35%, 112px); height: 8px; }
+.skeletonFolder.skeletonFolder { width: min(20%, 60px); height: 7px; }
+.skeletonCount.skeletonCount { width: 12px; height: 8px; margin-inline-start: auto; }
+.skeletonLine.skeletonLine { width: 3ch; flex: none; height: 8px; }
+.skeletonSnippet.skeletonSnippet { min-width: 0; height: 8px; }
+
 .group { display: block; cursor: pointer; }
 .groupContent, .match {
   box-sizing: border-box;
@@ -67,6 +93,7 @@
   gap: 5px;
   min-width: 0;
   width: 100%;
+  height: 30px;
   min-height: 30px;
   padding: 3px 8px;
   border: 0;
@@ -88,6 +115,7 @@ details:not([open]) .chevron { rotate: -90deg; }
   display: grid;
   grid-template-columns: minmax(3ch, max-content) minmax(0, 1fr);
   align-items: center;
+  height: 28px;
   min-height: 28px;
   padding-block: 0;
   padding-inline-start: 27px;

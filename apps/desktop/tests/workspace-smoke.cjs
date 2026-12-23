@@ -1526,7 +1526,7 @@ app.whenReady().then(async () => {
       const nav = name => js(`[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')].find(item => item.textContent.startsWith(${JSON.stringify(name)})).click()`)
       const rememberedTheme = await js('document.documentElement.dataset.theme')
       await js("document.documentElement.dataset.theme='light'")
-      for (const name of ['General','Providers','Models']) {
+      for (const name of ['General','Providers','Models','Configurations']) {
         await nav(name)
         await until(`(()=>{const items=[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')];const active=items.find(item=>item.dataset.active==='true');return active?.textContent.startsWith(${JSON.stringify(name)}) && getComputedStyle(active).boxShadow.includes('inset') && items.filter(item=>item!==active).every(item=>getComputedStyle(item).boxShadow==='none')})()`,name+' has a selected-only light-mode inset border')
       }
@@ -1554,6 +1554,11 @@ app.whenReady().then(async () => {
       assert.ok(await js(`[...document.querySelectorAll('[role=listbox][aria-label="Language"] [role=option]')].every(row=>Math.abs(row.getBoundingClientRect().height-28)<1 && getComputedStyle(row).fontSize==='13px')`),'Language uses the same compact 28px menu rows as the dialogs')
       await click('Language')
 
+      await nav('Configurations')
+      await click('Configure Git commit and pull request')
+      await until("document.querySelector('dialog[open]')?.textContent.includes('Connect a provider')", 'Empty task setup uses real provider availability')
+      assert.ok(await js("document.querySelector('dialog[open] [aria-label=Model]').disabled && [...document.querySelectorAll('dialog[open] button')].some(button=>button.textContent.trim()==='Save'&&button.disabled)"))
+      await click('Close dialog')
       await nav('Providers')
       const panel = '[aria-label="Settings content"]'
       await until(`document.querySelector('${panel}')?.innerText.includes('Not connected')`, 'Providers shows disconnected state')
@@ -2044,6 +2049,47 @@ app.whenReady().then(async () => {
       assert.ok(await js(`!Array.from(document.querySelectorAll('${panel} button')).some(button=>button.textContent.trim()==='Refresh')`), 'Models toolbar stays uncluttered')
       const rendererState=await js(`window.tidecodeAi.state().then(JSON.stringify)`)
       assert.ok(!rendererState.includes('fixture-access-token') && !rendererState.includes('fixture-refresh-token'), 'No secrets exposed to renderer')
+      await nav('Configurations')
+      await click('Configure Git commit and pull request')
+      await wait(220)
+      const setupBounds = await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()")
+      await js("document.querySelector('dialog[open] button[aria-label=Model]').click()")
+      await until("!!document.querySelector('dialog[open] [role=listbox][aria-label=Model]')", 'Git task model picker opens')
+      await type('Search models','6.1')
+      await clickText('[role=option]','GPT-6.1 Sol')
+      assert.deepEqual(await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()"),setupBounds,'Model selection does not resize the dialog')
+      await js("document.querySelector('dialog[open] button[aria-label=\"Reasoning effort\"]').click()")
+      await until("document.querySelector('dialog[open] [role=listbox][aria-label=\"Reasoning effort\"]')?.matches(':popover-open')", 'Task reasoning choices open')
+      await clickText('dialog[open] [role=option]','Medium')
+      await clickText('dialog[open] button','Save')
+      await until("document.querySelector('[aria-label=\"Configure Git commit and pull request\"]').textContent.includes('ChatGPT · GPT-6.1 Sol · Medium')", 'Configuration card reflects independent model and effort')
+      const config = await js("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).gitTaskModel")
+      assert.deepEqual(config,{profileId:afterFailure.profiles[0].id,modelId:'gpt-6.1-sol',effort:'medium'})
+      await nav('Models'); await nav('Configurations')
+      await until("document.querySelector('[aria-label=\"Configure Git commit and pull request\"]').textContent.includes('GPT-6.1 Sol')", 'Task choice survives navigating settings')
+      if (process.env.TIDECODE_CONFIGURATION_SCREENSHOT) {
+        await wait(220)
+        writeFileSync(process.env.TIDECODE_CONFIGURATION_SCREENSHOT + '-page.png', (await win.webContents.capturePage(undefined, { stayHidden: true })).toPNG())
+      }
+      await click('Configure Git commit and pull request')
+      assert.ok(await js("document.querySelector('dialog[open] [aria-label=Model]').textContent.includes('GPT-6.1 Sol')"))
+      await wait(220)
+      if (process.env.TIDECODE_CONFIGURATION_SCREENSHOT) {
+        await wait(220)
+        writeFileSync(process.env.TIDECODE_CONFIGURATION_SCREENSHOT + '-dialog.png', (await win.webContents.capturePage(undefined, { stayHidden: true })).toPNG())
+      }
+      assert.ok(await js("document.querySelector('dialog[open]').getBoundingClientRect().height > 0 && [...document.querySelectorAll('dialog[open] footer button')].map(b=>b.textContent.trim()).join(',')==='Save'"),'Only Save remains in the dialog footer')
+      assert.deepEqual(await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()"),setupBounds,'Configured and unconfigured dialog geometry matches')
+      await click('Clear model')
+      assert.deepEqual(await js("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).gitTaskModel"),config,'Clear stays a draft until Save')
+      assert.deepEqual(await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()"),setupBounds,'Clearing model keeps dialog geometry')
+      await clickText('dialog[open] button','Save')
+      await until("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).gitTaskModel === null",'Clear action saves an unconfigured model without Reset')
+      if (process.argv.includes('--configuration-preview-only')) {
+        assert.deepEqual(errors, [])
+        console.log('PASS: Configuration preview with real model catalog, independent saved settings, dialog and no AI generation')
+        app.exit(0); return
+      }
       await click('Back to app')
       await click('Model'); await clickText('[role=option]','GPT-6.2 Astra')
       await click('Reasoning effort'); await clickText('[role=option]','Extra High')
@@ -3953,6 +3999,7 @@ app.whenReady().then(async () => {
       await until(hasExplorerText('src'), 'The non-repository project opens')
       await click('Source Control')
       await until("document.querySelector('section[aria-label=\"Source Control\"]')?.textContent.includes('not a Git repository')", 'Non-repository folders show an explicit state')
+      assert.ok(await js("(()=>{const panel=document.querySelector('section[aria-label=\\\"Source Control\\\"]');return !!panel.querySelector('[data-source-empty]')&&!panel.querySelector('[aria-label=\\\"Working changes\\\"]')&&!panel.querySelector('[aria-label=History]')})()"),'No repository has one empty state, no Changes or History chrome')
       assert.ok(!await js("document.querySelector('[aria-label=\"Editor status\"] [aria-label^=\"Git branch:\"]')"))
       await click('Projects')
       await pick(repo)
@@ -4302,17 +4349,72 @@ app.whenReady().then(async () => {
       writeFileSync(path.join(alpha, 'src/search-target.ts'), 'const ignored = 0;\r\nconst term = "Find[Me]";\r\nconst variation = "find[me]";')
       writeFileSync(path.join(alpha, 'src/fixture-lock.json'), '\n'.repeat(42) + '    "NestedLockFixture": "Example"' + 'x'.repeat(100))
       writeFileSync(path.join(alpha, 'src/bounded.txt'), 'CAP_MATCH\n'.repeat(501))
+      for (let i = 0; i < 160; i++) writeFileSync(path.join(alpha, 'src', 'search-padding-' + i + '.txt'), 'GROUP_MATCH\n')
       writeFileSync(path.join(alpha, 'src/binary.dat'), Buffer.from('Find[Me]\0binary'))
       mkdirSync(path.join(alpha, 'node_modules'))
       writeFileSync(path.join(alpha, 'node_modules/ignored.txt'), 'Find[Me]')
       writeFileSync(path.join(beta, 'outside.txt'), 'Find[Me]')
       symlinkSync(beta, path.join(alpha, 'outside-link'), 'junction')
       const sidebarSearchGeometry = await js(`(() => {const field=document.querySelector('[aria-label="Search threads and projects"]');return [field.getBoundingClientRect().height,getComputedStyle(field).borderTopLeftRadius]})()`)
+      const searchFieldMetrics = label => js(`(() => {
+        const field = document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]')
+        const style = getComputedStyle(field), box = field.getBoundingClientRect(), icon = field.parentElement.querySelector('svg').getBoundingClientRect()
+        return { font:style.fontSize, line:style.lineHeight, top:style.paddingTop, bottom:style.paddingBottom, left:style.paddingLeft, height:box.height, iconHeight:icon.height, iconWidth:icon.width, iconY:icon.top+icon.height/2-box.top-box.height/2, iconX:icon.left-box.left }
+      })()`)
+      // Compare painted glyph positions using the same placeholder in isolated test windows.
+      const searchFieldInk = async label => {
+        const { bounds, placeholder } = await js(`(() => {
+          const field = document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]')
+          const placeholder = field.placeholder
+          field.blur()
+          field.placeholder = 'Search files'
+          const box = field.getBoundingClientRect()
+          return { bounds: { x: Math.round(box.left), y: Math.round(box.top), width: 120, height: Math.round(box.height) }, placeholder }
+        })()`)
+        await js('document.fonts.ready.then(() => true)')
+        await wait(350)
+        const shot = await win.webContents.capturePage(zoomedCapture(bounds), { stayHidden: true })
+        const pixels = shot.toBitmap(), { width, height } = shot.getSize()
+        await js(`document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]').placeholder = ${JSON.stringify(placeholder)}`)
+        const scale = width / bounds.width
+        const inkBox = (left, right) => {
+          let minX = width, minY = height, maxX = -1, maxY = -1
+          for (let y = Math.ceil(3 * scale); y < height - Math.ceil(3 * scale); y++) {
+            const bg = (y * width + Math.floor(115 * scale)) * 4
+            for (let x = Math.ceil(left * scale); x < Math.floor(right * scale); x++) {
+              const at = (y * width + x) * 4
+              if (Math.max(...[0, 1, 2].map(i => Math.abs(pixels[at + i] - pixels[bg + i]))) < 30) continue
+              minX = Math.min(minX, x); minY = Math.min(minY, y)
+              maxX = Math.max(maxX, x); maxY = Math.max(maxY, y)
+            }
+          }
+          assert.ok(maxX >= minX && maxY >= minY, 'Search field screenshot contains glyph ink')
+          return [minX, minY, maxX, maxY]
+        }
+        return { icon: inkBox(8, 30), text: inkBox(32, 110) }
+      }
+      const sidebarSearchMetrics = await searchFieldMetrics('Search threads and projects')
+      const sidebarSearchInk = await searchFieldInk('Search threads and projects')
+
       await selectView('Editor View', 'editor')
       await click('Projects')
       await pick(alpha)
       await click('Search')
       const field = 'Search project files'
+      const queryFocused = `document.activeElement?.getAttribute('aria-label') === 'Search project files'`
+      await until(queryFocused, 'Newly opened Search focuses its query')
+      await click('Explorer')
+      await click('Search')
+      await until(queryFocused, 'Retained Search focuses its query on reopening')
+      await click('Search')
+      await click('Search')
+      await until(queryFocused, 'Collapsed Search focuses its query on reopening')
+      assert.deepEqual(await searchFieldMetrics(field), sidebarSearchMetrics, 'Search text padding, font, icon size and center match Chat View')
+      const workspaceSearchInk = await searchFieldInk(field)
+      for (const part of ['icon', 'text']) {
+        assert.ok(workspaceSearchInk[part].every((coordinate, i) => Math.abs(coordinate - sidebarSearchInk[part][i]) <= 1),
+          'Native painted Search glyph bounds match Chat View: ' + JSON.stringify({ sidebarSearchInk, workspaceSearchInk }))
+      }
       assert.ok(await js(`(() => {
         const panel = document.querySelector('[aria-label="Workspace search"]')
         const toolbar = panel.querySelector('[data-search-toolbar]')
@@ -4342,7 +4444,14 @@ app.whenReady().then(async () => {
       await click('Hide replace')
       const inputBox = `document.querySelector('[aria-label="Search project files"]').getBoundingClientRect()`
       const widthBefore = await js(inputBox + '.width')
-      await type(field, 'Find[Me]')
+      assert.ok(await js(`(async () => {
+        const input = document.querySelector('[aria-label="Search project files"]')
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, 'Find[Me]')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const skeleton = document.querySelector('[data-search-skeleton]')
+        return !!skeleton && skeleton.querySelectorAll('[data-shape]').length > 5 && !skeleton.textContent.trim()
+      })()`), 'First pending query uses real grouped result skeleton instead of loading text')
       assert.equal(await js(inputBox + '.width'), widthBefore, 'Typing and showing Clear do not shrink the search field')
       assert.ok(await js(`(() => {
         const field = ${inputBox}
@@ -4358,6 +4467,20 @@ app.whenReady().then(async () => {
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('2 matches in 1 file')`,
         'Search finds literal text but not dependency, binary, or out-of-project matches')
       assert.deepEqual(await js(`[...document.querySelectorAll('${panel} mark')].map(mark => mark.textContent)`), ['Find[Me]', 'find[me]'])
+      assert.ok(await js(`(async () => {
+        const panel = document.querySelector('${panel}'), input = panel.querySelector('[aria-label="Search project files"]')
+        const summary = panel.querySelector('[role="status"] > div').getBoundingClientRect()
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, 'new-query-nonmatch')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        return !!panel.querySelector('[data-search-skeleton][aria-busy="true"]') &&
+          !panel.querySelector('details button') && !panel.querySelector('[data-search-skeleton]').textContent.trim() &&
+          Math.abs(panel.querySelector('[data-search-status-skeleton]').parentElement.getBoundingClientRect().height - summary.height) < 1 &&
+          panel.querySelector('[aria-label="Replace all matches"]').disabled
+      })()`), 'Changed query immediately replaces old rows and count with a matching-height skeleton; Replace stays disabled')
+      await type(field, 'Find[Me]')
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('2 matches in 1 file') && !document.querySelector('${panel} [aria-busy="true"]')`,
+        'Rapid newer query supersedes the old pending search')
       const resultGroup = `${panel} summary`
       const resultMatch = `${panel} details button`
       assert.equal(await js(`document.querySelector('${resultGroup}').hasAttribute('title')`), false)
@@ -4421,7 +4544,30 @@ app.whenReady().then(async () => {
       assert.ok(tipBounds.width > 300 && tipBounds.right <= tipBounds.viewport && tipBounds.left >= 0, JSON.stringify(tipBounds))
       await type(field, 'CAP_MATCH')
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('Search limit reached')`, 'Result cap is visible')
-      assert.equal(await js(`document.querySelectorAll('${panel} mark').length`), 500)
+      assert.ok(await js(`(() => {const list=document.querySelector('${panel} [data-virtualized]');return list && list.querySelectorAll('mark').length < 60 && list.scrollHeight >= 500 * 28})()`),
+        '500 results retain full scroll height but mount only the visible lines')
+      await js(`document.querySelector('${panel} [data-virtualized]').scrollTop = 1e9`)
+      await until(`!!document.querySelector('${panel} button[aria-label="src/bounded.txt, line 500, column 1: CAP_MATCH"]')`, 'Virtualized Search reaches its final matching line')
+      await js(`document.querySelector('${panel} [data-virtualized]').scrollTop = 0`)
+      await until(`!!document.querySelector('${panel} button[aria-label="src/bounded.txt, line 1, column 1: CAP_MATCH"]')`, 'Virtualized Search returns to its first matching line')
+      await js(`document.querySelector('${panel} summary').click()`)
+      await until(`!document.querySelector('${panel} mark')`, 'Collapsed result group frees its matching rows')
+      await js(`document.querySelector('${panel} summary').click()`)
+      await until(`!!document.querySelector('${panel} mark')`, 'Expanding a group restores its virtual rows')
+      await type(field, 'GROUP_MATCH')
+      await until(`document.querySelector('${panel} [role="status"]').textContent.includes('160 matches in 160 files')`, 'Many matching file groups retain full result count')
+      const groupList = `${panel} [data-virtualized]`
+      await until(`!!document.querySelector('${groupList} summary')`, 'Large grouped result list is windowed')
+      const firstGroup = await js(`document.querySelector('${groupList} summary').textContent`)
+      await js(`document.querySelector('${groupList} summary').click()`)
+      await until(`!document.querySelector('${groupList} details').open`, 'Group collapse state is stored')
+      await js(`document.querySelector('${groupList}').scrollTop = 1e9`)
+      const lastGroup = Array.from({ length: 160 }, (_, i) => 'search-padding-' + i + '.txt').sort((a,b) => a.localeCompare(b)).at(-1)
+      await until(`Array.from(document.querySelectorAll('${groupList} summary')).at(-1)?.textContent.includes(${JSON.stringify(lastGroup)})`, 'Windowed groups reach the last file')
+      await js(`document.querySelector('${groupList}').scrollTop = 0`)
+      await until(`document.querySelector('${groupList} summary').textContent === ${JSON.stringify(firstGroup)} && !document.querySelector('${groupList} details').open`, 'Group collapse survives leaving and returning to the viewport')
+      const nextRow = await js(`(() => {const last=Array.from(document.querySelectorAll('${groupList} [data-search-row]')).at(-1);last.focus({preventScroll:true});last.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));return Number(last.dataset.searchRow)+1})()`)
+      await until(`Number(document.activeElement?.dataset.searchRow) === ${nextRow}`, 'Keyboard Tab crosses a virtual result window')
       await type(field, 'Find[Me]')
       await type(field, 'nothing-to-find-7db0')
       await until(`document.querySelector('${panel} [role="status"]').textContent.includes('No matches found.')`, 'Latest query wins')
@@ -4521,7 +4667,7 @@ app.whenReady().then(async () => {
       const capped = path.join(beta, 'src/capped-replace.txt')
       writeFileSync(capped, 'cappedreplaceprobe\n'.repeat(501))
       await type(field, 'cappedreplaceprobe')
-      await until("document.querySelector('[aria-label=\"Workspace search\"] > p:not([aria-label])')?.textContent.includes('Search limit reached')", 'Capped results are labeled')
+      await until("document.querySelector('[aria-label=\"Workspace search\"] > [role=\"status\"]:not([aria-label])')?.textContent.includes('Search limit reached')", 'Capped results are labeled')
       assert.ok(await js("document.querySelector('button[aria-label=\"Replace all matches\"]').disabled"), 'Replace All cannot use truncated results')
       const longLine = '  "schemaWrapProbe": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",'
       writeFileSync(path.join(beta, 'src/tooltip-wrap.json'), longLine)

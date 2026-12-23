@@ -19,6 +19,7 @@
     "resizable",
     "select",
     "sidebar",
+    "skeleton",
     "tabs",
     "textarea",
     "toggle-group",
@@ -224,7 +225,9 @@
     "components/find-replace/FindReplace.tsx": "e44b78b404dc47059abd36fc9ef084092d2868d90c6ce6ab4b639ec36ed9f8c9",
     "components/find-replace/internal/findReplaceIcons.tsx": "c1c8d9f6bd50d3038dd7982ac4efbe7a444df804834e9670548b980114b59fbe",
     "components/find-replace/searchText.ts": "f8a3216814cc28efcb149b8dc3a18e6150a39be89f4823cce373e0601e6dd6ed",
-    "components/find-replace/useFindReplace.ts": "8c8635fe151751b1b9135e0ee41013c64b2ce32da93e2fb0130bd2efb185b496"
+    "components/find-replace/useFindReplace.ts": "8c8635fe151751b1b9135e0ee41013c64b2ce32da93e2fb0130bd2efb185b496",
+    "components/skeleton/Skeleton.module.css": "6ef2f14ea400a133c5f91b459e8963243cb2207497d5e203e12f46fdf8be7368",
+    "components/skeleton/Skeleton.tsx": "57dfd534f1574a4276aacbd33fb87fe7937ef6217b518c4b0076ad2176f524a5"
   },
   "globalCss": "src/index.css"
 }

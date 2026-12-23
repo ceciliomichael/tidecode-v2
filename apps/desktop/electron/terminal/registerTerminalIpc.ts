@@ -2,7 +2,7 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { WorkspaceResult } from '../../src/shared/projectWorkspace'
 import { terminalLimits, type TerminalSize } from '../../src/shared/terminalWorkspace'
 import { inspectProjectTarget, WorkspaceAccessError, workspaceErrorMessage } from '../projects/projectFilesystem'
-import { loadPowerShell, type TerminalSession } from './terminalSessions'
+import { loadNativeShell, type TerminalSession } from './terminalSessions'
 
 interface TerminalAccess {
   authorize: (event: IpcMainInvokeEvent) => unknown
@@ -89,7 +89,7 @@ export function registerTerminalIpc({ authorize, isCurrentRenderer, rootFor }: T
     return current
   }
 
-  handle('open', 'Could not start Windows PowerShell. Check that Terminal is supported in this build.', async (event, projectId, size, request) => {
+  handle('open', 'Could not start the local shell. Check that Terminal is supported in this build.', async (event, projectId, size, request) => {
     const owner = event.sender
     if (typeof request !== 'string' || !terminalId.test(request)) throw new WorkspaceAccessError('Invalid terminal request.')
     if (typeof projectId !== 'string' || !terminalId.test(projectId)) throw new WorkspaceAccessError('Choose a saved project first.')
@@ -106,7 +106,7 @@ export function registerTerminalIpc({ authorize, isCurrentRenderer, rootFor }: T
     observe(owner)
     try {
       const root = await rootFor(projectId)
-      const launch = await loadPowerShell()
+      const launch = await loadNativeShell()
       const { target } = await inspectProjectTarget(root, [])
       authorize(event)
       if (owners.get(owner) !== state || state.projects.get(projectId) !== group || group.requests.get(request) !== slot) {

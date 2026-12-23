@@ -208,14 +208,12 @@ export function EditorWorkspace({
   if (!sourceState) { sourceState = {}; sourceStates.current.set(sourceKey, sourceState) }
 
   const { editorSection: section, editorChatOpen: chatOpen } = layout
-  const [sidebarDragWidth, setSidebarDragWidth] = useState<number>()
   const sidebar = useRef<HTMLDivElement>(null)
   const sidebarId = useId()
 
   const [breadcrumbReveal, setBreadcrumbReveal] = useState<{ projectId: string; file: string; path: string }>()
   const chatPanel = useRef<HTMLElement>(null)
   const chatId = useId()
-  const [chatDragWidth, setChatDragWidth] = useState<number>()
   const [chatSideWidth, setChatSideWidth] = useState<number>()
   const chatSideRef = useRef<HTMLDivElement>(null)
   const chatSideId = useId()
@@ -229,8 +227,8 @@ export function EditorWorkspace({
     const target = (enabled ? editorVisualSlot.current : chatVisualSlot.current) ?? visualParking.current
     if (target && visualHost.parentElement !== target) target.append(visualHost)
   })
-  const sidebarWidth = sidebarDragWidth ?? layout.editorSidebarWidth
-  const chatWidth = chatDragWidth ?? layout.editorChatWidth
+  const sidebarWidth = layout.editorSidebarWidth
+  const chatWidth = layout.editorChatWidth
   const [confirmReload, setConfirmReload] = useState<{ projectId: string; relative: string }>()
   const workspaceLayout = useRef<HTMLDivElement>(null)
   const [renameLock, setRenameLock] = useState<{ projectId: string; paths: ReadonlySet<string>; descendants: boolean }>()
@@ -790,7 +788,7 @@ export function EditorWorkspace({
               }} hasDraft={file.isDirty}
               onRestored={id => { fileRestored(id); refreshExplorerGit(true) }}
               lockRename={lockRename} renamePending={Boolean(renameLock)}>
-            {(getRowProps, draft) => <FileExplorer className={styles.explorerTree} data-workspace-fade-tree navigationRef={explorerNavigation} virtualRowHeight={32} aria-label="Project files" aria-busy={explorerStarting || undefined} heading={null} nodes={explorerStarting ? [] : insertCreationRow(tree, draft)} expanded={expanded} selected={selection.selected}
+            {(getRowProps, draft) => <FileExplorer className={styles.explorerTree} data-workspace-fade-tree data-empty-project={!!root?.ok && root.value.entries.length === 0 && !root.value.limited && !draft || undefined} navigationRef={explorerNavigation} virtualRowHeight={32} aria-label="Project files" aria-busy={explorerStarting || undefined} heading={null} nodes={explorerStarting ? [] : insertCreationRow(tree, draft)} expanded={expanded} selected={selection.selected}
               onToggleFolder={selectFolder} onSelectFile={id => id.startsWith(morePrefix) ? loadMore(id.slice(morePrefix.length)) : selectFile(id)}
               getRowProps={node => node.id.startsWith(morePrefix) ? { className: styles.explorerRow, onKeyDown: event => selection.onKeyDown(event, node.id) } : getRowProps(node)}
               empty={explorerStarting ? (
@@ -831,10 +829,8 @@ export function EditorWorkspace({
           </SidebarTab>
         </div>
         <SidebarResizeHandle panel={sidebar} controlsId={sidebarId} minWidth={180} disabled={!section}
-          onResizePreview={setSidebarDragWidth} onResize={width => {
-            setSidebarDragWidth(undefined)
-            onLayoutChange({ editorSidebarWidth: Math.round(width) })
-          }} />
+          previewTarget={workspaceLayout} previewProperty="--editor-sidebar-preview-width"
+          onResize={width => onLayoutChange({ editorSidebarWidth: Math.round(width) })} />
         <main className={styles.editor} data-workspace-editor data-empty={!hasOpenFiles} hidden={maximized}
           onKeyDownCapture={toggleFilePreview} onFocusCapture={event => {
             if (active && sourceVisible && event.target instanceof Element && event.target.closest('[data-code-editor] .monaco-editor')) {
@@ -916,10 +912,8 @@ export function EditorWorkspace({
           <div ref={editorVisualSlot} className={styles.visualDeckSlot} hidden={!selectedDiff && !activePreviewKey && !selectedDiagram} />
         </main>
         <SidebarResizeHandle panel={chatPanel} controlsId={chatId} minWidth={280} disabled={!chatOpen} reverse label="Resize AI chat"
-          onResizePreview={setChatDragWidth} onResize={width => {
-            setChatDragWidth(undefined)
-            onLayoutChange({ editorChatWidth: Math.round(width) })
-          }} />
+          previewTarget={workspaceLayout} previewProperty="--editor-chat-preview-width"
+          onResize={width => onLayoutChange({ editorChatWidth: Math.round(width) })} />
       </>}
       {!enabled && <div className={styles.chatWorkspaceHeader}>{renderHeader(!chatSideOpen ? <>{terminalToggle}{chatViewActions}</> : undefined)}</div>}
       <section ref={chatPanel} id={chatId} className={enabled ? styles.chatPanel : styles.chatContent}
@@ -933,7 +927,8 @@ export function EditorWorkspace({
       </section>
       {(chatSideOpen || retainedDiffs.length > 0 || chatSourceOpen) && <>
         <SidebarResizeHandle panel={chatSideRef} controlsId={chatSideId} minWidth={260} disabled={!chatSideOpen} reverse label="Resize Chat side panel"
-          onResizePreview={setChatSideWidth} onResize={width => setChatSideWidth(Math.round(width))} />
+          previewTarget={workspaceLayout} previewProperty="--chat-side-preview-width"
+          onResize={width => setChatSideWidth(Math.round(width))} />
         <div className={styles.chatSidePane} ref={chatSideRef} id={chatSideId} hidden={!chatSideOpen}>
           <ChatWorkspacePanel tool={!enabled ? chatTool : null} sourceOpen={retainedSource.some(entry => entry.key === sourceKey)} sourceState={sourceState} projectId={diffProjectId ?? undefined}
             hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff} reader={gitReader}

@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { access } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import path from 'node:path'
 import type { IPty } from 'node-pty'
 import type { TerminalSize, TerminalUpdate } from '../../src/shared/terminalWorkspace'
 import { WorkspaceAccessError } from '../projects/projectFilesystem'
+import { resolveNativeShells } from './nativeShell.ts'
 
 const batchSize = 32 * 1024
 const pauseAt = 128 * 1024
@@ -12,7 +11,6 @@ const resumeAt = 64 * 1024
 const maximumQueued = 512 * 1024
 const batchDelay = 16
 const loadNativeModule = createRequire(__filename)
-const historyOptions = 'try { Import-Module PSReadLine -ErrorAction Stop; Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop } catch { Remove-Module PSReadLine -ErrorAction SilentlyContinue }'
 
 function windowsEnvironment() {
   // Retain the user's developer PATH and normal Windows locations, not the host app's credentials or flags.
@@ -29,22 +27,24 @@ function windowsEnvironment() {
   return env
 }
 
-export async function loadPowerShell() {
+export async function loadNativeShell() {
   if (process.platform !== 'win32') throw new WorkspaceAccessError('Local Terminal is available on Windows.')
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot || !path.isAbsolute(systemRoot)) throw new WorkspaceAccessError('Windows PowerShell is unavailable.')
-  const executable = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  await access(executable)
+  const shells = await resolveNativeShells()
+  if (!shells.length) throw new WorkspaceAccessError('No supported local shell was found.')
   const pty = loadNativeModule('node-pty') as typeof import('node-pty')
-  return (cwd: string, size: TerminalSize, send: (update: TerminalUpdate) => void) =>
-    createTerminalSession(pty.spawn(executable, ['-NoLogo', '-NoProfile', '-NoExit', '-Command', historyOptions], {
-      cwd,
-      cols: size.columns,
-      rows: size.rows,
-      name: 'xterm-256color',
-      env: windowsEnvironment(),
-      useConptyDll: true,
-    }), size, send)
+  return (cwd: string, size: TerminalSize, send: (update: TerminalUpdate) => void) => {
+    for (const shell of shells) {
+      let process: IPty
+      try {
+        process = pty.spawn(shell.executable, shell.args, {
+          cwd, cols: size.columns, rows: size.rows, name: 'xterm-256color',
+          env: windowsEnvironment(), useConptyDll: true,
+        })
+      } catch { continue /* An unavailable native executable may have a usable fallback. */ }
+      return createTerminalSession(process, size, send)
+    }
+    throw new WorkspaceAccessError('Could not start a local terminal shell.')
+  }
 }
 
 function createTerminalSession(pty: IPty, initialSize: TerminalSize, send: (update: TerminalUpdate) => void) {
