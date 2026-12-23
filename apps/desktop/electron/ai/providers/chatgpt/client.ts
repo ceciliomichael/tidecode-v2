@@ -4,9 +4,19 @@ import type { AiRunRequest, AiRunEvent } from '../../../../src/shared/ai'
 
 // ChatGPT plan usage accepts a narrower subset of Responses than the Platform API.
 // Enforce the documented route and request shape after SDK serialization.
-export function normalizeRequest(body: string) {
+export function normalizeRequest(body: string, task = false) {
   const parsed = JSON.parse(body) as Record<string, unknown>
   if (typeof parsed.model !== 'string' || !Array.isArray(parsed.input)) throw new Error('Invalid Responses request.')
+  if (task) {
+    // The SDK may supply default reasoning summary metadata. The Git task only
+    // needs the final text and has no continuation history to store.
+    if (parsed.reasoning && typeof parsed.reasoning === 'object' && !Array.isArray(parsed.reasoning)) {
+      const reasoning = { ...parsed.reasoning } as Record<string, unknown>
+      delete reasoning.summary
+      parsed.reasoning = reasoning
+    }
+    delete parsed.include
+  }
   const allowed = ['model', 'input', 'instructions', 'reasoning', 'include']
   return JSON.stringify({ ...Object.fromEntries(Object.entries(parsed).filter(([key]) => allowed.includes(key))), store: false, stream: true })
 }
@@ -26,12 +36,12 @@ export async function streamChat(token: string, request: AiRunRequest, signal: A
     const headers = new Headers(init.headers)
     headers.set('Authorization', `Bearer ${token}`)
     headers.delete('openai-organization'); headers.delete('openai-project')
-    return transport(url, { ...init, body: normalizeRequest(init.body), headers, redirect: 'error' })
+    return transport(url, { ...init, body: normalizeRequest(init.body, request.task), headers, redirect: 'error' })
   } })
-  const result = streamText({ model: provider.responses(request.model), messages: request.messages,
-    providerOptions: { openai: { store: false, ...(request.effort ? { reasoningEffort: request.effort, ...(request.effort !== 'none' ? { reasoningSummary: 'auto' as const } : {}) } : {}) } },
+  const result = streamText({ model: provider.responses(request.model), messages: request.messages, ...(request.system ? { system: request.system } : {}),
+    providerOptions: { openai: { store: false, ...(request.effort ? { reasoningEffort: request.effort, ...(request.effort !== 'none' && !request.task ? { reasoningSummary: 'auto' as const } : {}) } : {}) } },
     abortSignal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]), maxRetries: 0, includeRawChunks: true,
-    experimental_transform: smoothStream({ delayInMs: 16, chunking: presentationChunk }) })
+    ...(request.task ? { onError: () => undefined } : { experimental_transform: smoothStream({ delayInMs: 16, chunking: presentationChunk }) }) })
   let completed = false
   const reasoningParts = new Set<string>()
   let reasoningTail = ''

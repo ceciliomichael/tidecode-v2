@@ -1,12 +1,15 @@
 import { app, BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import type { AiModel, AiProviderState, AiResult, AiRunEvent, AiRunRequest, AiTextMessage } from '../../src/shared/ai'
+import type { AiModel, AiProviderState, AiResult, AiRunEvent, AiRunRequest, AiTextMessage, GitMessageRequest } from '../../src/shared/ai'
 import type { ChatStartRequest } from '../../src/shared/chatHistory'
 import type { ChatStore } from '../chat/chatStore'
 import { CredentialStore, type AccountData, type Profile } from './providers/chatgpt/credentials'
 import { authorize, OAuthError, planEnabled, refresh, revoke } from './providers/chatgpt/oauth'
 import { listModels, reconcileModels } from './providers/chatgpt/models'
 import { absoluteMentionText } from './absoluteMentionText'
+import { readStagedCommitDiff } from '../projects/projectGit'
+import { getOpenAiModelMetadata } from '../../src/shared/openAiModelCatalog'
+import { generateCommitMessage } from './tasks/commitMessage'
 import { normalizeContextWindow, normalizeReasoning, publicModel, publicProvider, validateCustomInput, type CustomProfile } from './providers/custom/configuration'
 import { defaultCustomContextWindowTokens, defaultReasoningDraft, type CustomModel } from '../../src/shared/customProviders'
 
@@ -43,6 +46,8 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
   const customRefreshes = new Map<string, { controller: AbortController; promise: Promise<AiProviderState> }>()
   let closing = false
   const runs = new Map<string, { controller: AbortController; owner: WebContents; profileId: string; threadId: string; withdrawEmpty: boolean }>()
+  const gitRuns = new Map<string, { controller: AbortController; owner: WebContents; profileId: string; projectId: string }>()
+  const pendingGit = new Set<Promise<unknown>>()
   const pendingStarts = new Set<Promise<AiTextMessage[]>>()
   const pendingRuns = new Set<Promise<void>>()
   const active = () => data?.profiles.find(p => p.id === data?.activeId)
@@ -71,7 +76,9 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     await store.save(next)
     data = next
   }
-  function stopRuns(profileId?: string) { for (const run of runs.values()) if (!profileId || run.profileId === profileId) run.controller.abort() }
+  function stopRuns(profileId?: string) {
+    for (const run of [...runs.values(), ...gitRuns.values()]) if (!profileId || run.profileId === profileId) run.controller.abort()
+  }
   function clearCatalog() { catalog = []; catalogProfile = undefined }
   function restoreCatalog() { const profile = active(); if (profile && planEnabled(profile.tokens)) { catalog = profile.cachedModels ?? []; catalogProfile = profile.id } else clearCatalog() }
   async function access(profile: Profile) {
@@ -212,7 +219,7 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     if (!custom().some(profile => profile.id === id)) throw new Error('Unknown custom provider.')
     await persistCustom(custom().filter(profile => profile.id !== id))
     if (typeof id === 'string') customRefreshes.get(id)?.controller.abort()
-    for (const run of runs.values()) if (run.profileId === id) run.controller.abort()
+    if (typeof id === 'string') stopRuns(id)
     return snapshot()
   }))
   handle('set-model-enabled', async (_event, id, enabled, profileId) => exclusive(async () => {
@@ -232,6 +239,62 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     profile.enabledModels = [...selected]; await persist(); return snapshot()
   }))
   handle('manage-usage', async () => { await shell.openExternal('https://chatgpt.com/settings/usage') })
+  // Chat visibility and task availability are distinct. A task model may be
+  // unchecked in the composer, but must still belong to a connected catalog.
+  const resolveConnection = (profileId: string, modelId: string, effort: string | undefined, requireEnabled: boolean) => exclusive(async () => {
+    await load()
+    const customProfile = custom().find(profile => profile.id === profileId)
+    if (customProfile) {
+      const model = customProfile.models.find(item => item.id === modelId && (!requireEnabled || item.enabled))
+      if (!model || (effort && !publicModel(customProfile, model).efforts.includes(effort))) throw new Error('Choose a supported custom model and reasoning setting.')
+      return { kind: 'custom' as const, profile: customProfile, model, context: model.contextWindowTokens ?? defaultCustomContextWindowTokens }
+    }
+    const profile = active()
+    const model = snapshot().models.find(m => m.profileId === profileId && m.id === modelId && (!requireEnabled || m.enabled))
+    if (!profile || profile.id !== profileId || !model || (effort && !model.efforts.includes(effort))) throw new Error('Choose a model from your connected account.')
+    return { kind: 'chatgpt' as const, token: await access(profile),
+      context: getOpenAiModelMetadata(modelId)?.tidecodeDefaultContextWindowTokens ?? 4096 }
+  })
+  handle('generate-git-message', async (event, raw) => {
+    const input = raw as GitMessageRequest
+    const selection = input?.selection
+    if (closing || !input || !validId(input.id) || !validId(input.projectId) || typeof input.version !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(input.version) || typeof input.branch !== 'string' || input.branch.length > 1024 ||
+        !selection || !validId(selection.profileId) || !validId(selection.modelId) || typeof selection.effort !== 'string' || selection.effort.length > 32 ||
+        gitRuns.has(input.id) || [...gitRuns.values()].some(run => run.projectId === input.projectId))
+      throw new Error('A commit generation is already running or the request is invalid.')
+    const owner = event.sender, controller = new AbortController()
+    const cancel = () => controller.abort()
+    const navigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => { if (isMainFrame && !isInPlace) cancel() }
+    gitRuns.set(input.id, { controller, owner, profileId: selection.profileId, projectId: input.projectId })
+    owner.once('destroyed', cancel); owner.once('render-process-gone', cancel); owner.on('did-start-navigation', navigation)
+    if (owner.isDestroyed()) cancel()
+    const task = (async () => {
+      const signal = controller.signal
+      const root = await untilCancelled(rootForProject(input.projectId), signal)
+      const patch = await untilCancelled(readStagedCommitDiff(root, input.version, input.branch), signal)
+      const connection = await untilCancelled(resolveConnection(selection.profileId, selection.modelId, selection.effort, false), signal)
+      signal.throwIfAborted()
+      const message = await generateCommitMessage(input, patch, connection.context, connection.kind === 'custom', signal,
+        async (request, signal, emit) => connection.kind === 'custom'
+          ? (await import('./providers/custom/client')).streamCustomChat(connection.profile, connection.model, request, signal, emit)
+          : (await import('./providers/chatgpt/client')).streamChat(connection.token, request, signal, emit))
+      signal.throwIfAborted()
+      return { message }
+    })()
+    pendingGit.add(task)
+    try { return await task }
+    catch (error) { if (controller.signal.aborted) throw new Error('Commit message generation cancelled.'); throw error }
+    finally {
+      pendingGit.delete(task)
+      gitRuns.delete(input.id)
+      owner.removeListener('destroyed', cancel); owner.removeListener('render-process-gone', cancel); owner.removeListener('did-start-navigation', navigation)
+    }
+  })
+  handle('cancel-git-message', async (event, id) => {
+    const run = typeof id === 'string' ? gitRuns.get(id) : undefined
+    if (run?.owner === event.sender) run.controller.abort()
+  })
   handle('start', async (event, input) => {
     const start = input as ChatStartRequest
     if (!start || !validId(start.id) || !validId(start.threadId) || !validId(start.projectId) || !validId(start.profileId) || !validId(start.model) || typeof start.title !== 'string' || !start.title.trim() || start.title.length > 500 || typeof start.text !== 'string' || !start.text.trim() || start.text.length > 2_000_000 || (start.effort !== undefined && typeof start.effort !== 'string') || runs.has(start.id) || [...runs.values()].some(run => run.threadId === start.threadId)) throw new Error('Invalid chat request.')
@@ -248,19 +311,7 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     function cleanup() {
       runs.delete(start.id); owner.removeListener('destroyed', cancel); owner.removeListener('render-process-gone',cancel); owner.removeListener('did-start-navigation',navigation)
     }
-    const getConnection = () => exclusive(async () => {
-      await load()
-      const customProfile = custom().find(profile => profile.id === start.profileId)
-      if (customProfile) {
-        const model = customProfile.models.find(item => item.id === start.model && item.enabled)
-        if (!model || (start.effort && !publicModel(customProfile, model).efforts.includes(start.effort))) throw new Error('Choose a supported custom model and reasoning setting.')
-        return { kind: 'custom' as const, profile: customProfile, model }
-      }
-      const profile = active()
-      const model = snapshot().models.find(m => m.profileId === start.profileId && m.id === start.model && m.enabled)
-      if (!profile || profile.id !== start.profileId || !model || (start.effort && !model.efforts.includes(start.effort))) throw new Error('Choose a model from your connected account.')
-      return { kind: 'chatgpt' as const, token: await access(profile) }
-    })
+    const getConnection = () => resolveConnection(start.profileId, start.model, start.effort, true)
     let connectionBeforeReplacement: Awaited<ReturnType<typeof getConnection>> | undefined
     let canonicalText = start.text
     const prepare = (async () => {
@@ -332,5 +383,5 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     run.withdrawEmpty = withdrawEmpty !== false
     run.controller.abort()
   })
-  return async () => { closing = true; for (const refresh of customRefreshes.values()) refresh.controller.abort(); pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingStarts]); await Promise.allSettled([...pendingRuns]) }
+  return async () => { closing = true; for (const refresh of customRefreshes.values()) refresh.controller.abort(); pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingStarts]); await Promise.allSettled([...pendingRuns]); await Promise.allSettled([...pendingGit]) }
 }

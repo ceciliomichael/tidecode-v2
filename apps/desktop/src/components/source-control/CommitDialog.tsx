@@ -5,6 +5,7 @@ import { Dialog } from '../ui/components/dialog/Dialog'
 import { Input, Textarea } from '../ui/components/input/Input'
 import type { GitCommitStep } from '../../shared/projectGit'
 import styles from './CommitDialog.module.css'
+import compactField from '../../shared/CompactField.module.css'
 
 const nextSteps = [
   { id: 'commit', label: 'Commit', Icon: GitCommitHorizontal },
@@ -17,21 +18,24 @@ interface Props {
   canPush: boolean
   canOpenPullRequest: boolean
   busy: boolean
+  canGenerate: boolean
+  generating: boolean
+  onStop: () => void
   notice: string
   message: string
   onClose: () => void
   onCommit: (step: GitCommitStep, message: string, branch: string) => void
 }
 
-export function CommitDialog({ fileCount, message, canPush, canOpenPullRequest, busy, notice, onClose, onCommit }: Props) {
+export function CommitDialog({ fileCount, message, canPush, canOpenPullRequest, busy, canGenerate, generating, onStop, notice, onClose, onCommit }: Props) {
   const id = useId()
   const [branch, setBranch] = useState('')
   const [draft, setDraft] = useState(message)
   const [step, setStep] = useState<GitCommitStep>('commit')
-  const canSubmit = fileCount > 0 && !!draft.trim() && !busy &&
+  const canSubmit = fileCount > 0 && (!!draft.trim() || canGenerate) && !busy &&
     (step === 'commit' || (canPush && (step !== 'pull-request' || canOpenPullRequest)))
   const submit = nextSteps.find(option => option.id === step)!.label
-  return <Dialog open onOpenChange={open => { if (!open) onClose() }} size="lg" title="Commit your changes">
+  return <Dialog open busy={busy} onOpenChange={open => { if (!open) onClose() }} size="md" className={styles.advancedDialog} title="Commit your changes">
     <form className={styles.form} onSubmit={event => {
       event.preventDefault()
       if (canSubmit) onCommit(step, draft, branch.trim())
@@ -39,9 +43,9 @@ export function CommitDialog({ fileCount, message, canPush, canOpenPullRequest, 
       <div className={styles.branchRow}>
         <label htmlFor={id + '-branch'}>Branch override</label>
         <div>
-          <Input id={id + '-branch'} variant="outline" className={styles.commitField} leadingIcon={<GitBranch size={14} />}
-            value={branch} onValueChange={setBranch} placeholder="Optional branch name" aria-describedby={id + '-branch-help'} />
-          <p id={id + '-branch-help'}>Leave blank to use the current branch, or name a new branch to create before committing.</p>
+          <Input id={id + '-branch'} variant="outline" className={styles.commitField + ' ' + compactField.field} leadingIcon={<GitBranch size={14} />}
+            value={branch} disabled={busy} onValueChange={setBranch} placeholder="Optional branch name" aria-describedby={id + '-branch-help'} />
+          <p id={id + '-branch-help'}>Leave blank for the current branch, or enter a new branch name.</p>
         </div>
       </div>
       <div className={styles.summary}>
@@ -50,8 +54,8 @@ export function CommitDialog({ fileCount, message, canPush, canOpenPullRequest, 
       </div>
       <div className={styles.messageRow}>
         <label htmlFor={id + '-message'}>Commit message</label>
-        <Textarea id={id + '-message'} variant="outline" className={styles.commitField} rows={3} value={draft} onValueChange={setDraft}
-          placeholder="Enter a commit message" />
+        <Textarea id={id + '-message'} variant="outline" className={styles.commitField + ' ' + compactField.multiline} rows={3} value={draft} disabled={busy} onValueChange={setDraft}
+          placeholder={canGenerate ? "Leave blank to generate a commit message" : "Enter a commit message"} />
       </div>
       <fieldset className={styles.steps}>
         <legend>Next steps</legend>
@@ -59,12 +63,13 @@ export function CommitDialog({ fileCount, message, canPush, canOpenPullRequest, 
           {nextSteps.map(({ id: option, label, Icon }) => <label key={option} className={styles.option}>
             <input type="radio" name={id + '-step'} checked={step === option} disabled={busy ||
               (option !== 'commit' && (!canPush || (option === 'pull-request' && !canOpenPullRequest)))} onChange={() => setStep(option)} />
-            <Icon size={16} aria-hidden="true" /> {label}
+            <Icon size={14} aria-hidden="true" /> {label}
           </label>)}
         </div>
       </fieldset>
-      {notice && <p role="status">{notice}</p>}
-      <Button type="submit" variant="primary" className={styles.submit} disabled={!canSubmit}>{submit}</Button>
+      <p role="status" className={styles.notice}>{notice}</p>
+      {generating ? <Button type="button" variant="primary" className={styles.submit} onClick={onStop}>Stop</Button>
+        : <Button type="submit" variant="primary" className={styles.submit} disabled={!canSubmit}>{submit}</Button>}
     </form>
   </Dialog>
 }

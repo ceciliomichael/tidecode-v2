@@ -5,6 +5,10 @@ export function formatReasoningEffort(effort: string): string {
 }
 export interface AiModelSelection { model: string; effort: string }
 export interface AiTaskModelSelection { profileId: string; modelId: string; effort: string }
+export const gitTaskContextLimit = 32_768
+export interface GitMessageRequest {
+  id: string; projectId: string; version: string; branch: string; selection: AiTaskModelSelection
+}
 export const approvalModes = ['Manual', 'Approve for me', 'Full access'] as const
 export type ApprovalMode = typeof approvalModes[number]
 export interface AiModel {
@@ -17,7 +21,7 @@ export const aiModelKey = (model: Pick<AiModel,'id'|'profileId'|'providerKind'>)
 export interface AiProfile { id: string; label: string; email?: string; connected: boolean; planEnabled: boolean }
 export interface AiProviderState { profiles: AiProfile[]; activeId?: string; models: AiModel[]; customProviders?: CustomProvider[] }
 export interface AiTextMessage { role: 'user' | 'assistant'; content: string }
-export interface AiRunRequest { id: string; profileId: string; model: string; effort?: string; messages: AiTextMessage[] }
+export interface AiRunRequest { id: string; profileId: string; model: string; effort?: string; messages: AiTextMessage[]; system?: string; task?: true }
 export type AiRunEvent = { id: string; type: 'text' | 'reasoning'; delta: string }
   | { id: string; type: 'completed'; usage?: { inputTokens: number; outputTokens: number } }
   | { id: string; type: 'cancelled' }
@@ -37,6 +41,8 @@ export interface AiBridge {
   removeCustomProvider(id: string): Promise<AiResult<AiProviderState>>
   refreshCustomProvider(id: string): Promise<AiResult<AiProviderState>>
   manageUsage(): Promise<AiResult<void>>
+  generateGitMessage(request: GitMessageRequest): Promise<AiResult<{ message: string }>>
+  cancelGitMessage(id: string): Promise<AiResult<void>>
   start(request: import('./chatHistory').ChatStartRequest): Promise<AiResult<{ text: string }>>
   cancel(id: string, withdrawEmpty?: boolean): Promise<AiResult<void>>
   onRunEvent(receive: (event: AiRunEvent) => void): () => void

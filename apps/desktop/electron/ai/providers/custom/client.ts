@@ -78,8 +78,10 @@ export async function streamCustomChat(profile: CustomProfile, model: CustomMode
   try {
     const response = streamText({
       model: provider.chatModel(request.model), messages: request.messages, maxRetries: 0,
+      ...(request.system ? { system: request.system } : {}),
+      ...(request.task ? { maxOutputTokens: 1024 } : {}),
       abortSignal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
-      experimental_transform: smoothStream({ delayInMs: 16, chunking: 'word' }),
+      ...(request.task ? { onError: () => undefined } : { experimental_transform: smoothStream({ delayInMs: 16, chunking: 'word' }) }),
     })
     let finished = false
     for await (const part of response.fullStream) {
@@ -89,7 +91,7 @@ export async function streamCustomChat(profile: CustomProfile, model: CustomMode
       else if (part.type === 'reasoning-delta' && part.text) emit({ id: request.id, type: 'reasoning', delta: part.text })
       else if (part.type === 'error') throw new Error('Custom provider request failed.')
       else if (part.type === 'finish') {
-        if (part.finishReason === 'error') throw new Error('Custom provider request failed.')
+        if (part.finishReason === 'error' || (request.task && part.finishReason !== 'stop')) throw new Error('Custom provider response did not complete.')
         finished = true
       }
     }

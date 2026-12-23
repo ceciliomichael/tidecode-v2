@@ -14,6 +14,7 @@ import { useTerminalDecks } from '../../hooks/useTerminalDecks'
 import type { UpdateProjectTabs } from '../../hooks/useWorkspaceState'
 import { projectAbsolutePath, type DirectoryListing, type WorkspaceProject, type WorkspaceResult } from '../../shared/projectWorkspace'
 import { rasterMediaType, sourcePreviewType, type ProjectImage } from '../../shared/projectPreview'
+import type { AiTaskModelSelection } from '../../shared/ai'
 import type { ProjectTabs, WorkspaceLayout } from '../../shared/workspaceState'
 import { ActivityBar } from '../ui/components/activity-bar/ActivityBar'
 import { EditorTabs } from '../ui/components/editor-tabs/EditorTabs'
@@ -141,6 +142,7 @@ function insertCreationRow(nodes: FileExplorerNode[], draft?: { parent: string; 
 
 interface EditorWorkspaceProps {
   project?: WorkspaceProject
+  gitTaskModel: AiTaskModelSelection | null
   hasProjects: boolean
   onProjects: () => void
   onAddProject: () => void
@@ -194,7 +196,7 @@ function EditorDocumentStatus({ filename, editor, retained }: {
 }
 
 export function EditorWorkspace({
-  project, hasProjects, onProjects, onAddProject, enabled, wordWrap, covered, onNewChat, onSettings, onHistory,
+  project, gitTaskModel, hasProjects, onProjects, onAddProject, enabled, wordWrap, covered, onNewChat, onSettings, onHistory,
   children, renderHeader, chatViewActions, chatTool, chatSourceOpen, onOpenChatSourcePanel, onCloseChatSourceTab, onOpenChatDiffPanel, onCloseChatDiffPanel,
   layout, onLayoutChange, projectTabs, onChangeProjectTabs,
 }: EditorWorkspaceProps) {
@@ -823,7 +825,7 @@ export function EditorWorkspace({
             <WorkspaceSearchPanel projectId={openProjectId} onOpen={openSearchMatch} onReplace={applyProjectReplace} />
           </SidebarTab>
           <SidebarTab active={section === 'source-control'}>
-            <SourceControlPanel projectId={openProjectId ?? undefined} reader={gitReader} quietInitialRead
+            <SourceControlPanel projectId={openProjectId ?? undefined} gitTaskModel={gitTaskModel} reader={gitReader} quietInitialRead
               hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff}
               onBranchRead={acceptBranch} />
           </SidebarTab>
@@ -930,7 +932,7 @@ export function EditorWorkspace({
           previewTarget={workspaceLayout} previewProperty="--chat-side-preview-width"
           onResize={width => setChatSideWidth(Math.round(width))} />
         <div className={styles.chatSidePane} ref={chatSideRef} id={chatSideId} hidden={!chatSideOpen}>
-          <ChatWorkspacePanel tool={!enabled ? chatTool : null} sourceOpen={retainedSource.some(entry => entry.key === sourceKey)} sourceState={sourceState} projectId={diffProjectId ?? undefined}
+          <ChatWorkspacePanel gitTaskModel={gitTaskModel} tool={!enabled ? chatTool : null} sourceOpen={retainedSource.some(entry => entry.key === sourceKey)} sourceState={sourceState} projectId={diffProjectId ?? undefined}
             hasDraft={hasGitDraft} onFilesChanged={refreshAfterGit} onOpenDiff={openGitDiff} reader={gitReader}
             tabs={!enabled && chatSideOpen && <div className={styles.editorHeader + ' ' + styles.chatDiffTabs}>
               <EditorTabs tabs={[...(chatSourceOpen ? [{ id: 'chat-source-control', label: 'Source Control', accessibleLabel: 'Source Control tab', tooltip: 'Source Control', icon: <GitBranch size={14} aria-hidden="true" /> }] : []), ...diffTabItems]}

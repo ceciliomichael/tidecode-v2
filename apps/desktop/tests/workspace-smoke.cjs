@@ -201,6 +201,9 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
   return result
 })
 app.whenReady().then(async () => {
+  const gitCommitSmoke = process.argv.includes('--ai-commit-only')
+  const gitRequests = []
+  let gitTaskMode = 'normal', releaseGitTask
   const editingSmoke = process.argv.includes('--chat-edit-smoke-only')
   const customProviderDesignSmoke = process.argv.includes('--custom-provider-design-only')
   const customProviderIntegrationSmoke = process.argv.includes('--custom-provider-integration-only')
@@ -239,6 +242,11 @@ app.whenReady().then(async () => {
         assert.equal(body.model,'fixture/model')
         assert.equal(body.stream,true)
         assert.ok(Array.isArray(body.messages))
+        if (gitCommitSmoke && JSON.stringify(body.messages).includes('Staged Git diff:')) {
+          gitRequests.push({provider:'custom',body})
+          const chunk = (delta,finish_reason=null) => ({id:'git-fixture',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})
+          return new Response([chunk({role:'assistant',content:'feat: update staged fixture\n\n- Record staged fixture changes'}),chunk({},'stop')].map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}})
+        }
         if (remote) assert.equal(body.think,true,'Selected toggle maps to a boolean request field')
         else assert.equal(body.reasoning_effort,'high','Selected effort maps to provider wire value')
         customRequests.push({href,body})
@@ -272,6 +280,21 @@ app.whenReady().then(async () => {
       }
       if (href === 'https://api.openai.com/v1/responses') {
         const body=JSON.parse(init.body)
+        if (gitCommitSmoke && JSON.stringify(body.input).includes('Staged Git diff:')) {
+          gitRequests.push({provider:'chatgpt',body})
+          assert.equal(body.model,'gpt-6.1-sol'); assert.equal(body.reasoning.effort,'medium'); assert.ok(!body.reasoning.summary)
+          assert.equal(body.store,false); assert.equal(body.stream,true)
+          if (gitTaskMode === 'fail') return new Response(JSON.stringify({error:{message:'fixture failure'}}),{status:500,headers:{'content-type':'application/json'}})
+          if (gitTaskMode === 'hold') await new Promise((resolve,reject)=>{
+            releaseGitTask=resolve
+            const abort=()=>reject(new DOMException('Aborted','AbortError'))
+            if(init.signal?.aborted) abort()
+            else init.signal?.addEventListener('abort',abort,{once:true})
+          })
+          const reply='feat: update staged fixture\n\n- Record the staged change'
+          const events=[{type:'response.created',response:{id:'resp_git',created_at:1,model:body.model}},{type:'response.output_item.added',output_index:0,item:{type:'message',id:'msg_git',role:'assistant',status:'in_progress',content:[]}},{type:'response.output_text.delta',item_id:'msg_git',output_index:0,delta:reply},{type:'response.output_item.done',output_index:0,item:{type:'message',id:'msg_git',role:'assistant',status:'completed',content:[{type:'output_text',text:reply,annotations:[]}]}},{type:'response.completed',response:{usage:{input_tokens:12,output_tokens:8,total_tokens:20}}}]
+          return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}})
+        }
         assert.equal(body.model,editingSmoke?'gpt-6.1-sol':'gpt-6.2-astra'); assert.equal(body.reasoning.effort,editingSmoke?'medium':'xhigh'); assert.equal(body.reasoning.summary,'auto'); assert.equal(body.store,false); assert.equal(body.stream,true)
         const latest = JSON.stringify(body.input.filter(message => message.role === 'user').at(-1))
         const boundFile = JSON.stringify('@' + path.join(alpha,'src','main.ts')).slice(1,-1)
@@ -2080,6 +2103,152 @@ app.whenReady().then(async () => {
       }
       assert.ok(await js("document.querySelector('dialog[open]').getBoundingClientRect().height > 0 && [...document.querySelectorAll('dialog[open] footer button')].map(b=>b.textContent.trim()).join(',')==='Save'"),'Only Save remains in the dialog footer')
       assert.deepEqual(await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()"),setupBounds,'Configured and unconfigured dialog geometry matches')
+      if (gitCommitSmoke) {
+        await click('Close dialog')
+        await nav('General')
+        await until("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Editor View'&&b.getClientRects().length)",'General settings visible')
+        await clickText('button','Editor View')
+        await click('Back to app')
+        const repo = makeProject('AiGitFixture','base\n')
+        const git = (cwd,...args) => require('node:child_process').execFileSync('git',['-c','core.hooksPath=NUL','-c','commit.gpgsign=false','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8',windowsHide:true}).trim()
+        git(repo,'init','-b','main')
+        git(repo,'add','src/main.ts');git(repo,'commit','-m','Base')
+        const bare=path.join(temp,'ai-commit-remote.git')
+        git(temp,'init','--bare','-b','main',bare)
+        git(repo,'remote','add','origin',bare)
+        git(repo,'push','--set-upstream','origin','main')
+        const file=path.join(repo,'src/main.ts')
+        const stage = text => {writeFileSync(file,text+'\n');git(repo,'add','src/main.ts')}
+        stage('manual staged')
+        await click('Projects');await pick(repo)
+        await until(hasExplorerText('src'),'Git fixture project opens')
+        await click('Source Control')
+        const source='section[aria-label="Source Control"]'
+        const waitCommit=()=>until("Array.from(document.querySelectorAll('"+source+" button')).some(b=>b.textContent.trim()==='Commit'&&!b.disabled)",'Commit enabled')
+        // Manual commit uses the normal Git path without any model call.
+        await until("!!document.querySelector('"+source+" [aria-label=\\\"Commit message\\\"]')",'Commit field painted')
+        await type('Commit message','Manual checkpoint')
+        await waitCommit()
+        await clickText(source+' button','Commit')
+        await until("document.querySelector('"+source+"').textContent.includes('Committed staged changes locally')",'Manual commit success')
+        assert.equal(git(repo,'log','-1','--format=%s'),'Manual checkpoint')
+        assert.equal(gitRequests.length,0)
+        // Stage one version and keep distinct unstaged and untracked data.
+        stage('STAGED_ONLY_FIXTURE')
+        writeFileSync(file,'UNSTAGED_ONLY_FIXTURE\n')
+        writeFileSync(path.join(repo,'secret.txt'),'UNTRACKED_ONLY_FIXTURE\n')
+        await click('Refresh source control');await waitCommit()
+        assert.ok(await js("document.querySelector('[aria-label=\\\"Commit message\\\"]').value===''"))
+        await clickText(source+' button','Commit')
+        await until("document.querySelector('"+source+"').textContent.includes('Committed staged changes locally')",'Generated commit success')
+        assert.equal(git(repo,'log','-1','--format=%s'),'feat: update staged fixture')
+        assert.equal(git(repo,'show','HEAD:src/main.ts'),'STAGED_ONLY_FIXTURE')
+        assert.equal(readFileSync(file,'utf8'),'UNSTAGED_ONLY_FIXTURE\n')
+        assert.equal(gitRequests.length,1)
+        const payload=JSON.stringify(gitRequests[0].body)
+        assert.ok(payload.includes('STAGED_ONLY_FIXTURE')&&!payload.includes('UNSTAGED_ONLY_FIXTURE')&&!payload.includes('UNTRACKED_ONLY_FIXTURE')&&payload.includes('untrusted data'))
+        assert.deepEqual((await js('window.tidecodeChatHistory.list()')).value,[],'Task inference does not create conversation history')
+        // Failure, cancellation and a changed index all prevent a commit.
+        stage('CANCEL_FIXTURE');await click('Refresh source control');await waitCommit()
+        let head=git(repo,'rev-parse','HEAD')
+        gitTaskMode='hold'
+        await clickText(source+' button','Commit')
+        for(let i=0;i<100&&gitRequests.length<2;i++) await wait(40)
+        assert.equal(gitRequests.length,2)
+        await clickText(source+' button','Stop')
+        await until("document.querySelector('"+source+"').textContent.includes('cancelled')",'Stop cancels task')
+        assert.equal(git(repo,'rev-parse','HEAD'),head)
+        gitTaskMode='fail'
+        await waitCommit();await clickText(source+' button','Commit')
+        await until("document.querySelector('"+source+"').textContent.includes('request failed')",'Failed generation reported')
+        assert.equal(git(repo,'rev-parse','HEAD'),head)
+        gitTaskMode='hold'
+        releaseGitTask=undefined
+        await waitCommit();await clickText(source+' button','Commit')
+        for(let i=0;i<100&&!releaseGitTask;i++) await wait(40)
+        assert.ok(releaseGitTask)
+        stage('CHANGED_DURING_GENERATION')
+        releaseGitTask()
+        await until("document.querySelector('"+source+"').textContent.includes('repository changed')",'Stale snapshot prevents commit')
+        assert.equal(git(repo,'rev-parse','HEAD'),head)
+        gitTaskMode='normal'
+        // A custom provider may be configured for this task even when not shown in the composer.
+        await click('Settings');await nav('Providers')
+        await clickText('[aria-label="Settings content"] button','Add custom provider')
+        await type('Provider name','Git fixture custom')
+        await type('Base URL','http://127.0.0.1:5555/v1')
+        await click('Model discovery');await clickText('[role=option]','Enter model IDs manually')
+        await type('Model IDs','fixture/model')
+        await clickText('dialog[open] button','Add provider')
+        await until("!document.querySelector('dialog[open]') && document.querySelector('[aria-label=\\\"Settings content\\\"]').textContent.includes('Git fixture custom')",'Custom provider connected')
+        const customId=(await js('window.tidecodeAi.state()')).value.customProviders[0].id
+        await nav('Configurations')
+        await click('Configure Git commit and pull request')
+        await js("document.querySelector('dialog[open] button[aria-label=Model]').click()")
+        await until("!!document.querySelector('dialog[open] [role=listbox][aria-label=Model]')",'Custom task picker opens')
+        await type('Search models','Git fixture custom')
+        await clickText('[role=option]','fixture/model')
+        await clickText('dialog[open] button','Save')
+        await until("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).gitTaskModel.profileId==="+JSON.stringify(customId),'Custom configuration saved')
+        await click('Back to app')
+        await click('Refresh source control');await waitCommit()
+        await click('Commit actions')
+        await until("document.querySelector('[role=menu][aria-label=\\\"Commit actions\\\"]')?.matches(':popover-open')",'Compact commit split menu opens')
+        assert.ok(await js("(()=>{const menu=document.querySelector('[role=menu][aria-label=\\\"Commit actions\\\"]');return menu.getBoundingClientRect().width<190&&Array.from(menu.querySelectorAll('[role=menuitem]')).every(row=>row.getBoundingClientRect().height<=29)})()"),'Commit menu is compact')
+        await click('Commit actions')
+        await clickText(source+' button','Advanced')
+        await wait(220)
+        const geometry=await js("(()=>{const d=document.querySelector('dialog[open]');return {width:d.getBoundingClientRect().width,height:d.querySelector('button[type=submit]').getBoundingClientRect().height}})()")
+        assert.ok(Math.abs(geometry.width-520)<1&&geometry.height<=34,'Advanced is wider with compact submit: '+JSON.stringify(geometry))
+        await js("(()=>{const field=document.querySelector('dialog[open] input[placeholder=\\\"Optional branch name\\\"]');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,'task-branch');field.dispatchEvent(new Event('input',{bubbles:true}))})()")
+        // The radio buttons use labels rather than value attributes.
+        await clickText('dialog[open] label','Commit and push')
+        await clickText('dialog[open] button','Commit and push')
+        await until("!document.querySelector('dialog[open]') && document.querySelector('"+source+"').textContent.includes('Committed and pushed')",'Advanced generated commit and push')
+        assert.equal(git(repo,'branch','--show-current'),'task-branch')
+        assert.equal(git(bare,'log','-1','--format=%s','refs/heads/task-branch'),'feat: update staged fixture')
+        assert.equal(gitRequests.at(-1).provider,'custom')
+        assert.ok(!JSON.stringify(gitRequests.at(-1).body).includes('UNTRACKED_ONLY_FIXTURE'))
+        const count=gitRequests.length
+        stage('x'.repeat(5000));await click('Refresh source control');await waitCommit()
+        head=git(repo,'rev-parse','HEAD')
+        await clickText(source+' button','Commit')
+        await until("document.querySelector('"+source+"').textContent.includes('too large for the Git task context')",'Task model budget enforced before inference')
+        assert.equal(gitRequests.length,count)
+        assert.equal(git(repo,'rev-parse','HEAD'),head)
+        stage('CHAT_VIEW_STAGED_FIXTURE')
+        await click('Settings');await nav('General');await clickText('button','Chat View');await click('Back to app')
+        await click('Open side panel')
+        const chatSource='[aria-label="Source Control panel"] section[aria-label="Source Control"]'
+        await until("Array.from(document.querySelectorAll('"+chatSource+" button')).some(b=>b.textContent.trim()==='Commit'&&!b.disabled)",'Chat View commit uses saved task configuration')
+        await clickText(chatSource+' button','Commit')
+        await until("document.querySelector('"+chatSource+"').textContent.includes('Committed staged changes locally')",'Chat View generated commit success')
+        assert.equal(git(repo,'show','HEAD:src/main.ts'),'CHAT_VIEW_STAGED_FIXTURE')
+        assert.equal(gitRequests.at(-1).provider,'custom')
+        await click('Settings');await nav('General');await clickText('button','Editor View');await click('Back to app')
+        await until("!!document.querySelector('section[aria-label=\\\"Source Control\\\"] button[aria-label=\\\"Refresh source control\\\"]')",'Editor Source Control restored')
+        // Both groups need enough rows to scroll into their own sticky header region.
+        for(let i=0;i<35;i++) {
+          const staged='staged-'+i+'.txt', unstaged='unstaged-'+i+'.txt'
+          writeFileSync(path.join(repo,staged),'staged fixture')
+          writeFileSync(path.join(repo,unstaged),'unstaged fixture')
+          git(repo,'add','--',staged)
+        }
+        await click('Refresh source control')
+        await until("document.querySelector('"+source+"').textContent.includes('staged-34.txt') && document.querySelector('"+source+"').textContent.includes('unstaged-34.txt')",'Both changed-file groups loaded')
+        const sticky=await js("(()=>{const list=document.querySelector('section[aria-label=\\\"Source Control\\\"] [aria-label=\\\"Working changes\\\"] [data-workspace-edge-fade]'); const headers=[...list.querySelectorAll('button[aria-controls]')].map(b=>b.parentElement);return {count:headers.length,scrollHeight:list.scrollHeight,clientHeight:list.clientHeight,positions:headers.map(h=>getComputedStyle(h).position)}})()")
+        assert.ok(sticky.count===2&&sticky.scrollHeight>sticky.clientHeight&&sticky.positions.every(p=>p==='sticky'),JSON.stringify(sticky))
+        const stickyHeaders="(()=>{const list=document.querySelector('section[aria-label=\\\"Source Control\\\"] [aria-label=\\\"Working changes\\\"] [data-workspace-edge-fade]'); const headers=[...list.querySelectorAll('[data-git-file-header]')], starts=[...list.querySelectorAll('[data-git-section-start]')];return {list,headers,starts}})()"
+        await js("("+stickyHeaders+").list.scrollTop=100")
+        await until("(()=>{const {list,headers}="+stickyHeaders+";return Math.abs(headers[0].getBoundingClientRect().top-list.getBoundingClientRect().top)<1})()",'Staged Changes sticks during its region')
+        await js("(()=>{const {list,starts}="+stickyHeaders+";list.scrollTop+=starts[1].getBoundingClientRect().top-list.getBoundingClientRect().top-12})()")
+        await until("(()=>{const {list,headers}="+stickyHeaders+";return list.dataset.stickySection==='staged'&&Math.abs(headers[0].getBoundingClientRect().top-list.getBoundingClientRect().top)<1})()",'Staged header remains fixed just before the boundary')
+        await js("(()=>{const {list,starts}="+stickyHeaders+";list.scrollTop+=starts[1].getBoundingClientRect().top-list.getBoundingClientRect().top+5})()")
+        await until("(()=>{const {list,headers}="+stickyHeaders+";const top=list.getBoundingClientRect().top;return list.dataset.stickySection==='unstaged'&&Math.abs(headers[1].getBoundingClientRect().top-top)<1&&getComputedStyle(headers[1]).zIndex==='2'&&getComputedStyle(headers[1]).borderTopWidth==='0px'})()",'Changes replaces instantly at the section boundary, without a top border')
+        assert.deepEqual(errors,[])
+        console.log('PASS: manual and generated Git commits; staged-only payload; cancellation, provider failure, stale index, custom Advanced push, context budget, sticky section headers')
+        app.exit(0);return
+      }
       await click('Clear model')
       assert.deepEqual(await js("JSON.parse(localStorage.getItem('tidecode.app-settings.v1')).gitTaskModel"),config,'Clear stays a draft until Save')
       assert.deepEqual(await js("document.querySelector('dialog[open]').getBoundingClientRect().toJSON()"),setupBounds,'Clearing model keeps dialog geometry')

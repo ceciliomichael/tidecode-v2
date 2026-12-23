@@ -67,26 +67,41 @@
 .commitActions button { font-size: 12px; }
 .commitActions > button,
 .commitActions .split > button,
-.commitActions .split button[aria-haspopup="menu"] { box-shadow: none; }
+.commitActions .split button[aria-haspopup="menu"] { box-shadow: none; height: 28px; min-height: 28px; padding-block: 3px; padding-inline: 8px; }
 .split { display: flex; align-items: stretch; }
-.split > button:first-child { min-width: 64px; border-start-end-radius: 0; border-end-end-radius: 0; }
+.split > button:first-child { min-width: 58px; border-start-end-radius: 0; border-end-end-radius: 0; }
 .split > div button[aria-haspopup="menu"] {
   border-start-start-radius: 0;
   border-end-start-radius: 0;
   border-inline-start: 1px solid var(--commit-divider);
+  min-width: 28px;
+  width: 28px;
+  padding-inline: 0;
 }
+.commitMenu :global([role="menu"][data-ss-floating]) { min-width: 144px; --ss-menu-radius: 9px; }
+.commitMenu :global([role="menu"] > [role="presentation"]) { padding: 4px; gap: 2px; }
+.commitMenu :global([role="menuitem"]) { min-height: 28px; padding: 4px 8px; font-size: 12px; }
 .files, .historyList { flex: 1; min-height: 0; overflow: auto; }
+/* A pinned heading must not fade under the top edge mask. */
+.files { --workspace-edge-top: 0px !important; scroll-padding-block-start: var(--source-file-row-height); }
 .fileHeader, .historyHeader { display: flex; align-items: center; flex: none; gap: 4px; }
 .historyHeader { box-sizing: border-box; height: var(--source-file-row-height); }
 .fileHeader {
   --file-header-end: 12px;
-  position: relative;
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--source-surface);
   box-sizing: border-box;
   height: var(--source-file-row-height);
   padding-inline-end: calc(var(--file-header-end) + 21px);
-  border-block: 1px solid transparent;
-  border-block-end-color: var(--ss-line);
+  border-block-end: 1px solid var(--ss-line);
 }
+/* Flatten the groups into one scroll track. The current header sits above the
+   incoming header until its start crosses the viewport edge. */
+.fileSection { display: contents; }
+.files[data-sticky-section="staged"] [data-git-file-header="staged"],
+.files[data-sticky-section="unstaged"] [data-git-file-header="unstaged"] { z-index: 2; }
 .fileChevron {
   position: absolute;
   inset-block: 0;
@@ -94,9 +109,6 @@
   display: grid;
   width: 21px;
   place-items: center;
-}
-.fileSection:has(> .fileHeader > .fileHeading[aria-expanded="true"]) + .fileSection > .fileHeader {
-  border-block-start-color: var(--ss-line);
 }
 .fileHeading { align-self: stretch; padding-inline-end: 0; }
 .textAction {

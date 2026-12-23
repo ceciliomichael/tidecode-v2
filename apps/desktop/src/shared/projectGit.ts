@@ -44,7 +44,7 @@ export type GitCommitStep = 'commit' | 'push' | 'pull-request'
 
 export type GitAction =
   | { kind: 'stage' | 'unstage' | 'discard'; paths: string[]; version: string }
-  | { kind: 'commit'; message: string; branch: string; step: GitCommitStep; version: string }
+  | { kind: 'commit'; message: string; branch: string; step: GitCommitStep; version: string; expectedBranch?: string }
   | { kind: 'fetch' | 'pull' | 'push' }
 
 export interface GitActionResult {

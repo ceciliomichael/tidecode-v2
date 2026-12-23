@@ -5,6 +5,7 @@ import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import styles from './ChatWorkspacePanels.module.css'
 import type { GitDiffRequest } from '../../shared/projectGit'
+import type { AiTaskModelSelection } from '../../shared/ai'
 import type { ProjectGitReader } from '../source-control/projectGitReader'
 import { SourceControlPanel, type HistoryDiffLabel, type SourceControlViewState } from '../source-control/SourceControlPanel'
 
@@ -29,7 +30,8 @@ export function ChatWorkspacePanelActions({ active, onToggle }: {
   )
 }
 
-export function ChatWorkspacePanel({ tool, sourceOpen, sourceState, tabs, projectId, hasDraft, onFilesChanged, diffContent, onOpenDiff, reader }: {
+export function ChatWorkspacePanel({ gitTaskModel, tool, sourceOpen, sourceState, tabs, projectId, hasDraft, onFilesChanged, diffContent, onOpenDiff, reader }: {
+  gitTaskModel: AiTaskModelSelection | null
   tool: ChatWorkspaceTool | null; projectId?: string
   reader?: ProjectGitReader
   sourceOpen: boolean
@@ -46,7 +48,7 @@ export function ChatWorkspacePanel({ tool, sourceOpen, sourceState, tabs, projec
       {tabs}
       {sourceOpen && <Activity mode={tool === 'source' ? 'visible' : 'hidden'}>
         <div className={styles.content}>
-          <SourceControlPanel key={projectId ?? 'none'} projectId={projectId} viewState={sourceState} reader={reader} quietInitialRead alwaysShowChanges hasDraft={hasDraft} onFilesChanged={onFilesChanged} onOpenDiff={onOpenDiff} />
+          <SourceControlPanel key={projectId ?? 'none'} projectId={projectId} gitTaskModel={gitTaskModel} viewState={sourceState} reader={reader} quietInitialRead alwaysShowChanges hasDraft={hasDraft} onFilesChanged={onFilesChanged} onOpenDiff={onOpenDiff} />
         </div>
       </Activity>}
       {diffContent ?? (tool === 'diff' && <div className={styles.empty}>

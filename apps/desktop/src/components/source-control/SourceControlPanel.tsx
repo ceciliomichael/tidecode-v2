@@ -13,6 +13,7 @@ import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import emptyStyles from '../../shared/ScalableEmptyState.module.css'
 import { GitFileDiff } from './GitFileDiff'
 import { graphRows, laneWidth } from './sourceControlGraph'
+import type { AiTaskModelSelection } from '../../shared/ai'
 import type { GitAction, GitCommit, GitDiffRequest, GitDiscardReview, GitFile } from '../../shared/projectGit'
 import type { WorkspaceResult } from '../../shared/projectWorkspace'
 import type { ProjectGitReader } from './projectGitReader'
@@ -86,6 +87,7 @@ interface Props {
   quietInitialRead?: boolean
   alwaysShowChanges?: boolean
   projectId?: string
+  gitTaskModel?: AiTaskModelSelection | null
   hasDraft?: (paths?: readonly string[]) => boolean
   onFilesChanged?: (paths?: string[]) => void
   onBranchRead?: (id: string, name: string | null) => void
@@ -93,17 +95,44 @@ interface Props {
   onClose?: () => void
 }
 
-export function SourceControlPanel({ projectId, viewState, reader, quietInitialRead, alwaysShowChanges = false, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
+function syncStickySection(list: HTMLDivElement | null) {
+  if (!list) return
+  const starts = Array.from(list.querySelectorAll<HTMLElement>('[data-git-section-start]'))
+  const top = list.getBoundingClientRect().top
+  let active = starts[0]
+  for (const start of starts) if (start.getBoundingClientRect().top <= top + 1) active = start
+  const key = active?.dataset.gitSectionStart
+  if (key && list.dataset.stickySection !== key) list.dataset.stickySection = key
+  else if (!key) list.removeAttribute('data-sticky-section')
+}
+
+export function SourceControlPanel({ projectId, gitTaskModel, viewState, reader, quietInitialRead, alwaysShowChanges = false, hasDraft, onFilesChanged, onBranchRead, onOpenDiff, onClose }: Props) {
   const baseId = useId()
   const [changesExpanded, setChangesOpen] = useState(viewState?.changesOpen ?? true)
   const changesOpen = alwaysShowChanges || changesExpanded
   const [historyOpen, setHistoryOpen] = useState(viewState?.historyOpen ?? true)
   const [stagedOpen, setStagedOpen] = useState(viewState?.stagedOpen ?? true)
   const [unstagedOpen, setUnstagedOpen] = useState(viewState?.unstagedOpen ?? true)
-  const { snapshot, error, busy, refresh, run } = useProjectGit(projectId, onBranchRead, reader)
+  const { snapshot, error, busy: gitBusy, refresh, run } = useProjectGit(projectId, onBranchRead, reader)
   const repo = snapshot?.kind === 'repository' ? snapshot : undefined
   const [message, setMessage] = useState(viewState?.message ?? '')
   const [notice, setNotice] = useState('')
+  const [generating, setGenerating] = useState(false)
+  const generation = useRef<{ id: string; cancelled: boolean } | undefined>(undefined)
+  const hasDraftRef = useRef(hasDraft)
+  hasDraftRef.current = hasDraft
+  const busy = gitBusy || generating
+  useEffect(() => () => {
+    // Activity hides/unmounts this panel on project or view navigation.
+    // Do not finish a remote-assisted commit in a now-abandoned panel.
+    const task = generation.current
+    if (!task) return
+    task.cancelled = true
+    generation.current = undefined
+    void window.tidecodeAi?.cancelGitMessage(task.id).catch(() => undefined)
+    setGenerating(false)
+    setNotice('Commit message generation cancelled.')
+  }, [projectId])
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [preview, setPreview] = useState<GitDiffRequest>()
   const [discard, setDiscard] = useState<GitDiscardReview>()
@@ -142,6 +171,8 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
   const stagedFiles = repo?.staged ?? []
   const unstagedFiles = repo?.unstaged ?? []
   const clean = !!repo && !repo.limited && !error && !stagedFiles.length && !unstagedFiles.length
+  useLayoutEffect(() => { syncStickySection(changesList.current) },
+    [stagedFiles.length, unstagedFiles.length, stagedOpen, unstagedOpen, changesOpen, repo])
 
   function openDiff(request: GitDiffRequest, historyLabel?: HistoryDiffLabel) {
     if (onOpenDiff) onOpenDiff(request, historyLabel)
@@ -149,10 +180,10 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
   }
 
   async function execute(action: GitAction) {
-    if (busy) return
+    if (gitBusy || generation.current) return
     const affected = 'paths' in action ? action.paths : action.kind === 'commit' ? stagedFiles.map(file => file.path) : undefined
     if ((action.kind === 'pull' || action.kind === 'commit' || action.kind === 'stage' || action.kind === 'discard') &&
-        hasDraft?.(action.kind === 'pull' || (action.kind === 'commit' && action.branch) ? undefined : affected)) {
+        hasDraftRef.current?.(action.kind === 'pull' || (action.kind === 'commit' && action.branch) ? undefined : affected)) {
       setNotice('Save or resolve the open editor changes before continuing.')
       return
     }
@@ -199,8 +230,10 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
     const listId = baseId + (isStaged ? '-staged' : '-unstaged')
     const bulkLabel = isStaged ? 'Unstage all' : 'Stage all'
     if (!listed.length) return null
+    const key = isStaged ? 'staged' : 'unstaged'
     return <section className={styles.fileSection}>
-      <div className={styles.fileHeader}>
+      <div data-git-section-start={key} aria-hidden="true" />
+      <div className={styles.fileHeader} data-git-file-header={key}>
         <button type="button" className={styles.fileHeading} aria-controls={listId}
           aria-expanded={open} onClick={() => toggle(!open)}>
           <span className={styles.sectionName}>{label}</span> <span className={styles.count} data-multiple-digits={listed.length >= 10}><span>{listed.length}</span></span>
@@ -226,8 +259,45 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
   }
 
   const canCommit = !!repo && !repo.limited && stagedFiles.length > 0 && !unstagedFiles.some(file => file.status === 'U')
-  const commit = (step: import('../../shared/projectGit').GitCommitStep = 'commit', draft = message, branch = '') => {
-    if (repo && canCommit && draft.trim()) void execute({ kind: 'commit', message: draft, branch, step, version: repo.version })
+  const canGenerate = !!gitTaskModel && !!projectId && !!window.tidecodeAi
+  const messagePlaceholder = canGenerate ? 'Commit message (leave blank to generate)' : 'Commit message'
+  function stopGeneration() {
+    const task = generation.current
+    if (!task || task.cancelled) return
+    task.cancelled = true
+    setNotice('Cancelling generation.')
+    void window.tidecodeAi?.cancelGitMessage(task.id).catch(() => undefined)
+  }
+  const commit = async (step: import('../../shared/projectGit').GitCommitStep = 'commit', draft = message, branch = '') => {
+    if (!repo || !canCommit || busy || generation.current) return
+    const action = { kind: 'commit' as const, branch, step, version: repo.version }
+    if (draft.trim()) { await execute({ ...action, message: draft }); return }
+    const bridge = window.tidecodeAi
+    if (!gitTaskModel || !projectId || !bridge) { setNotice('Configure a Git model in Settings to generate commit messages.'); return }
+    if (hasDraftRef.current?.(branch ? undefined : stagedFiles.map(file => file.path))) {
+      setNotice('Save or resolve the open editor changes before continuing.')
+      return
+    }
+    const task = { id: crypto.randomUUID(), cancelled: false }
+    generation.current = task
+    setGenerating(true)
+    setNotice('Generating commit message.')
+    try {
+      const result = await bridge.generateGitMessage({ id: task.id, projectId, version: repo.version, branch: repo.branch, selection: gitTaskModel })
+      if (generation.current !== task) return
+      generation.current = undefined
+      setGenerating(false)
+      if (task.cancelled) { setNotice('Commit message generation cancelled.'); return }
+      if (!result.ok) { setNotice(result.message); void refresh(true); return }
+      // The exact reviewed index and starting branch must still match. The Git
+      // backend independently checks both again before the chosen write action.
+      await execute({ ...action, message: result.value.message, expectedBranch: repo.branch })
+    } catch {
+      if (generation.current !== task) return
+      generation.current = undefined
+      setGenerating(false)
+      setNotice(task.cancelled ? 'Commit message generation cancelled.' : 'Could not generate the commit message.')
+    }
   }
   const checking = Boolean(projectId && !snapshot && !error)
   const unavailable = error || (!projectId ? 'Choose a project to use Source Control.' :
@@ -260,11 +330,11 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
         <div id={baseId + '-changes'} className={styles.changeContent} data-attached={alwaysShowChanges || undefined} hidden={!changesOpen}>
           {repo || (quietInitialRead && checking) ? <><div className={styles.commit}>
             <Textarea variant="outline" className={commitStyles.commitField} rows={3} aria-label="Commit message"
-              placeholder="Commit message" disabled={busy} value={message} onValueChange={setMessage} />
+              placeholder={messagePlaceholder} disabled={busy} value={message} onValueChange={setMessage} />
             <div className={styles.commitActions}>
               <div className={styles.split}>
-                <Button size="sm" variant="primary" disabled={busy || !canCommit || !message.trim()} onClick={() => commit()}>Commit</Button>
-                <DropdownMenu label="Commit actions" align="end" iconOnly disabled={busy || !canCommit || !message.trim()}
+                <Button size="sm" variant="primary" disabled={!generating && (busy || !canCommit || (!message.trim() && !canGenerate))} onClick={() => generating ? stopGeneration() : void commit()}>{generating ? 'Stop' : 'Commit'}</Button>
+                <DropdownMenu label="Commit actions" align="end" iconOnly className={styles.commitMenu} disabled={busy || !canCommit || (!message.trim() && !canGenerate)}
                   triggerProps={{ size: 'sm', variant: 'primary' }}
                   triggerContent={<ChevronDown size={13} />}
                   items={[
@@ -275,7 +345,7 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
               <Button size="sm" variant="primary" disabled={busy || !canCommit} onClick={() => { setNotice(''); setAdvancedOpen(true) }}>Advanced</Button>
             </div>
           </div>
-          {repo && <div ref={changesList} onScroll={event => { if (viewState) viewState.changesTop = event.currentTarget.scrollTop }} className={styles.files} data-workspace-edge-fade data-clean={clean}>
+          {repo && <div ref={changesList} onScroll={event => { if (viewState) viewState.changesTop = event.currentTarget.scrollTop; syncStickySection(event.currentTarget) }} className={styles.files} data-workspace-edge-fade data-clean={clean}>
             {fileSection(true)}
             {fileSection(false)}
             {repo.limited && <p className={styles.clean}>This large changes list is partial. Commit and bulk actions are disabled.</p>}
@@ -348,8 +418,9 @@ export function SourceControlPanel({ projectId, viewState, reader, quietInitialR
       {preview && projectId && <GitFileDiff key={JSON.stringify(preview)} projectId={projectId} request={preview} />}
     </Dialog>
     {advancedOpen && <CommitDialog fileCount={canCommit ? stagedFiles.length : 0} message={message} busy={busy}
+      canGenerate={canGenerate} generating={generating} onStop={stopGeneration}
       canPush={!!repo?.hasRemote} canOpenPullRequest={!!repo?.canOpenPullRequest} notice={notice}
-      onClose={() => setAdvancedOpen(false)} onCommit={commit} />}
+      onClose={() => { if (!busy) setAdvancedOpen(false) }} onCommit={commit} />}
     <Dialog open={!!discard} onOpenChange={open => { if (!open) setDiscard(undefined) }} title="Discard working changes?" size="sm" role="alertdialog" hideClose
       description={discard ? 'This discards working changes in ' + discard.paths.length +
         (discard.paths.length === 1 ? ' file.' : ' files.') + ' Staged changes stay intact. Untracked files go to the Recycle Bin.' : undefined}

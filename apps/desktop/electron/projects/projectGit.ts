@@ -314,6 +314,25 @@ export async function prepareGitDiscard(root: string, input: unknown) {
   return { version: review.version, paths }
 }
 
+/** Read exactly the staged patch for the reviewed status; never read unstaged file contents. */
+export async function readStagedCommitDiff(root: string, version: string, branch: string) {
+  if (!/^[a-f0-9]{64}$/.test(version) || typeof branch !== 'string' || branch.length > 1024) fail('Invalid staged change review.')
+  const run = await requireRepository(root)
+  const inspect = async () => {
+    const head = await headOf(run)
+    const ref = await run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { readOnly: true, allowFailure: true })
+    const status = await changes(run, head)
+    if (status.version !== version || ref.text.trim() !== branch) fail('The repository changed. Review the staged changes before committing.')
+    if (status.limited || !status.staged.length || status.unstaged.some(file => file.status === 'U')) fail('Review all staged files and resolve conflicts before committing.')
+  }
+  await inspect()
+  const patch = (await run(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--submodule=short', '--'],
+    { readOnly: true, maxBuffer: 1024 * 1024 })).text
+  await inspect()
+  if (!patch.trim()) fail('No staged diff is available.')
+  return patch
+}
+
 async function push(run: Run, publish = false) {
   const info = await branchInfo(run)
   if (!safeRef(info.branch) || !info.remote) fail('Select a branch and configure a Git remote before pushing.')
@@ -385,6 +404,7 @@ export async function performGitAction(root: string, request: unknown, trash: (t
   if (typeof branch !== 'string' || (branch && !safeRef(branch)) || !['commit', 'push', 'pull-request'].includes(step)) fail('Choose a valid branch name and next step.')
   if (current.limited || !current.staged.length || current.unstaged.some(file => file.status === 'U')) fail('Review all staged files and resolve conflicts before committing.')
   const info = await branchInfo(run)
+  if (action.expectedBranch !== undefined && (typeof action.expectedBranch !== 'string' || action.expectedBranch !== info.branch)) fail('The branch changed after the commit message was generated.')
   if (step !== 'commit' && (!info.remote || (!branch && !safeRef(info.branch)))) fail('Choose a branch with a Git remote first.')
   if (step === 'pull-request' && !info.github) fail('Opening pull requests in TideCode is available for GitHub remotes.')
   if (branch && branch !== info.branch) {

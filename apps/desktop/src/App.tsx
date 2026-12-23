@@ -309,7 +309,7 @@ function AppWorkspace({ startup, ai, settings: appSettings, updateSettings: upda
       onNewChat={editorView ? undefined : () => setDialog('newChat')}
       sidebar={editorView ? null : history}
     >
-      <EditorWorkspace project={editorProject} hasProjects={hasProjects}
+      <EditorWorkspace project={editorProject} hasProjects={hasProjects} gitTaskModel={settings.gitTaskModel}
         layout={workspace.layout} onLayoutChange={updateLayout}
         projectTabs={workspace.projectTabs} onChangeProjectTabs={updateProjectTabs}
         onProjects={() => setDialog('editorProjects')} onAddProject={addProject}
