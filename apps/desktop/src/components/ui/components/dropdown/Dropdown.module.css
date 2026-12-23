@@ -97,10 +97,8 @@
   cursor: pointer;
   transition: background-color var(--ss-motion);
 }
-.option[data-active="true"]:not([aria-disabled="true"]):not(
-    [aria-selected="true"]
-  ),
-.option:hover:not([aria-disabled="true"]):not([aria-selected="true"]) {
+:is(.menu[data-navigation="keyboard"] .option[data-active="true"],
+    .menu[data-navigation="pointer"] .option:hover):not([aria-disabled="true"]):not([aria-selected="true"]) {
   background: var(--ss-hover);
 }
 .option[aria-selected="true"] {

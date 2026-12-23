@@ -5,8 +5,7 @@ import { Badge } from '../ui/components/badge/Badge'
 import { WorkspaceFileIcon } from '../layout/WorkspaceFileIcon'
 import styles from './ChatActivity.module.css'
 
-export const approvalModes = ['Manual', 'Approve for me', 'Full access'] as const
-export type ApprovalMode = typeof approvalModes[number]
+
 export interface ChatApprovalHandle { collapse: () => void }
 export interface ChatApprovalPresentation { seen: boolean; open: boolean }
 export type ApprovalDecision = 'approved' | 'denied'

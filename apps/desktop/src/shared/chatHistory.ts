@@ -13,6 +13,8 @@ export interface StoredChatMessage {
 export interface ChatStartRequest {
   id: string; threadId: string; projectId: string; title: string; profileId: string; model: string; effort?: string; text: string
   draft?: ComposerDraft
+  /** Original thread provider, supplied only after explicit transfer confirmation. */
+  switchFromProfileId?: string
   replace?: { turnId: string; expectedTailId: string }
 }
 export type ChatThreadPatch = { title: string } | { pinned: boolean } | { archived: boolean }

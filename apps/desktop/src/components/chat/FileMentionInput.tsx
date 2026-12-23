@@ -30,6 +30,7 @@ export function FileMentionInput({ field, projectId, draft, onChange, onKeyDown,
   const [dismissed, dismiss] = useState<string | null>(null)
   const [results, setResults] = useState<Results | null>(null)
   const [active, setActive] = useState(0)
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false)
   const targetCaret = useRef<number | null>(null)
   const trigger = focused && !composing && caret >= 0 ? mentionTrigger(draft, caret) : null
   const query = trigger?.query
@@ -112,6 +113,7 @@ export function FileMentionInput({ field, projectId, draft, onChange, onKeyDown,
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(queryKey); return }
       if (paths?.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault()
+        setKeyboardNavigation(true)
         setActive((index + (event.key === 'ArrowDown' ? 1 : -1) + paths.length) % paths.length)
         return
       }
@@ -159,20 +161,21 @@ export function FileMentionInput({ field, projectId, draft, onChange, onKeyDown,
       role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined}
       aria-describedby={hasMarks ? menuId + '-files' : undefined}
       aria-activedescendant={visible && paths?.length ? menuId + '-' + index : undefined}
-      onFocus={() => { setFocused(true); syncSelection() }} onBlur={() => { setFocused(false); setActive(0) }}
+      onFocus={() => { setFocused(true); syncSelection() }} onBlur={() => { setFocused(false); setActive(0); setKeyboardNavigation(false) }}
       onCompositionStart={() => setComposing(true)} onCompositionEnd={() => { setComposing(false); syncSelection() }}
       onSelect={syncSelection} onKeyDown={keyboard}
       onChange={event => {
         const { value, selectionStart } = event.currentTarget
-        setCaret(selectionStart); setActive(0); dismiss(null)
+        setCaret(selectionStart); setActive(0); setKeyboardNavigation(true); dismiss(null)
         onChange(nativeDraftEdit(draft, value, selectionStart))
       }} />
     {hasMarks && <span id={menuId + '-files'} hidden>Referenced items: {draft.mentions.map(item => (item.kind === 'directory' ? 'Folder: ' : 'File: ') + item.path).join(', ')}</span>}
     {visible && createPortal(<div ref={menu} className={styles.mentionMenu} data-mention-picker>
       <div className={styles.mentionHeading}>Files and folders</div>
-      <div id={menuId} role="listbox" aria-label="Mention project item" ref={rowList} className={styles.mentionRows}>
+      <div id={menuId} role="listbox" aria-label="Mention project item" ref={rowList} className={styles.mentionRows}
+        data-navigation={keyboardNavigation ? "keyboard" : "pointer"} onPointerMove={event => { if (event.pointerType === "mouse") setKeyboardNavigation(false) }}>
         {paths?.map((entry, i) => <div role="option" key={entry.path} id={menuId + '-' + i} aria-selected={i === index}
-          className={styles.mentionRow} onPointerMove={() => setActive(i)} onMouseDown={event => event.preventDefault()}
+          className={styles.mentionRow} onPointerMove={event => { if (event.pointerType === 'mouse') setActive(i) }} onMouseDown={event => event.preventDefault()}
           onClick={() => select(entry)} aria-label={(entry.kind === 'directory' ? 'Folder: ' : 'File: ') + entry.path}>
           {entry.kind === 'directory' ? <Folder size={14} aria-hidden="true" /> : <WorkspaceFileIcon filename={entry.path.split('/').at(-1)!} />}
           <span>{entry.path.split('/').at(-1)}</span><small>{entry.path}</small>

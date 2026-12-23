@@ -33,6 +33,7 @@ export function CommandPalette({
   className,
   ref,
   onKeyDown,
+  onPointerMove,
   ...native
 }: CommandPaletteProps) {
   const [open, setOpen] = useControllableState(
@@ -48,6 +49,7 @@ export function CommandPalette({
   const [active, setActive] = useState<{ query: string; id: string } | null>(
     null,
   );
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const mergedRef = useMergedRef(dialog, ref);
@@ -77,15 +79,16 @@ export function CommandPalette({
     } else {
       resetQuery();
       setActive(null);
+      setKeyboardNavigation(false);
     }
   }, [open, resetQuery]);
   useEffect(() => {
-    if (open && activeId !== undefined) {
+    if (open && keyboardNavigation && activeId !== undefined) {
       document
         .getElementById(id + "-option-" + encodeURIComponent(activeId))
         ?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [open, activeId, id, query]);
+  }, [open, keyboardNavigation, activeId, id, query]);
 
   function choose(item: CommandItem) {
     if (loading || item.disabled) return;
@@ -109,6 +112,10 @@ export function CommandPalette({
       size={size}
       hideClose
       className={cx(s.dialog, className)}
+      onPointerMove={(event) => {
+        onPointerMove?.(event);
+        if (event.pointerType === "mouse") setKeyboardNavigation(false);
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
         if (
@@ -123,6 +130,7 @@ export function CommandPalette({
           return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
+          setKeyboardNavigation(true);
           move(event.key === "ArrowDown" ? 1 : -1);
         } else if (event.key === "Enter") {
           event.preventDefault();
@@ -163,6 +171,7 @@ export function CommandPalette({
                 </svg>
               }
               onValueChange={(next) => {
+                setKeyboardNavigation(true);
                 setActive(null);
                 setQuery(next);
               }}
@@ -173,6 +182,7 @@ export function CommandPalette({
           groups={groups}
           listId={listId}
           activeId={activeId}
+          keyboardNavigation={keyboardNavigation}
           optionId={optionId}
           onActive={(itemId) => setActive({ query, id: itemId })}
           onSelect={choose}

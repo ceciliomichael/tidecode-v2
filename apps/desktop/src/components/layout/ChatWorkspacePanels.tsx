@@ -20,11 +20,13 @@ export function ChatWorkspacePanelActions({ active, onToggle }: {
   onToggle: () => void
 }) {
   const label = active === null ? 'Open side panel' : 'Collapse side panel'
-  return <Tooltip content={label} side="bottom">
-    <IconButton label={label} aria-expanded={active !== null} size="sm" variant="ghost" onClick={onToggle}>
-      <PanelRight size={17} />
-    </IconButton>
-  </Tooltip>
+  return (
+    <Tooltip content={label} side="bottom">
+      <IconButton label={label} aria-expanded={active !== null} size="sm" variant="ghost" onClick={onToggle}>
+        <PanelRight size={17} />
+      </IconButton>
+    </Tooltip>
+  )
 }
 
 export function ChatWorkspacePanel({ tool, sourceOpen, sourceState, tabs, projectId, hasDraft, onFilesChanged, diffContent, onOpenDiff, reader }: {

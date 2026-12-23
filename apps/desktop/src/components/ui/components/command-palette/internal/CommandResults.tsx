@@ -32,6 +32,7 @@ export function CommandResults({
   groups,
   listId,
   activeId,
+  keyboardNavigation,
   optionId,
   onActive,
   onSelect,
@@ -41,6 +42,7 @@ export function CommandResults({
   groups: ReturnType<typeof groupCommands>;
   listId: string;
   activeId: string | undefined;
+  keyboardNavigation: boolean;
   optionId: (id: string) => string;
   onActive: (id: string) => void;
   onSelect: (item: CommandItem) => void;
@@ -48,7 +50,7 @@ export function CommandResults({
   emptyContent: ReactNode;
 }) {
   return (
-    <div className={s.results} data-command-results="">
+    <div className={s.results} data-command-results="" data-navigation={keyboardNavigation ? "keyboard" : "pointer"}>
       <div id={listId} role="listbox" aria-label="Commands" aria-busy={loading}>
         {!loading &&
           groups.map(({ label, entries }) => (
@@ -87,6 +89,7 @@ export function CommandResults({
                   aria-disabled={item.disabled || undefined}
                   data-command-id={item.id}
                   data-active={item.id === activeId}
+                  data-keyboard-active={keyboardNavigation && item.id === activeId || undefined}
                   className={s.option}
                   onMouseDown={(event) => event.preventDefault()}
                   onPointerMove={(event) => {

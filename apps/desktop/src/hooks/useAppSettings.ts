@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { WorkspaceView } from '../shared/workspaceState'
+import { approvalModes, type ApprovalMode, type AiModelSelection } from '../shared/ai'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export type AppLanguage = 'en-US' | 'en-GB' | 'fil-PH'
@@ -12,6 +13,8 @@ export interface AppSettings {
   followUpBehavior: FollowUpBehavior
   editorWordWrap: boolean
   sendMessageOnEnter: boolean
+  chatModelSelection: AiModelSelection
+  chatApprovalMode: ApprovalMode
 }
 
 const STORAGE_KEY = 'tidecode.app-settings.v1'
@@ -22,11 +25,15 @@ const defaults: AppSettings = {
   followUpBehavior: 'queue',
   editorWordWrap: false,
   sendMessageOnEnter: true,
+  chatModelSelection: { model: '', effort: '' },
+  chatApprovalMode: 'Manual',
 }
 
 function loadSettings(): AppSettings {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    const selection = stored?.chatModelSelection
+    const validModel = typeof selection?.model === 'string' && selection.model.length <= 256
     return {
       workspaceView: stored?.workspaceView === 'editor' ? 'editor' : 'chat',
       appearance: ['light', 'dark', 'system'].includes(stored?.appearance) ? stored.appearance : defaults.appearance,
@@ -34,6 +41,8 @@ function loadSettings(): AppSettings {
       followUpBehavior: ['queue', 'steer'].includes(stored?.followUpBehavior) ? stored.followUpBehavior : defaults.followUpBehavior,
       editorWordWrap: stored?.editorWordWrap === true,
       sendMessageOnEnter: typeof stored?.sendMessageOnEnter === 'boolean' ? stored.sendMessageOnEnter : defaults.sendMessageOnEnter,
+      chatModelSelection: validModel ? { model: selection.model, effort: typeof selection.effort === 'string' && selection.effort.length <= 32 ? selection.effort : '' } : defaults.chatModelSelection,
+      chatApprovalMode: approvalModes.find(mode => mode === stored?.chatApprovalMode) ?? defaults.chatApprovalMode,
     }
   } catch {
     return defaults

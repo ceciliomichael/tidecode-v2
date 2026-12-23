@@ -1,0 +1,105 @@
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { smoothStream, streamText } from 'ai'
+import type { AiRunEvent, AiRunRequest } from '../../../../src/shared/ai'
+import type { CustomModel } from '../../../../src/shared/customProviders'
+import { modelId, reasoningBody, validateBaseURL, type CustomProfile } from './configuration.ts'
+
+const authHeaders = (apiKey: string): Record<string, string> => apiKey ? { Authorization: 'Bearer ' + apiKey } : {}
+const MAX_CATALOG_BYTES = 2 * 1024 * 1024
+
+export async function discoverCustomModels(baseURL: string, apiKey: string, transport = fetch, signal?: AbortSignal) {
+  const endpoint = validateBaseURL(baseURL) + '/models'
+  try {
+    const response = await transport(endpoint, { headers: authHeaders(apiKey), redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000) })
+    if (!response.ok) throw new Error('Model discovery failed. Verify the URL and API key, or enter models manually.')
+    if (!response.body) throw new Error('Model catalog response is empty.')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let bytes = 0, json = ''
+    try {
+      while (true) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        bytes += chunk.value.byteLength
+        if (bytes > MAX_CATALOG_BYTES) throw new Error('Model catalog is too large.')
+        json += decoder.decode(chunk.value, { stream: true })
+      }
+    } finally { await reader.cancel().catch(() => undefined) }
+    const body = JSON.parse(json + decoder.decode()) as { data?: unknown[] }
+    if (!Array.isArray(body.data)) throw new Error('Invalid model catalog.')
+    const models = new Map<string, { id: string; name: string }>()
+    for (const item of body.data.slice(0, 1000)) {
+      if (!item || typeof item !== 'object' || !('id' in item)) continue
+      try {
+        const id = modelId(item.id)
+        const label = 'display_name' in item && typeof item.display_name === 'string' ? item.display_name.trim().slice(0, 200) : id
+        if (!models.has(id)) models.set(id, { id, name: label || id })
+      } catch { /* Skip unsupported records rather than trusting arbitrary IDs. */ }
+    }
+    if (!models.size) throw new Error('No available models.')
+    return [...models.values()]
+  } catch {
+    throw new Error('Could not discover models. Check your endpoint and API key, or use manual model IDs.')
+  }
+}
+
+export async function streamCustomChat(profile: CustomProfile, model: CustomModel, request: AiRunRequest, signal: AbortSignal, emit: (event: AiRunEvent) => void, transport = fetch) {
+  const baseURL = validateBaseURL(profile.baseURL)
+  const mapping = reasoningBody(model.reasoning, request.effort)
+  const provider = createOpenAICompatible({
+    name: 'tidecode-custom', baseURL, ...(profile.apiKey ? { apiKey: profile.apiKey } : {}),
+    includeUsage: false,
+    transformRequestBody: body => {
+      if (!mapping) return body
+      const result = { ...body }
+      let parent: Record<string, unknown> = result
+      for (const segment of mapping.segments.slice(0, -1)) {
+        const existing = parent[segment]
+        if (existing !== undefined && (!existing || typeof existing !== 'object' || Array.isArray(existing))) throw new Error('Reasoning mapping conflicts with the request.')
+        const nested = { ...(existing as Record<string, unknown> | undefined) }
+        parent[segment] = nested
+        parent = nested
+      }
+      const leaf = mapping.segments.at(-1)!
+      if (Object.hasOwn(parent, leaf) && parent[leaf] !== undefined) throw new Error('Reasoning mapping conflicts with the request.')
+      parent[leaf] = mapping.value
+      return result
+    },
+    fetch: (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+      if (url.href !== baseURL + '/chat/completions' || init?.method !== 'POST') throw new Error('Unsupported custom provider request.')
+      const headers = new Headers(init.headers)
+      // Never forward any ChatGPT credential or ambient API key.
+      if (profile.apiKey) headers.set('Authorization', 'Bearer ' + profile.apiKey)
+      else headers.delete('Authorization')
+      return transport(url, { ...init, headers, redirect: 'error' })
+    },
+  })
+  try {
+    const response = streamText({
+      model: provider.chatModel(request.model), messages: request.messages, maxRetries: 0,
+      abortSignal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
+      experimental_transform: smoothStream({ delayInMs: 16, chunking: 'word' }),
+    })
+    let finished = false
+    for await (const part of response.fullStream) {
+      signal.throwIfAborted()
+      if (part.type === 'text-delta') emit({ id: request.id, type: 'text', delta: part.text })
+      else if (part.type === 'reasoning-start') emit({ id: request.id, type: 'reasoning', delta: '' })
+      else if (part.type === 'reasoning-delta' && part.text) emit({ id: request.id, type: 'reasoning', delta: part.text })
+      else if (part.type === 'error') throw new Error('Custom provider request failed.')
+      else if (part.type === 'finish') {
+        if (part.finishReason === 'error') throw new Error('Custom provider request failed.')
+        finished = true
+      }
+    }
+    signal.throwIfAborted()
+    if (!finished) throw new Error('Custom provider stream ended before completion.')
+    const usage = await response.totalUsage
+    if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) return { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens }
+  } catch (error) {
+    if (signal.aborted) throw signal.reason
+    // Provider errors may contain full request bodies, URLs and secrets.
+    throw new Error('Custom provider request failed. Check the model, connection and reasoning settings.')
+  }
+}

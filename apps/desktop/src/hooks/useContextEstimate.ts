@@ -6,9 +6,9 @@ import { chatContextMessages, type ContextEstimate } from '../shared/chatContext
 type Job = { key: string; messages: AiTextMessage[] }
 const empty: readonly ChatMessage[] = []
 
-export function useContextEstimate(conversationId: string | undefined, model: string, messages: readonly ChatMessage[] = empty): ContextEstimate {
+export function useContextEstimate(conversationId: string | undefined, model: string, messages: readonly ChatMessage[] = empty, rawModel = model): ContextEstimate {
   const latest = messages.at(-1)
-  const usage = latest?.live?.status === 'completed' && latest.live.model === model ? latest.live.usage : undefined
+  const usage = latest?.live?.status === 'completed' && latest.live.model === rawModel ? latest.live.usage : undefined
   const measured = usage ? usage.inputTokens + usage.outputTokens : undefined
   const key = `${conversationId ?? ''}:${model}:${latest?.live?.id ?? messages.length}`
   const context = useMemo(() => chatContextMessages(messages), [messages])

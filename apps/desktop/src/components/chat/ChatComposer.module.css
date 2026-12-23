@@ -69,7 +69,8 @@
   font: var(--ss-weight-regular) 13px/18px var(--ss-font); border-radius: var(--ss-control-radius);
   cursor: pointer;
 }
-.mentionRow[aria-selected="true"] { background: var(--ss-hover); }
+.mentionRows[data-navigation="keyboard"] .mentionRow[aria-selected="true"],
+.mentionRows[data-navigation="pointer"] .mentionRow:hover { background: var(--ss-hover); }
 .mentionRow svg { flex: none; }
 .mentionRow span, .mentionRow small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mentionRow span { flex: 1 1 auto; min-width: 0; }
@@ -191,3 +192,5 @@
 .settingsGroups h3 { font-size: 12px; color: var(--ss-muted); font-weight: var(--ss-weight-strong); margin: 3px 7px 1px; }
 .settingsGroups .settingOption { width: 100%; justify-content: flex-start; min-height: 26px; padding: 3px 7px; font-size: 14px; }
 .settingsGroups .settingOption[aria-pressed="true"] { background: var(--ss-hover); font-weight: var(--ss-weight-strong); }
+
+.toolbarSizer > span:nth-child(2) { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }

@@ -12,7 +12,7 @@ export function SettingsSidebar({ activeId, onSelect, onBack }: { activeId: stri
       <SidebarContent aria-label="Settings navigation">
         <div className={styles.navigationTitle}><Settings2 size={16} /> Settings</div>
         {settingsPages.map((page) => (
-          <SidebarItem key={page.id} active={activeId === page.id} description={page.description} onClick={() => onSelect(page.id)}>
+          <SidebarItem key={page.id} className={styles.navigationItem} active={activeId === page.id} description={page.description} onClick={() => onSelect(page.id)}>
             {page.label}
           </SidebarItem>
         ))}

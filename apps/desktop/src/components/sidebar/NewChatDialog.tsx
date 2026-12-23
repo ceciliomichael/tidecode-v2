@@ -34,7 +34,6 @@ export function NewChatDialog({
   const [page, setPage] = useState<Page>(initialPage)
   const [query, setQuery] = useState('')
   const [archived, setArchived] = useState(false)
-  const [historyKeyboard, setHistoryKeyboard] = useState(false)
   const choosingProject = page === 'projects'
   const showingHistory = page === 'history'
   const target = projects.find(project => project.id === projectId)
@@ -191,11 +190,6 @@ export function NewChatDialog({
       items={showingHistory ? historyItems : choosingProject ? projectItems : items}
       emptyContent={choosingProject ? 'No matching projects.' : 'No matching commands or threads.'}
       filter={showingHistory ? 'external' : 'substring'}
-      data-history-keyboard={showingHistory && historyKeyboard || undefined}
-      onKeyDown={showingHistory ? event => {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') setHistoryKeyboard(true)
-      } : undefined}
-      onPointerMove={showingHistory ? () => setHistoryKeyboard(false) : undefined}
       closeOnSelect={false}
       className={[
         styles.palette,

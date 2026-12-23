@@ -4,6 +4,7 @@ import { Select } from '../../ui/components/select/Select'
 import { Tabs } from '../../ui/components/tabs/Tabs'
 import { SettingsPanel, SettingsRow, SettingsSection } from '../shared/SettingsPanel'
 import styles from './GeneralSettingsPanel.module.css'
+import settingsFields from '../shared/SettingsForm.module.css'
 
 export interface SettingsPageProps {
   settings: AppSettings
@@ -41,7 +42,7 @@ export function GeneralSettingsPanel({ settings, onUpdate }: SettingsPageProps) 
       </SettingsSection>
       <SettingsSection title="Preferences">
         <SettingsRow title="Language" description="Set the interface language used for date and time labels across the app.">
-          <Select className={styles.language} label="Language" variant="outline" options={languages} value={settings.language}
+          <Select className={styles.language + ' ' + settingsFields.select} label="Language" variant="outline" options={languages} value={settings.language}
             onValueChange={(value) => onUpdate({ language: value as AppLanguage })} />
         </SettingsRow>
         <SettingsRow title="Follow-up behavior" description="Queue waits for the full turn. Steer sends after the next successful tool call, or when the turn ends. This preference will apply when the agent runtime is connected.">

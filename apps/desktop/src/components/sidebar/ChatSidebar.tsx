@@ -10,6 +10,7 @@ import { ALL_PROJECTS, ARCHIVED_PROJECT, type ChatProject, type Conversation } f
 import type { AppLanguage } from '../../hooks/useAppSettings'
 import { ThreadItem } from './ThreadItem'
 import styles from './ChatSidebar.module.css'
+import compactField from '../../shared/CompactField.module.css'
 
 export interface ThreadListProps {
   conversations: Conversation[]
@@ -95,7 +96,7 @@ export function ChatSidebar({
           value={query}
           onValueChange={onQueryChange}
           variant="outline"
-          className={styles.search}
+          className={compactField.field}
         />
         <div className={styles.projectRow}>
           <DropdownMenu

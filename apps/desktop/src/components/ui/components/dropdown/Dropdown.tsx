@@ -92,10 +92,12 @@ export function Dropdown({
       : options.findIndex((o) => !o.disabled);
   }
   const [active, setActive] = useState(() => selectedIndex());
-  function show(last = false) {
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
+  function show(last = false, keyboard = false) {
     if (disabled) return;
     const index = selectedIndex(last);
     if (index < 0) return;
+    setKeyboardNavigation(keyboard);
     setActive(index);
     setOpen(true);
   }
@@ -144,6 +146,7 @@ export function Dropdown({
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
+    setKeyboardNavigation(true);
     const step = e.key === "ArrowUp" || e.key === "End" ? -1 : 1;
     let index =
       e.key === "Home" ? -1 : e.key === "End" ? options.length : active;
@@ -172,7 +175,7 @@ export function Dropdown({
         disabled={disabled}
         onClick={(event) => {
           onClick?.(event);
-          if (!event.defaultPrevented) open ? setOpen(false) : show();
+          if (!event.defaultPrevented) open ? setOpen(false) : show(false, event.detail === 0);
         }}
         onKeyDown={(e) => {
           onKeyDown?.(e);
@@ -185,7 +188,7 @@ export function Dropdown({
           }
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
-            show(e.key === "ArrowUp");
+            show(e.key === "ArrowUp", true);
           }
         }}
       >
@@ -217,6 +220,8 @@ export function Dropdown({
           tabIndex={-1}
           aria-activedescendant={active >= 0 ? id + "-" + active : undefined}
           onKeyDown={key}
+          data-navigation={keyboardNavigation ? "keyboard" : "pointer"}
+          onPointerMove={(event) => { if (event.pointerType === "mouse") setKeyboardNavigation(false); }}
           className={s.menu}
         >
           <div className={s.scroll} role="presentation">

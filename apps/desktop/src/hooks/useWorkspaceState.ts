@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ProjectWorkspaceBridge, WorkspaceProject } from '../shared/projectWorkspace'
 import {
   defaultWorkspaceState, maxWorkspaceProjects,
-  type ProjectTabs, type WorkspaceLayout, type WorkspaceState, type WorkspaceView,
+  type ProjectTabs, type EditorChatTabSnapshot, type WorkspaceLayout, type WorkspaceState, type WorkspaceView,
 } from '../shared/workspaceState'
 
 interface WorkspaceStartup {
@@ -62,17 +62,21 @@ export function useWorkspaceState(initial: WorkspaceState | null, legacyView: Wo
   return { workspace, setView, updateLayout, updateProjectTabs }
 }
 
-export function useSaveWorkspace(workspace: WorkspaceState, currentProjectId: string | null) {
+export function useSaveWorkspace(workspace: WorkspaceState, currentProjectId: string | null, activeChatId: string | null | undefined, editorChatTabs: EditorChatTabSnapshot[] | undefined) {
   const bridge = window.tidecodeProjects
   const { view, layout, projectTabs } = workspace
-  const previous = useRef({ view, layout, projectTabs, projectId: currentProjectId })
+  const previous = useRef({ view, layout, projectTabs, projectId: currentProjectId, activeChatId: workspace.activeChatId ?? null, editorChatTabs: workspace.editorChatTabs })
   useLayoutEffect(() => {
     const last = previous.current
-    if (last.view === view && last.layout === layout && last.projectTabs === projectTabs && last.projectId === currentProjectId) return
-    const next = { view, layout, projectTabs, projectId: currentProjectId }
+    // History metadata is asynchronous. Do not erase the saved selection before it is loaded.
+    const selectedChat = activeChatId === undefined ? last.activeChatId : activeChatId
+    const chatTabs = editorChatTabs === undefined ? last.editorChatTabs : editorChatTabs
+    const sameChatTabs = JSON.stringify(last.editorChatTabs) === JSON.stringify(chatTabs)
+    if (last.view === view && last.layout === layout && last.projectTabs === projectTabs && last.projectId === currentProjectId && last.activeChatId === selectedChat && sameChatTabs) return
+    const next = { view, layout, projectTabs, projectId: currentProjectId, activeChatId: selectedChat, editorChatTabs: chatTabs }
     previous.current = next
     const selected = projectTabs.find(tabs => tabs.projectId === currentProjectId)
     const recent = selected ? [selected, ...projectTabs.filter(tabs => tabs !== selected)] : projectTabs
     void bridge?.saveWorkspaceState({ ...next, projectTabs: recent.slice(0, maxWorkspaceProjects) }).catch(() => undefined)
-  }, [bridge, view, layout, projectTabs, currentProjectId])
+  }, [bridge, view, layout, projectTabs, currentProjectId, activeChatId, editorChatTabs])
 }

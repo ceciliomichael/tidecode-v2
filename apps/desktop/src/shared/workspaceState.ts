@@ -18,11 +18,20 @@ export interface ProjectTabs {
   expanded?: string[]
 }
 
+/** Lightweight chat tabs: drafts store identity only, not unsent text. */
+export interface EditorChatTabSnapshot {
+  projectId: string
+  tabs: { id: string; draft: boolean }[]
+  active: string
+}
 export interface WorkspaceState {
   view: WorkspaceView
   layout: WorkspaceLayout
   projectId: string | null
   projectTabs: ProjectTabs[]
+  /** The last selected saved conversation, not a transient draft tab. */
+  activeChatId?: string | null
+  editorChatTabs?: EditorChatTabSnapshot[]
 }
 
 export const maxWorkspaceTabs = 64

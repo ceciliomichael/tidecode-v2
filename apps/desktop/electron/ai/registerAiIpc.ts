@@ -7,6 +7,8 @@ import { CredentialStore, type AccountData, type Profile } from './providers/cha
 import { authorize, OAuthError, planEnabled, refresh, revoke } from './providers/chatgpt/oauth'
 import { listModels, reconcileModels } from './providers/chatgpt/models'
 import { absoluteMentionText } from './absoluteMentionText'
+import { normalizeContextWindow, normalizeReasoning, publicModel, publicProvider, validateCustomInput, type CustomProfile } from './providers/custom/configuration'
+import { defaultCustomContextWindowTokens, defaultReasoningDraft, type CustomModel } from '../../src/shared/customProviders'
 
 const invalidRefresh = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200
@@ -38,13 +40,21 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
   let catalogProfile: string | undefined
   let pendingSignIn: AbortController | undefined
   let serial = Promise.resolve()
+  const customRefreshes = new Map<string, { controller: AbortController; promise: Promise<AiProviderState> }>()
+  let closing = false
   const runs = new Map<string, { controller: AbortController; owner: WebContents; profileId: string; threadId: string; withdrawEmpty: boolean }>()
   const pendingStarts = new Set<Promise<AiTextMessage[]>>()
   const pendingRuns = new Set<Promise<void>>()
   const active = () => data?.profiles.find(p => p.id === data?.activeId)
   async function load() { if (!data) { data = await store.load(); restoreCatalog() }; return data }
-  const snapshot = (): AiProviderState => ({ profiles: (data?.profiles ?? []).filter(p => p.subject || p.tokens).map(p => ({ id: p.id, label: p.label, email: p.email, connected: !!p.tokens, planEnabled: planEnabled(p.tokens) })), activeId: data?.activeId,
-    models: catalogProfile === data?.activeId ? catalog.map(model => ({ ...model, enabled: active()?.enabledModels?.includes(model.id) ?? true })) : [] })
+  const custom = () => data?.customProviders ?? []
+  const snapshot = (): AiProviderState => ({
+    profiles: (data?.profiles ?? []).filter(p => p.subject || p.tokens).map(p => ({ id: p.id, label: p.label, email: p.email, connected: !!p.tokens, planEnabled: planEnabled(p.tokens) })),
+    activeId: data?.activeId,
+    customProviders: custom().map(publicProvider),
+    models: [...(catalogProfile && catalogProfile === data?.activeId ? catalog.map(model => ({ ...model, profileId: catalogProfile, enabled: active()?.enabledModels?.includes(model.id) ?? true })) : []),
+      ...custom().flatMap(profile => profile.models.map(model => publicModel(profile, model)))],
+  })
   // Serialize every credential-changing operation, including refresh rotation.
   function exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const perform = () => store.withLock(async () => {
@@ -55,7 +65,13 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     const next = serial.then(perform, perform); serial = next.then(() => undefined, () => undefined); return next
   }
   async function persist() { if (data) await store.save(data) }
-  function stopRuns() { for (const run of runs.values()) run.controller.abort() }
+  async function persistCustom(profiles: CustomProfile[]) {
+    const current = await load()
+    const next = { ...current, customProviders: profiles }
+    await store.save(next)
+    data = next
+  }
+  function stopRuns(profileId?: string) { for (const run of runs.values()) if (!profileId || run.profileId === profileId) run.controller.abort() }
   function clearCatalog() { catalog = []; catalogProfile = undefined }
   function restoreCatalog() { const profile = active(); if (profile && planEnabled(profile.tokens)) { catalog = profile.cachedModels ?? []; catalogProfile = profile.id } else clearCatalog() }
   async function access(profile: Profile) {
@@ -64,7 +80,7 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     if (tokens.expiresAt <= Date.now() + 60_000 && tokens.earliestRefreshAt <= Date.now()) {
       try { profile.tokens = await refresh(profile); await persist() }
       catch (error) {
-        if (error instanceof OAuthError && invalidRefresh.has(error.code)) { delete profile.tokens; clearCatalog(); await persist(); throw new Error('Your ChatGPT session expired. Sign in again.') }
+        if (error instanceof OAuthError && invalidRefresh.has(error.code)) { delete profile.tokens; restoreCatalog(); await persist(); throw new Error('Your ChatGPT session expired. Sign in again.') }
         throw error
       }
     }
@@ -97,7 +113,7 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     const previous = db.profiles.find(p => id !== undefined ? p.id === id : !p.subject && !p.tokens)
     const profile: Profile = previous ?? { id: randomUUID(), label: `Connection ${db.profiles.length + 1}`, clientId: '' }
     if (pendingSignIn) throw new Error('Sign-in is already running.')
-    stopRuns()
+    if (data?.activeId) stopRuns(data.activeId)
     const controller = new AbortController(); pendingSignIn = controller
     const owner = event.sender, stop = () => controller.abort()
     owner.once('destroyed', stop)
@@ -115,19 +131,101 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
   handle('cancel-sign-in', async () => { pendingSignIn?.abort() })
   handle('select', async (_event, id) => exclusive(async () => {
     const db = await load(); if (!validId(id) || !db.profiles.some(p => p.id === id && (p.subject || p.tokens))) throw new Error('Unknown connection.')
-    stopRuns(); db.activeId = id; restoreCatalog(); await persist(); return snapshot()
+    if (db.activeId) stopRuns(db.activeId); db.activeId = id; restoreCatalog(); await persist(); return snapshot()
   }))
   handle('disconnect', async (_event, id) => exclusive(async () => {
     const db = await load(), profile = db.profiles.find(p => p.id === id); if (!profile) throw new Error('Unknown connection.')
-    stopRuns(); let warning = false
+    stopRuns(profile.id); let warning = false
     try { await revoke(profile) } catch { warning = true }
-    delete profile.tokens; clearCatalog(); await persist()
+    delete profile.tokens; restoreCatalog(); await persist()
     if (warning) throw new Error('Signed out locally. Remote revocation could not be confirmed; disconnect TideCode in ChatGPT Settings.')
     return snapshot()
   }))
   handle('refresh-models', async () => exclusive(async () => { await load(); return refreshCatalog() }))
-  handle('set-model-enabled', async (_event, id, enabled) => exclusive(async () => {
-    await load(); const profile = active()
+  handle('save-custom-provider', async (_event, raw) => exclusive(async () => {
+    await load()
+    const input = validateCustomInput(raw)
+    const previous = input.id ? custom().find(profile => profile.id === input.id) : undefined
+    if (input.id && !previous) throw new Error('Unknown custom provider.')
+    if (!previous && custom().length >= 32) throw new Error('Too many custom providers.')
+    if (previous && previous.baseURL !== input.baseURL) throw new Error('Add a new provider for a different endpoint so existing chats stay bound to their original connection.')
+    const apiKey = input.apiKey || (previous?.baseURL === input.baseURL ? previous.apiKey : '')
+
+    const old = new Map(previous?.models.map(model => [model.id, model]) ?? [])
+    const discovered = input.discovery === 'automatic'
+      ? await (await import('./providers/custom/client')).discoverCustomModels(input.baseURL, apiKey)
+      : input.models.map(id => ({ id, name: old.get(id)?.name ?? id }))
+    const current = new Map(discovered.map(model => [model.id, model]))
+    const ordered = previous && input.discovery === 'automatic' ? [...previous.models.filter(model => current.has(model.id)).map(model => current.get(model.id)!), ...discovered.filter(model => !old.has(model.id))] : discovered
+    const models: CustomModel[] = ordered.map(model => ({ ...model, enabled: old.get(model.id)?.enabled ?? false,
+      contextWindowTokens: old.get(model.id)?.contextWindowTokens ?? defaultCustomContextWindowTokens, reasoning: old.get(model.id)?.reasoning ?? defaultReasoningDraft }))
+    const profile: CustomProfile = { id: previous?.id ?? randomUUID(), name: input.name, baseURL: input.baseURL, apiKey, discovery: input.discovery, models }
+    await persistCustom(previous ? custom().map(item => item.id === previous.id ? profile : item) : [...custom(), profile])
+    return snapshot()
+  }))
+  // Network discovery never holds the credential lock: cached models remain
+  // usable and unrelated sends/settings can proceed even if a provider is slow.
+  handle('refresh-custom-provider', async (_event, id) => {
+    if (!validId(id) || closing) throw new Error('Unknown custom provider.')
+    const pending = customRefreshes.get(id)
+    if (pending) return pending.promise
+    const controller = new AbortController()
+    const promise = (async () => {
+      const source = await exclusive(async () => {
+        await load()
+        const profile = custom().find(item => item.id === id)
+        if (!profile || profile.discovery !== 'automatic') throw new Error('Automatic model discovery is not enabled.')
+        return { baseURL: profile.baseURL, apiKey: profile.apiKey }
+      })
+      const discovered = await (await import('./providers/custom/client')).discoverCustomModels(source.baseURL, source.apiKey, fetch, controller.signal)
+      return exclusive(async () => {
+        // Merge with the latest persisted settings; a concurrent edit, removal,
+        // toggle, or reasoning configuration may have happened during discovery.
+        const profile = custom().find(item => item.id === id)
+        if (closing || controller.signal.aborted || !profile || profile.discovery !== 'automatic' ||
+            profile.baseURL !== source.baseURL || profile.apiKey !== source.apiKey) return snapshot()
+        const old = new Map(profile.models.map(model => [model.id, model]))
+        const current = new Map(discovered.map(model => [model.id, model]))
+        const ordered = [...profile.models.filter(model => current.has(model.id)).map(model => current.get(model.id)!), ...discovered.filter(model => !old.has(model.id))]
+        if (ordered.length === profile.models.length && ordered.every((model, index) => model.id === profile.models[index].id && model.name === profile.models[index].name)) return snapshot()
+        const models = ordered.map(model => ({ ...model, enabled: old.get(model.id)?.enabled ?? false, contextWindowTokens: old.get(model.id)?.contextWindowTokens ?? defaultCustomContextWindowTokens, reasoning: old.get(model.id)?.reasoning ?? defaultReasoningDraft }))
+        await persistCustom(custom().map(item => item.id === profile.id ? { ...item, models } : item))
+        return snapshot()
+      })
+    })()
+    customRefreshes.set(id, { controller, promise })
+    try { return await promise } finally { if (customRefreshes.get(id)?.promise === promise) customRefreshes.delete(id) }
+  })
+  handle('update-custom-model', async (_event, profileId, id, reasoning, contextWindow) => exclusive(async () => {
+    await load()
+    const profile = custom().find(item => item.id === profileId)
+    if (!profile?.models.some(model => model.id === id)) throw new Error('Unknown custom model.')
+    const normalized = normalizeReasoning(reasoning)
+    const contextWindowTokens = normalizeContextWindow(contextWindow)
+    await persistCustom(custom().map(item => item.id === profileId ? {
+      ...item, models: item.models.map(model => model.id === id ? { ...model, reasoning: normalized, contextWindowTokens } : model),
+    } : item))
+    return snapshot()
+  }))
+  handle('remove-custom-provider', async (_event, id) => exclusive(async () => {
+    await load()
+    if (!custom().some(profile => profile.id === id)) throw new Error('Unknown custom provider.')
+    await persistCustom(custom().filter(profile => profile.id !== id))
+    if (typeof id === 'string') customRefreshes.get(id)?.controller.abort()
+    for (const run of runs.values()) if (run.profileId === id) run.controller.abort()
+    return snapshot()
+  }))
+  handle('set-model-enabled', async (_event, id, enabled, profileId) => exclusive(async () => {
+    await load()
+    const customProfile = custom().find(profile => profile.id === profileId)
+    if (customProfile) {
+      const model = customProfile.models.find(item => item.id === id)
+      if (!model || typeof enabled !== 'boolean') throw new Error('Model is unavailable.')
+      await persistCustom(custom().map(profile => profile.id === customProfile.id ? { ...profile, models: profile.models.map(item => item.id === id ? { ...item, enabled } : item) } : profile))
+      return snapshot()
+    }
+    const profile = active()
+    if (profileId !== undefined && profileId !== profile?.id) throw new Error('Model is unavailable.')
     if (!profile || catalogProfile !== profile.id || typeof enabled !== 'boolean' || !catalog.some(m => m.id === id)) throw new Error('Model is unavailable.')
     const selected = new Set(profile.enabledModels ?? catalog.map(m => m.id))
     if (enabled) selected.add(id as string); else selected.delete(id as string)
@@ -140,6 +238,7 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     // Reserve synchronously: a Stop click can arrive while SQLite is opening,
     // and must be seen even before the user's turn has reached disk.
     const owner = event.sender, controller = new AbortController()
+    if (start.switchFromProfileId !== undefined && !validId(start.switchFromProfileId)) throw new Error('Invalid provider switch.')
     const run = { owner, controller, profileId: start.profileId, threadId: start.threadId, withdrawEmpty: false }
     runs.set(start.id, run)
     const cancel = () => controller.abort()
@@ -149,24 +248,31 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     function cleanup() {
       runs.delete(start.id); owner.removeListener('destroyed', cancel); owner.removeListener('render-process-gone',cancel); owner.removeListener('did-start-navigation',navigation)
     }
-    const getToken = () => exclusive(async () => {
-      await load(); const profile = active()
-      const model = snapshot().models.find(m => m.id === start.model && m.enabled)
+    const getConnection = () => exclusive(async () => {
+      await load()
+      const customProfile = custom().find(profile => profile.id === start.profileId)
+      if (customProfile) {
+        const model = customProfile.models.find(item => item.id === start.model && item.enabled)
+        if (!model || (start.effort && !publicModel(customProfile, model).efforts.includes(start.effort))) throw new Error('Choose a supported custom model and reasoning setting.')
+        return { kind: 'custom' as const, profile: customProfile, model }
+      }
+      const profile = active()
+      const model = snapshot().models.find(m => m.profileId === start.profileId && m.id === start.model && m.enabled)
       if (!profile || profile.id !== start.profileId || !model || (start.effort && !model.efforts.includes(start.effort))) throw new Error('Choose a model from your connected account.')
-      return access(profile)
+      return { kind: 'chatgpt' as const, token: await access(profile) }
     })
-    let tokenBeforeReplacement: string | undefined
+    let connectionBeforeReplacement: Awaited<ReturnType<typeof getConnection>> | undefined
     let canonicalText = start.text
     const prepare = (async () => {
       const canonical = await absoluteMentionText(start, rootForProject)
       canonicalText = canonical.text
       // Check account/model access before committing destructive conversation
       // replacement. Ordinary sends still persist immediately.
-      if (start.replace) {
-        tokenBeforeReplacement = await untilCancelled(getToken(), controller.signal)
+      if (start.replace || start.switchFromProfileId) {
+        connectionBeforeReplacement = await untilCancelled(getConnection(), controller.signal)
         controller.signal.throwIfAborted()
       }
-      return history.begin({ ...start, draft: canonical.draft }, start.replace ? controller.signal : undefined, canonicalText)
+      return history.begin({ ...start, draft: canonical.draft }, start.replace || start.switchFromProfileId ? controller.signal : undefined, canonicalText)
     })()
     pendingStarts.add(prepare)
     let messages: AiTextMessage[]
@@ -199,10 +305,11 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
       try {
         if (messages.length > 500 || messages.reduce((size,m) => size + m.content.length,0) > 2_000_000) throw new Error('Conversation is too large for the current request limit.')
         controller.signal.throwIfAborted()
-        const token = tokenBeforeReplacement ?? await untilCancelled(getToken(), controller.signal)
+        const connection = connectionBeforeReplacement ?? await untilCancelled(getConnection(), controller.signal)
         controller.signal.throwIfAborted()
-        const { streamChat } = await import('./providers/chatgpt/client')
-        const usage = await streamChat(token, request, controller.signal, emit)
+        const usage = connection.kind === 'custom'
+          ? await (await import('./providers/custom/client')).streamCustomChat(connection.profile, connection.model, request, controller.signal, emit)
+          : await (await import('./providers/chatgpt/client')).streamChat(connection.token, request, controller.signal, emit)
         result = { id: request.id, type: 'completed', usage }
       } catch (error) {
         result = controller.signal.aborted ? { id: request.id, type: 'cancelled' } : { id: request.id, type: 'error', message: safeError(error) }
@@ -225,5 +332,5 @@ export function registerAiIpc(rendererUrl: string, history: ChatStore, rootForPr
     run.withdrawEmpty = withdrawEmpty !== false
     run.controller.abort()
   })
-  return async () => { pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingStarts]); await Promise.allSettled([...pendingRuns]) }
+  return async () => { closing = true; for (const refresh of customRefreshes.values()) refresh.controller.abort(); pendingSignIn?.abort(); stopRuns(); await serial; await Promise.allSettled([...pendingStarts]); await Promise.allSettled([...pendingRuns]) }
 }

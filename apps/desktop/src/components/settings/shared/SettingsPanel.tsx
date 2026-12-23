@@ -6,10 +6,10 @@ export function SettingsPanel({ children }: { children: ReactNode }) {
   return <div className={styles.panel}>{children}</div>
 }
 
-export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+export function SettingsSection({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <section className={styles.section}>
-      <h2>{title}</h2>
+      {title && <h2>{title}</h2>}
       <Card variant="outline" className={styles.group}>{children}</Card>
     </section>
   )

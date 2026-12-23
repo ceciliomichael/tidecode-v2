@@ -1,6 +1,6 @@
 .viewport { --chat-message-font-size: var(--editor-chat-font-size, 14px); position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .jump.jump { position: absolute; z-index: 2; inset-block-end: 10px; inset-inline-start: 50%; translate: -50% 0; }
-.streamed { margin: 8px 0 12px; line-height: 1.6; white-space: pre-wrap; }
+.streamed { margin: 0; line-height: 1.6; white-space: pre-wrap; }
 .responseBody { min-width: 0; }
 .streamed[data-streaming="true"]::after { content: ""; display: inline-block; width: 2px; height: .9em; margin-inline-start: 2px; background: var(--ss-accent); }
 .scrollArea {
@@ -122,7 +122,10 @@
   line-height: 1.5;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  /* The space before activity uses the same gap as its following blocks. */
+  --chat-block-gap: 6px;
+  --chat-bubble-gap: calc(var(--chat-block-gap) + 5px);
+  gap: var(--chat-block-gap);
   padding: 28px 4px;
 }
 
@@ -150,9 +153,9 @@
   overflow: hidden; opacity: 0;
   pointer-events: none;
 }
-.userMessage[data-multiline="true"] .revertFade { height: 36px; max-height: 100%; border-start-end-radius: 0; }
+.userMessage[data-multiline="true"] .revertFade { height: 30px; max-height: 100%; border-start-end-radius: 0; }
 .revertFade::before { content: ''; width: 24px; height: 100%; background: linear-gradient(to right, transparent, var(--ss-panel)); }
-.revertButtonSurface { display: flex; align-items: center; height: 100%; padding-inline-end: 12px; background: var(--ss-panel); }
+.revertButtonSurface { display: flex; align-items: center; height: 100%; padding-inline-end: 8px; background: var(--ss-panel); }
 .userMessage:is(:hover, :focus-within) .revertFade { opacity: 1; pointer-events: auto; }
 .revertButton.revertButton {
   --ss-control-height-sm: 24px;
@@ -167,28 +170,31 @@
 }
 .revertFade svg { width: 13px; height: 13px; }
 .inlineEditor { width: 100%; min-width: 0; }
-.assistantMessage + .inlineEditor { margin-top: 24px; }
-
-.assistantMessage + .userMessage {
-  margin-top: 24px;
+.messages > .assistantMessage + :is(.userMessage, .inlineEditor) {
+  margin-block-start: calc(var(--chat-bubble-gap) - var(--chat-block-gap));
 }
-
 .assistantMessage {
   --chat-content-indent: 6px;
+  --chat-message-inset: 8px;
   position: relative;
   align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chat-block-gap);
   box-sizing: border-box;
   width: 100%;
   max-width: calc(100% - 32px);
   min-width: 0;
   overflow-wrap: anywhere;
-  padding-inline: 8px;
+  padding-inline: var(--chat-message-inset);
 }
 
 /* Let small inline diagrams use their natural height, and cap tall ones. */
 .assistantMessage :global([aria-label="Diagram canvas; scroll to pan"]:not(dialog *)) {
   max-height: 360px;
 }
+
+.assistantMessage > p { margin: 0; }
 
 .userMessage p {
   margin: 0;
@@ -215,18 +221,13 @@
 [data-editor-chat="true"] .messages {
   width: min(calc(var(--chat-width) * 0.98 - 12px), calc((100cqw - 32px) * 0.98 - 12px));
   --ss-md-font-size: var(--chat-message-font-size);
-  gap: 10px;
   padding: 14px 2px;
   font-size: var(--chat-message-font-size);
   line-height: 1.5;
 }
 
-[data-editor-chat="true"] .userMessage[data-multiline="true"] .revertFade { height: 30px; }
-[data-editor-chat="true"] .revertButtonSurface { padding-inline-end: 8px; }
-[data-editor-chat="true"] .assistantMessage + .inlineEditor { margin-top: 14px; }
-[data-editor-chat="true"] .assistantMessage { max-width: calc(100% - 12px); padding-inline: 3px; }
-[data-editor-chat="true"] .assistantMessage + .userMessage { margin-top: 14px; }
-[data-editor-chat="true"] .streamed { margin-block: 6px 8px; line-height: 1.5; }
+[data-editor-chat="true"] .assistantMessage { max-width: calc(100% - 12px); --chat-message-inset: 3px; }
+[data-editor-chat="true"] .streamed { line-height: 1.5; }
 .jump.jump {
   --ss-control-height-sm: 28px;
   font-size: var(--chat-message-font-size);
@@ -244,8 +245,8 @@
 [data-editor-chat="true"] .editorEmptyCopy h2 { font-size: 17px; line-height: 24px; }
 [data-editor-chat="true"] .editorEmptyCopy p { margin-top: 5px; font-size: var(--chat-message-font-size); line-height: 20px; }
 
-.assistantMessage:has(> .responseActions) { padding-block-end: 24px; }
-.responseActions { position: absolute; inset-block-end: 6px; inset-inline-end: 0; display: flex; align-items: center; gap: 4px; opacity: 0; pointer-events: none; }
+.assistantMessage:has(> .responseActions) { padding-block-end: calc(24px + var(--chat-block-gap)); }
+.responseActions { position: absolute; inset-block-end: 0; inset-inline-end: calc(var(--chat-message-inset) - 4px); display: flex; align-items: center; gap: 4px; opacity: 0; pointer-events: none; }
 .responseTime { font-size: 12px; line-height: 16px; color: var(--ss-muted); white-space: nowrap; font-variant-numeric: tabular-nums; margin-inline-end: 4px; }
 .assistantMessage:is(:hover, :has(.responseCopy:focus-visible)) .responseActions { opacity: 1; pointer-events: auto; }
 .responseCopy.responseCopy {

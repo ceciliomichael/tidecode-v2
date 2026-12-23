@@ -5,12 +5,12 @@ import { FileMentionInput } from './FileMentionInput'
 import { blankComposer, messageWithFilePaths, type ComposerDraft } from '../../shared/composerMentions'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import { Popover } from '../ui/components/popover/Popover'
+import { ChatModelList, ChatModelPicker, type ChatModelOption } from './ChatModelPicker'
 import { Select, type SelectProps } from '../ui/components/select/Select'
 import { getTideCodeContextWindow } from '../../shared/openAiModelCatalog'
 import { ContextIndicator } from './ContextIndicator'
 import type { ContextEstimate } from '../../shared/chatContext'
-import { approvalModes, type ApprovalMode } from './ChatApproval'
-import { formatReasoningEffort, type AiModelSelection } from '../../shared/ai'
+import { approvalModes, formatReasoningEffort, type ApprovalMode, type AiModelSelection } from '../../shared/ai'
 import styles from './ChatComposer.module.css'
 
 export interface ChatComposerHandle {
@@ -25,7 +25,8 @@ interface ChatComposerProps {
   onSend: (text: string, draft: ComposerDraft) => boolean
   onCancelEdit?: () => void
   editingDialogOpen?: boolean
-  models: { value: string; label: string; efforts: string[]; defaultEffort: string }[]
+  models: ChatModelOption[]
+  modelsLoading?: boolean
   running: boolean
   historyLoading?: boolean
   contextUsage: ContextEstimate
@@ -65,7 +66,7 @@ function ComposerSelect({ options, ...props }: SelectProps) {
   )
 }
 
-export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection, onMenuOpenChange, draft, projectId, models, running, historyLoading, onStop, contextUsage, onCancelEdit, editingDialogOpen }: ChatComposerProps) {
+export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprovalMode, modelSelection, onModelSelection, onMenuOpenChange, draft, projectId, models, modelsLoading = false, running, historyLoading, onStop, contextUsage, onCancelEdit, editingDialogOpen }: ChatComposerProps) {
   const { text } = draft
   const [openMenu, setOpenMenu] = useState<ComposerMenu | null>(null)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
@@ -76,8 +77,9 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
       onOpenChange: (open: boolean) => setOpenMenu(current => open ? menu : current === menu ? null : current),
     }
   }
-  const model = models.find(option => option.value === modelSelection.model) ?? models[0] ?? { value: '', label: 'No model', efforts: [], defaultEffort: '' }
-  const labels = [approvalMode, model.label, ...(model.efforts.length ? [formatReasoningEffort(modelSelection.effort)] : [])]
+  const model: ChatModelOption = (modelsLoading ? undefined : models.find(option => option.value === modelSelection.model) ?? models[0]) ?? { value: '', label: 'No model', provider: '', efforts: [], defaultEffort: '', reasoningMode: undefined }
+  const labels = [approvalMode, ...(!modelsLoading ? [model.label, ...(model.efforts.length ? [formatReasoningEffort(modelSelection.effort)] : [])] : [])]
+  const labelKey = labels.join('\0')
   const [visibleCount, setVisibleCount] = useState(labels.length)
   const toolbar = useRef<HTMLDivElement>(null)
   const rightControls = useRef<HTMLDivElement>(null)
@@ -106,7 +108,7 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
     observer.observe(right)
     observer.observe(sizer)
     return () => observer.disconnect()
-  }, [])
+  }, [labelKey])
   function chooseModel(value: string) {
     const next = models.find(option => option.value === value)
     if (next) onModelSelection({ model: next.value, effort: next.defaultEffort })
@@ -136,7 +138,7 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
     return () => document.removeEventListener('pointerdown', leave)
   }, [onCancelEdit, editingDialogOpen])
   const hasDraft = text.trim().length > 0
-  const canSend = hasDraft && !!model.value && !running && !historyLoading
+  const canSend = hasDraft && !!model.value && !modelsLoading && !running && !historyLoading
   useImperativeHandle(ref, () => ({ hasDraft, focus: () => textarea.current?.focus({ preventScroll: true }) }), [hasDraft])
   const editing = !!onCancelEdit
   useLayoutEffect(() => {
@@ -194,24 +196,22 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
           {visibleCount >= 1 && <ComposerSelect label="Approval mode" {...menuState('Approval mode')} value={approvalMode}
             options={approvalOptions}
             onValueChange={value => { const mode = approvalModes.find(item => item === value); if (mode) onApprovalMode(mode) }} />}
-          {visibleCount >= 2 && <ComposerSelect label="Model" {...menuState('Model')} value={model.value}
-            options={models.length ? models : [{ value: '', label: 'No model' }]} disabled={!models.length}
+          {!modelsLoading && visibleCount >= 2 && <ChatModelPicker {...menuState('Model')} value={model.value} models={models} inline={!!onCancelEdit}
             onValueChange={chooseModel} />}
-          {visibleCount >= 3 && model.efforts.length > 0 && (
-            <ComposerSelect label="Reasoning effort" {...menuState('Reasoning effort')} value={modelSelection.effort}
+          {!modelsLoading && visibleCount >= 3 && model.efforts.length > 0 && (
+            <ComposerSelect label={model.reasoningMode === 'toggle' || model.reasoningMode === 'budget' ? 'Thinking' : 'Reasoning effort'} {...menuState('Reasoning effort')} value={modelSelection.effort}
               options={model.efforts.map(effort => ({ value: effort, label: formatReasoningEffort(effort) }))}
               onValueChange={effort => onModelSelection({ model: model.value, effort })} />
           )}
           {visibleCount < labels.length && (
             <Popover label="Chat settings" {...menuState('Chat settings')} iconOnly triggerContent={<Ellipsis size={16} />} triggerProps={{ size: 'sm', variant: 'ghost' }}
-              side="top" align="start" panelWidth={180} className={styles.settingsPopover}>
+              side="top" align="start" panelWidth={!modelsLoading && visibleCount < 2 ? 240 : 180} className={styles.settingsPopover}>
               <div className={styles.settingsGroups}>
-                {visibleCount < 2 && <section aria-label="Model options">
+                {!modelsLoading && visibleCount < 2 && <section aria-label="Model options">
                   <h3>Model</h3>
-                  {models.map(option => <Button key={option.value} variant="ghost" size="sm" align="start" aria-pressed={model.value === option.value}
-                    className={styles.settingOption} onClick={() => chooseModel(option.value)}>{option.label}</Button>)}
+                  <ChatModelList models={models} value={model.value} onValueChange={chooseModel} />
                 </section>}
-                {visibleCount < 3 && model.efforts.length > 0 && <section aria-label="Reasoning options">
+                {!modelsLoading && visibleCount < 3 && model.efforts.length > 0 && <section aria-label="Reasoning options">
                   <h3>Reasoning</h3>
                   {model.efforts.map(effort => <Button key={effort} variant="ghost" size="sm" align="start" aria-pressed={modelSelection.effort === effort}
                     className={styles.settingOption} onClick={() => onModelSelection({ model: model.value, effort })}>{formatReasoningEffort(effort)}</Button>)}
@@ -227,7 +227,7 @@ export function ChatComposer({ ref, onSend, sendOnEnter, approvalMode, onApprova
           <div ref={labelSizer} className={styles.toolbarSizer} aria-hidden="true">{labels.map((label, index) => <span key={index}>{label}</span>)}</div>
         </div>
         <div ref={rightControls} className={styles.rightControls}>
-          <ContextIndicator side={editing ? 'bottom' : 'top'} usage={contextUsage} maxTokens={getTideCodeContextWindow(model.value)} />
+          <ContextIndicator side={editing ? 'bottom' : 'top'} usage={contextUsage} maxTokens={model.contextWindowTokens ?? getTideCodeContextWindow(model.value)} />
 
           <Tooltip content={running ? 'Stop response' : editing ? 'Send edited message' : 'Send message'}>
             <IconButton

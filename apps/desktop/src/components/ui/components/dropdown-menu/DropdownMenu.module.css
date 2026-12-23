@@ -58,10 +58,10 @@
     background-color var(--ss-motion),
     color var(--ss-motion);
 }
-.menuItem:hover:not(:disabled) {
+.menu[data-navigation="pointer"] .menuItem:hover:not(:disabled) {
   background: var(--ss-hover);
 }
-.menuItem:focus-visible:where(:not([data-ss-input="pointer"] *)) {
+.menu[data-navigation="keyboard"] .menuItem:focus-visible {
   background: var(--ss-focus-surface);
 }
 .menuItem[data-danger="true"] {

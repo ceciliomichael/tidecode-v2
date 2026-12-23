@@ -49,7 +49,7 @@ module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, s
   const awaitDone = () => until('!!' + visibleButton('Send message') + ' && !' + visibleButton('Stop response'),'Generation reaches terminal state',120)
   const newThread = async () => {
     await click('New chat')
-    await clickText('[data-command-id]','New thread')
+    if (await js(`!!document.querySelector('[data-command-id="new-thread"]')`)) await clickText('[data-command-id]','New thread')
     await until('!!' + main + ' && ' + users + '.length===0','New thread has its own empty message list')
   }
   const hoverRevert = async target => {
@@ -158,6 +158,7 @@ module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, s
   await until(users+'.length===2','Saved chat bodies restored')
   assert.deepEqual(await js(marks(firstUser)),mentionMarks)
   assert.ok(!(await js(firstUser+'.innerText')).includes(alpha),'Reload renders compact labels, never expanded paths')
+  assert.equal(await js('!!'+edit),false,'Restored history renders read-only user bubbles')
   const beforeCancel = await read(thread.id)
   await hoverRevert(firstUser)
   await until('!!'+edit,'Completed message opens inline editor')

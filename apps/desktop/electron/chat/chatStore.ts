@@ -74,7 +74,9 @@ export class ChatStore {
       const existing = db.prepare('SELECT * FROM threads WHERE id=?').get(request.threadId) as ThreadRow | undefined
       const interrupted = db.prepare("SELECT run_id,owner_pid FROM turns WHERE thread_id=? AND status='running'").get(request.threadId) as {run_id:string;owner_pid:number} | undefined
       if (interrupted && !alive(interrupted.owner_pid)) db.prepare("UPDATE turns SET status='cancelled',finished_at=? WHERE run_id=? AND status='running'").run(now,interrupted.run_id)
-      if (existing && (existing.archived || existing.project_id !== request.projectId || existing.profile_id !== request.profileId)) throw new Error('Thread is archived or belongs to another account or project.')
+      if (existing && (existing.archived || existing.project_id !== request.projectId)) throw new Error('Thread is archived or belongs to another account or project.')
+      if (request.switchFromProfileId !== undefined && (!existing || existing.profile_id !== request.switchFromProfileId || existing.profile_id === request.profileId)) throw new Error('Conversation provider changed. Review the provider switch again.')
+      if (existing && existing.profile_id !== request.profileId && request.switchFromProfileId !== existing.profile_id) throw new Error('Confirm switching this conversation to another provider.')
       if (replace) {
         if (!existing || db.prepare("SELECT run_id FROM turns WHERE thread_id=? AND status='running'").get(request.threadId)) throw new Error('Only an inactive saved thread may be edited.')
         if (db.prepare('SELECT run_id FROM turns WHERE run_id=?').get(request.id)) throw new Error('Invalid replacement run identity.')
@@ -84,7 +86,7 @@ export class ChatStore {
         db.prepare('DELETE FROM turns WHERE thread_id=? AND seq>=?').run(request.threadId,target.seq)
       }
       if (!existing) db.prepare('INSERT INTO threads(id,title,project_id,profile_id,updated_at) VALUES(?,?,?,?,?)').run(request.threadId, request.title, request.projectId, request.profileId, now)
-      else db.prepare('UPDATE threads SET updated_at=? WHERE id=?').run(now,request.threadId)
+      else db.prepare('UPDATE threads SET updated_at=?,profile_id=? WHERE id=?').run(now,request.profileId,request.threadId)
       db.prepare("INSERT INTO turns(run_id,thread_id,user_text,model,status,owner_pid,started_at,draft_json,draft_relative_text,replacement) VALUES(?,?,?,?,'running',?,?,?,?,?)").run(request.id,request.threadId,text,request.model,process.pid,now,draft ? JSON.stringify(draft) : null,draft && absoluteText !== undefined ? request.text : null,+!!replace)
       const rows = db.prepare('SELECT user_text,assistant_text,status FROM turns WHERE thread_id=? ORDER BY seq').all(request.threadId) as Pick<TurnRow,'user_text' | 'assistant_text' | 'status'>[]
       const history: AiTextMessage[] = []
@@ -112,7 +114,7 @@ export class ChatStore {
       if (!source || !target) throw new Error('Only a completed response can be branched.')
       const prefix = db.prepare('SELECT run_id,status FROM turns WHERE thread_id=? AND seq<=? ORDER BY seq').all(threadId,target.seq) as Pick<TurnRow,'run_id'|'status'>[]
       if (prefix.some(turn => turn.status === 'running')) throw new Error('Cannot branch an incomplete response.')
-      const id = randomUUID(), now = Date.now(), title = 'Branch of ' + source.title.slice(0,490)
+      const id = randomUUID(), now = Date.now(), title = 'Branch · ' + source.title.slice(0,491)
       db.prepare('INSERT INTO threads(id,title,project_id,profile_id,updated_at) VALUES(?,?,?,?,?)').run(id,title,source.project_id,source.profile_id,now)
       const copy = db.prepare(`INSERT INTO turns(run_id,thread_id,user_text,assistant_text,reasoning,model,status,owner_pid,started_at,thinking_at,text_at,finished_at,error,input_tokens,output_tokens,draft_json,draft_relative_text,replacement)
         SELECT ?,?,user_text,assistant_text,reasoning,model,status,owner_pid,started_at,thinking_at,text_at,finished_at,error,input_tokens,output_tokens,draft_json,draft_relative_text,0 FROM turns WHERE run_id=? AND thread_id=?`)

@@ -1,4 +1,4 @@
-.activity { --activity-gap: 6px; margin-block: 4px 6px; font-size: var(--chat-message-font-size, 14px); line-height: 20px; }
+.activity { --activity-gap: var(--chat-block-gap, 6px); margin: 0; font-size: var(--chat-message-font-size, 14px); line-height: 20px; }
 .disclosure { min-width: 0; }
 .trigger {
   display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; white-space: nowrap;
@@ -20,7 +20,7 @@
 .workBody { opacity: .9; }
 .disclosure[data-activity-kind="work"] > .body > .workBody { padding-inline-start: var(--chat-content-indent, 6px); }
 .summary, .result p, .approval p { margin: 0; color: var(--ss-muted); }
-.reasoningProse.reasoningProse { --ss-md-gap: 6px; color: var(--ss-muted); }
+.reasoningProse.reasoningProse { --ss-md-gap: var(--activity-gap); color: var(--ss-muted); }
 .reasoningProse :is(h1,h2,h3,h4,h5,h6) { color: inherit; }
 .result { display: grid; }
 .result ul, .approval ul, .directoryListing { display: grid; padding: 0; margin: 0; list-style: none; }

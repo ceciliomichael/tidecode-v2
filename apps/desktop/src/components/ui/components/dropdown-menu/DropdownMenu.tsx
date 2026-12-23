@@ -80,12 +80,14 @@ export function DropdownMenu({
   const [active, setActive] = useState(() =>
     items.findIndex((item) => !item.disabled),
   );
-  function show(last = false) {
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
+  function show(last = false, keyboard = false) {
     let index = last ? items.length - 1 : 0;
     const step = last ? -1 : 1;
     while (index >= 0 && index < items.length && items[index].disabled)
       index += step;
     if (disabled || index < 0 || index >= items.length) return;
+    setKeyboardNavigation(keyboard);
     setActive(index);
     setOpen(true);
   }
@@ -118,6 +120,7 @@ export function DropdownMenu({
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
+    setKeyboardNavigation(true);
     const step = e.key === "ArrowUp" || e.key === "End" ? -1 : 1;
     let next = e.key === "Home" ? -1 : e.key === "End" ? items.length : active;
     for (let i = 0; i < items.length; i++) {
@@ -152,9 +155,9 @@ export function DropdownMenu({
       disabled ||
       triggerProps?.disabled ||
       !items.some((item) => !item.disabled),
-    onClick: () => {
+    onClick: (event) => {
       if (open) close();
-      else show();
+      else show(false, event.detail === 0);
     },
     onKeyDown: (e) => {
       triggerProps?.onKeyDown?.(e);
@@ -167,7 +170,7 @@ export function DropdownMenu({
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        show(e.key === "ArrowUp");
+        show(e.key === "ArrowUp", true);
       }
     },
   };
@@ -206,6 +209,8 @@ export function DropdownMenu({
           ref={menu}
           aria-label={label}
           onKeyDown={key}
+          data-navigation={keyboardNavigation ? "keyboard" : "pointer"}
+          onPointerMove={(event) => { if (event.pointerType === "mouse") setKeyboardNavigation(false); }}
           className={s.menu}
           data-align={align}
         >

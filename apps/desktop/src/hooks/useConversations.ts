@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AiRunEvent } from '../shared/ai'
 import type { ChatStartRequest, ChatThreadPatch } from '../shared/chatHistory'
 import { blankComposer, type ComposerDraft } from '../shared/composerMentions'
-import { useEditorChatTabs } from './useEditorChatTabs'
+import { restoreEditorChatDecks, useEditorChatTabs } from './useEditorChatTabs'
+import type { EditorChatTabSnapshot } from '../shared/workspaceState'
 import type { ChatMessage } from '../components/chat/ChatMessages'
-import type { ApprovalDecision, ApprovalMode } from '../components/chat/ChatApproval'
+import type { ApprovalDecision } from '../components/chat/ChatApproval'
 
 export interface Conversation {
   id: string
@@ -31,7 +32,8 @@ interface TurnInFlight {
   title: string; editor: boolean; waiting: Array<(end: EndState) => void>; buffered?: AiRunEvent[]
 }
 
-export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null, editorView = false) {
+const emptyChatTabs: EditorChatTabSnapshot[] = []
+export function useConversations(initialProjects: ChatProject[], initialProjectId: string | null, editorView = false, initialChatId?: string | null, initialChatTabs = emptyChatTabs, editorChatOpen = true, onLastTabClosed?: () => void) {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const history = window.tidecodeChatHistory
   const [historyReady, setHistoryReady] = useState(!history)
@@ -48,14 +50,14 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   const [projects, setProjects] = useState(initialProjects)
   const [projectId, setProjectId] = useState(() =>
     initialProjectId && initialProjects.some(project => project.id === initialProjectId) ? initialProjectId : ALL_PROJECTS)
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const [activeId, setActiveId] = useState<string | null>(initialChatId ?? null)
   const branching = useRef(false)
   const branchLocation = useRef({activeId,editorView})
   useLayoutEffect(() => { branchLocation.current = {activeId,editorView} }, [activeId,editorView])
   const [draftVersion, setDraftVersion] = useState(0)
   const [chatDraftTitle, setChatDraftTitle] = useState('')
   const editorTabs = useEditorChatTabs()
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('Manual')
+
 
   const active = conversations.find((conversation) => conversation.id === activeId)
   const historyLoading = !historyReady || active?.loaded === false
@@ -66,10 +68,20 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       if (!live) return
       if (!result.ok) { setHistoryError(result.message); return }
       setConversations(result.value.map(thread => ({ ...thread, messages: [], loaded: false })))
+      const restored = restoreEditorChatDecks(initialChatTabs, result.value)
+      editorTabs.restore(restored)
+      const saved = result.value.find(thread => thread.id === initialChatId)
+      const location = branchLocation.current
+      // Keep a selected archived thread read-only, including after restart.
+      if (location.activeId === (initialChatId ?? null)) {
+        const project = saved?.projectId ?? initialProjectId ?? UNASSIGNED_PROJECT
+        setActiveId(saved?.id ?? (location.editorView ? restored[project]?.active ?? null : null))
+        if (saved?.archived && !location.editorView) setProjectId(ARCHIVED_PROJECT)
+      }
       setHistoryReady(true); setHistoryError(undefined)
     }).catch(() => { if (live) setHistoryError('Chat history could not be loaded.') })
     return () => { live = false }
-  }, [history,historyReady,retryVersion])
+  }, [history,historyReady,retryVersion,initialChatId,initialProjectId,initialChatTabs,editorTabs.restore])
   useEffect(() => {
     if (!history || !activeId || active?.loaded !== false) return
     let live = true
@@ -118,18 +130,22 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   // Entering Editor from Chat opens the selected conversation, or restores
   // the project's last tab. Exiting with a blank tab keeps it in its deck.
   useLayoutEffect(() => {
+    if (!historyReady) return
     if (!editorView) {
       if (activeId && !active) setActiveId(null)
       return
     }
+    if (!editorChatOpen) return
     if (activeId && (active || deck?.tabs.includes(activeId))) {
       editorTabs.open(currentProjectId, activeId)
       return
     }
-    const id = deck?.active ?? crypto.randomUUID()
-    editorTabs.open(currentProjectId, id)
-    setActiveId(id)
-  }, [editorView, activeId, active, currentProjectId, deck, editorTabs.open])
+    if (!deck) {
+      editorTabs.ensure(currentProjectId)
+      return
+    }
+    setActiveId(deck.active)
+  }, [editorView, editorChatOpen, activeId, active, currentProjectId, deck, editorTabs.open, editorTabs.ensure, historyReady, initialChatId])
 
   function setDraftTitle(title: string) {
     if (editorView && activeId) editorTabs.updateDraft(activeId, { title })
@@ -144,7 +160,8 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
 
   function closeEditorTab(id: string) {
     const next = editorTabs.close(currentProjectId, id)
-    if (activeId === id && next) setActiveId(next)
+    if ( activeId === id) setActiveId(next ?? null)
+    if (!next) onLastTabClosed?.()
   }
 
   function switchProject(id: string) {
@@ -168,6 +185,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   function newChat(targetProjectId: string) {
     if (editorView) {
       activateEditorTab(crypto.randomUUID(), targetProjectId)
+      setFocusComposer(value => value + 1)
       return
     }
     const bucket = targetProjectId === ALL_PROJECTS || targetProjectId === ARCHIVED_PROJECT ? UNASSIGNED_PROJECT : targetProjectId
@@ -238,6 +256,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
   async function toggleArchive(id: string) {
     const thread = conversations.find(item => item.id === id)
     if (!thread || !await updateThread(id,{archived:!thread.archived})) return
+    if (thread.archived && !editorView && projectId === ARCHIVED_PROJECT && activeId === id) setProjectId(thread.projectId === UNASSIGNED_PROJECT ? ALL_PROJECTS : thread.projectId)
     if (!thread.archived) {
       if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
       else if (activeId === id) { setActiveId(current => current === id ? null : current); setChatDraftTitle(''); setDraftVersion(version => version + 1) }
@@ -250,7 +269,7 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       if (!result.ok) { setHistoryError(result.message); return false }
       setConversations(previous => previous.filter(thread => thread.id !== id)); accessed.current.delete(id)
       if (editorView && deck?.tabs.includes(id)) closeEditorTab(id)
-      else setActiveId(current => current === id ? null : current)
+      else { editorTabs.forget(id); setActiveId(current => current === id ? null : current) }
       setHistoryError(undefined); return true
     } catch { setHistoryError('Chat history could not be deleted.'); return false }
   }
@@ -303,9 +322,9 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
 
   /** Ordinary turns paint immediately; a replacement must not truncate the UI
    * until the single guarded SQLite transaction actually committed. */
-  function start(text: string, original: ComposerDraft, profileId: string, model: string, effort?: string, replace?: ChatStartRequest['replace']): Promise<boolean> | undefined {
+  function start(text: string, original: ComposerDraft, profileId: string, model: string, effort?: string, replace?: ChatStartRequest['replace'], switchFromProfileId?: string): Promise<boolean> | undefined {
     const bridge = window.tidecodeAi
-    if (!bridge || !historyReady || active?.loaded === false || !model || !text || active?.archived || (active?.providerProfileId && active.providerProfileId !== profileId)) return
+    if (!bridge || !historyReady || active?.loaded === false || !model || !text || active?.archived || (active?.providerProfileId && active.providerProfileId !== profileId && active.providerProfileId !== switchFromProfileId)) return
     const id = active?.id ?? (editorView ? activeId ?? blankId : blankId)
     if (activeRuns.current.has(id)) return
     if (replace && (!active || active.messages.at(-1)?.live?.id !== replace.expectedTailId ||
@@ -338,9 +357,10 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
       finish(runId, run, 'error'); setHistoryError(message)
       return false
     }
-    return bridge.start({ id: runId, profileId, model, effort, threadId: id, projectId: currentProjectId, title, text, draft, replace }).then(result => {
+    return bridge.start({ id: runId, profileId, model, effort, threadId: id, projectId: currentProjectId, title, text, draft, replace, switchFromProfileId }).then(result => {
       if (!result.ok) return fail(result.message)
       const canonical = result.value.text
+      if (switchFromProfileId) setConversations(previous => previous.map(thread => thread.id === id ? { ...thread, providerProfileId: profileId } : thread))
       if (replace) {
         setConversations(previous => previous.map(thread => {
           if (thread.id !== id) return thread
@@ -380,9 +400,14 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     })))
   }
 
+  const tabSnapshots = useMemo<EditorChatTabSnapshot[]>(() => {
+    const savedIds = new Set(conversations.map(thread => thread.id))
+    return Object.entries(editorTabs.decks).map(([projectId, deck]) => ({ projectId,
+      active: deck.active, tabs: deck.tabs.map(id => ({ id, draft: !savedIds.has(id) })) }))
+  }, [editorTabs.decks, conversations])
   return {
-    conversations,
-    historyLoading, historyError, retryHistory: () => { setHistoryError(undefined); retryHistory(value => value + 1) }, deleteArchived,
+    conversations, tabSnapshots,
+    historyReady, historyLoading, historyError, retryHistory: () => { setHistoryError(undefined); retryHistory(value => value + 1) }, deleteArchived,
     projects,
     projectId,
     currentProjectId,
@@ -414,12 +439,11 @@ export function useConversations(initialProjects: ChatProject[], initialProjectI
     togglePin,
     toggleArchive,
     composerDraft: { ...editorTabs.draftFor(draftKey), onChange: (draft: ComposerDraft) => editorTabs.updateDraft(draftKey, draft) },
-    send: (text: string, draft: ComposerDraft, profile: string, model: string, effort?: string) => !!start(text,draft,profile,model,effort),
-    replaceTurn: (text: string, draft: ComposerDraft, profile: string, model: string, effort: string | undefined, replace: NonNullable<ChatStartRequest['replace']>) =>
-      start(text,draft,profile,model,effort,replace) ?? Promise.resolve(false),
+    send: (text: string, draft: ComposerDraft, profile: string, model: string, effort?: string, switchFromProfileId?: string) => !!start(text,draft,profile,model,effort,undefined,switchFromProfileId),
+    replaceTurn: (text: string, draft: ComposerDraft, profile: string, model: string, effort: string | undefined, replace: NonNullable<ChatStartRequest['replace']>, switchFromProfileId?: string) =>
+      start(text,draft,profile,model,effort,replace,switchFromProfileId) ?? Promise.resolve(false),
     cancelActive: () => { if (activeId) void cancelThread(activeId, true) }, cancelThread, focusComposer,
-    approvalMode,
-    setApprovalMode,
+
     decideMockAction,
   }
 }

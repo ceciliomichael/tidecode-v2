@@ -52,3 +52,23 @@
   border: 1px solid var(--ss-line);
   box-shadow: none;
 }
+
+
+/* Chat block boundaries use the painted content edge. Trim only the first
+   text line, not subsequent Markdown paragraphs, and give text and framed
+   blocks the same optical inset from the preceding activity row. */
+.chatBoundary.chatBoundary { padding-block-start: var(--chat-markdown-boundary-inset, 7px); }
+.chatBoundary > p:first-child,
+.chatBoundary > :is(h1, h2, h3, h4, h5, h6):first-child > span:first-child,
+.chatBoundary > :is(ul, ol):first-child > li:first-child:not(:has(> p:first-child)),
+.chatBoundary > :is(ul, ol):first-child > li:first-child > p:first-child,
+.chatBoundary > dl:first-child > dt:first-child {
+  text-box-trim: trim-start;
+  text-box-edge: cap alphabetic;
+}
+.chatBoundary > :is(ul, ol):first-child > li:first-child,
+.chatBoundary > :is(ul, ol):first-child > li:first-child > p:first-child {
+  margin-block-start: 0;
+}
+.chatBoundary > [data-display]:first-child { padding-block-start: 0; }
+.chatBoundary > [data-display]:first-child :global(.katex-display) { margin-block-start: 0; }

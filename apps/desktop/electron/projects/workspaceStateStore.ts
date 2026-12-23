@@ -1,6 +1,6 @@
 import {
   defaultWorkspaceLayout, maxExpandedFolders, maxPanelWidth, maxWorkspaceProjects, maxWorkspaceTabs,
-  type ProjectTabs, type WorkspaceState,
+  type ProjectTabs, type WorkspaceState, type EditorChatTabSnapshot,
 } from '../../src/shared/workspaceState'
 import { readProfileFile, writeProfileFile } from './profileStorage'
 import { parseProjectReference } from './projectFilesystem'
@@ -50,6 +50,39 @@ function expandedRefs(value: unknown): string[] | undefined {
   return expanded.length === 1 ? undefined : expanded
 }
 
+const isChatId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)
+function normalizeChatTabs(value: unknown, known: ReadonlySet<string>, selected: string | null): EditorChatTabSnapshot[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const snapshots = value.slice(0, maxWorkspaceProjects + 1).map(object)
+  const index = snapshots.findIndex(snapshot => snapshot.projectId === (selected ?? 'chats'))
+  if (index > 0) snapshots.unshift(...snapshots.splice(index, 1))
+  const projects = new Set<string>(), ids = new Set<string>()
+  const result: EditorChatTabSnapshot[] = []
+  let remaining = 96 * 1024
+  for (const snapshot of snapshots) {
+    const projectId = snapshot.projectId
+    if (typeof projectId !== 'string' || (projectId !== 'chats' && !known.has(projectId)) || projects.has(projectId) || !Array.isArray(snapshot.tabs)) continue
+    const seen = new Set<string>()
+    const candidates = snapshot.tabs.slice(0, 4096).map(object).filter(tab => {
+      if (!isChatId(tab.id) || typeof tab.draft !== 'boolean' || seen.has(tab.id) || ids.has(tab.id)) return false
+      seen.add(tab.id); return true
+    }).map(tab => ({ id: tab.id as string, draft: tab.draft as boolean }))
+    const active = candidates.find(tab => tab.id === snapshot.active) ?? candidates[0]
+    if (!active) continue
+    const deck: EditorChatTabSnapshot = { projectId, tabs: [], active: active.id }
+    let available = remaining - Buffer.byteLength(JSON.stringify({ ...deck, tabs: [active] })) - 1
+    if (available < 0) break
+    for (const tab of candidates) {
+      const cost = Buffer.byteLength(JSON.stringify(tab)) + 1
+      if (tab !== active && cost > available) continue
+      deck.tabs.push(tab); ids.add(tab.id)
+      if (tab !== active) available -= cost
+    }
+    projects.add(projectId); remaining -= Buffer.byteLength(JSON.stringify(deck)) + 1
+    result.push(deck)
+  }
+  return result
+}
 function normalize(value: unknown, known: ReadonlySet<string>): WorkspaceState {
   const state = object(value)
   const layout = object(state.layout)
@@ -70,7 +103,12 @@ function normalize(value: unknown, known: ReadonlySet<string>): WorkspaceState {
     },
     projectId: typeof savedId === 'string' && known.has(savedId) ? savedId : null,
     projectTabs: [],
+    activeChatId: typeof state.activeChatId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(state.activeChatId)
+      ? state.activeChatId : null,
   }
+
+  const chatTabs = normalizeChatTabs(state.editorChatTabs, known, normalized.projectId)
+  if (chatTabs) normalized.editorChatTabs = chatTabs
 
   if (!Array.isArray(state.projectTabs)) return normalized
   const snapshots = state.projectTabs.slice(0, maxWorkspaceProjects + 1).map(object)

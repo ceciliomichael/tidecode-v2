@@ -23,7 +23,7 @@ test('branch atomically copies only the completed prefix, preserving mentions an
     await assert.rejects(store.branch('thread-1','source-3'),/completed/)
     await assert.rejects(store.branch('other','source-1'),/completed/)
     const branch=await store.branch('thread-1','source-1')
-    assert.equal(branch.projectId,'project-1'); assert.equal(branch.providerProfileId,'account-1'); assert.equal(branch.pinned,false); assert.equal(branch.archived,false)
+    assert.equal(branch.title,'Branch · Fixture chat'); assert.equal(branch.projectId,'project-1'); assert.equal(branch.providerProfileId,'account-1'); assert.equal(branch.pinned,false); assert.equal(branch.archived,false)
     const copied=await store.read(branch.id)
     assert.equal(copied.length,2); assert.deepEqual(copied[0].draft,draft)
     assert.notEqual(copied[0].turnId,before[0].turnId); assert.equal(copied[0].turnId,copied[1].live.id)
@@ -169,6 +169,26 @@ test('explicit early stop withdraws only the new unanswered tail even with reaso
     assert.equal((await store.read('thread-1')).at(-1).text,'Part')
     await store.begin(request('implicit')); assert.deepEqual(await store.checkpoint('implicit','','',null,null,{id:'implicit',type:'cancelled'}),{removed:false,threadRemoved:false})
     await assert.rejects(store.checkpoint('saved','','',null,null,{id:'saved',type:'cancelled'},true),/no longer exists/)
+    assert.equal((await store.read('thread-1')).length,6)
+  } finally { await store.close(); await rm(home,{recursive:true,force:true}) }
+})
+
+test('provider transfer is explicit, atomic and preserves conversation history', async () => {
+  const home = await mkdtemp(path.join(tmpdir(),'tidecode-transfer-'))
+  const store = new ChatStore(home)
+  try {
+    await store.begin(request('original'))
+    await store.checkpoint('original','First answer','',1,null,{id:'original',type:'completed'})
+    const next = {...request('next'),profileId:'account-2',text:'Continue'}
+    await assert.rejects(store.begin(next),/Confirm switching/)
+    await assert.rejects(store.begin({...next,switchFromProfileId:'stale'}),/provider changed/)
+    assert.equal((await store.list())[0].providerProfileId,'account-1')
+    assert.equal((await store.read('thread-1')).length,2)
+    const messages = await store.begin({...next,switchFromProfileId:'account-1'})
+    assert.deepEqual(messages,[{role:'user',content:'Hello'},{role:'assistant',content:'First answer'},{role:'user',content:'Continue'}])
+    await store.checkpoint('next','Second answer','',2,null,{id:'next',type:'completed'})
+    assert.equal((await store.list())[0].providerProfileId,'account-2')
+    await store.begin({...request('another'),profileId:'account-2'})
     assert.equal((await store.read('thread-1')).length,6)
   } finally { await store.close(); await rm(home,{recursive:true,force:true}) }
 })

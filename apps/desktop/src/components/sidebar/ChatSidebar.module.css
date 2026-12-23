@@ -2,19 +2,6 @@
   padding-bottom: 4px;
 }
 
-.search.search.search {
-  --ss-hover: var(--workspace-sidebar-raised);
-  --ss-field-focus: var(--workspace-sidebar-raised);
-  --ss-field-hover-shadow: none;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--workspace-sidebar-raised);
-  box-shadow: none;
-}
-
-.search.search::placeholder {
-  color: var(--workspace-subtle);
-}
 
 .projectRow {
   --ss-control-radius: 10px;

@@ -8,7 +8,7 @@ module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, s
     assert.equal(await js('getComputedStyle(' + input + ').padding'), '0px')
     assert.equal(await js('getComputedStyle(' + input + ').borderRadius'), '0px')
   }
-  await checkPadding('13px 17px')
+  await checkPadding('8px 11px')
   const mark = input + ".parentElement.querySelector('mark')"
   const options = "Array.from(document.querySelectorAll('[role=listbox][aria-label=\"Mention project item\"] [role=option]'))"
   const key = async keyCode => {
@@ -34,6 +34,13 @@ module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, s
   await until(options + ".some(el=>el.getAttribute('aria-label')==='File: src/main.ts')", 'Nested filename query resolves without reading file content')
   const anchorMatches = "(() => { const n=document.querySelector('[data-mention-trigger]'), p=document.querySelector('[data-mention-picker]'), t=" +input+ "; if (!n||!p) return false; const r=document.createRange();r.setStart(n.firstChild,0);r.setEnd(n.firstChild,1);const a=r.getBoundingClientRect(), m=p.getBoundingClientRect(), expected=Math.max(6, Math.min(a.left,document.documentElement.clientWidth-m.width-6));return Math.abs(m.left-expected)<1.2 && Math.abs(m.bottom+5-a.top)<1.2 && m.width>=250 && m.width<=381 })()"
   await until(anchorMatches, 'Picker anchors to actual @ character right of preceding prose')
+  const option = `document.querySelector('[role=listbox][aria-label="Mention project item"] [role=option]')`
+  const hovered = await js(option+'.getBoundingClientRect().toJSON()')
+  await mouse('mouseMoved',hovered.left+hovered.width/2,hovered.top+hovered.height/2)
+  await until(option+'.matches(":hover") && getComputedStyle('+option+').backgroundColor!=="rgba(0, 0, 0, 0)"','Mention row highlights while hovered')
+  await mouse('mouseMoved',1,1)
+  await until('getComputedStyle('+option+').backgroundColor==="rgba(0, 0, 0, 0)"','Mention row loses its pointer highlight off-list')
+
   await key('Down'); await key('Up'); await key('Return')
   await until(mark + "?.textContent === '@main.ts'", 'Enter binds a native textarea mention')
   assert.equal(await js(input + '.value'), 'literal @main.ts and @main.ts ')
@@ -71,7 +78,7 @@ module.exports = async ({ js, win, mouse, until, wait, click, clickText, pick, s
   await mouse('mousePressed', ...pos, true); await mouse('mouseReleased', ...pos)
   await until(mark + "?.textContent==='@main.ts'", 'Pointer selection retains focus and highlight')
   const originalTab = await js("document.querySelector('[aria-label=\"Open chats\"] [data-active=true] [data-tab-id]').dataset.tabId")
-  await click('New chat'); await clickText('[data-command-id]', 'New thread')
+  await click('New chat')
   await until(input + ".value === '' && !" + mark, 'New tab does not inherit bound mentions')
   await js("document.querySelector('[data-tab-id=" + JSON.stringify(originalTab) + "]').click()")
   await until(mark + "?.textContent === '@main.ts'", 'Editor tab restores its selected mention with the draft')

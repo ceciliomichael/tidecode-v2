@@ -1,9 +1,10 @@
-import { useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Markdown } from '../ui/components/markdown/Markdown'
 import { DiagramGallery } from '../ui/components/diagram/DiagramGallery'
 import compactMarkdown from '../../shared/CompactMarkdown.module.css'
-import type { ApprovalDecision, ApprovalMode } from './ChatApproval'
+import type { ApprovalDecision } from './ChatApproval'
+import type { ApprovalMode } from '../../shared/ai'
 import { ChatToolResult, deletedFileDiff, type ToolResult } from './ChatToolResult'
 import { ChatDiffTabHost } from './ChatDiffTab'
 import styles from './ChatActivity.module.css'
@@ -27,9 +28,20 @@ function Disclosure({ label, active = false, kind, rejected = false, children }:
   const [choice, setChoice] = useState<{ open: boolean; active: boolean }>()
   const open = choice?.active === active ? choice.open : active
   const id = useId()
-  return <div className={styles.disclosure} data-activity-kind={kind}>
+  const disclosure = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // Report the committed layout even if rapid toggles coalesce into one
+    // ResizeObserver delivery with the same final size.
+    disclosure.current?.dispatchEvent(new Event('tidecode:chat-content-layout', { bubbles: true }))
+  }, [open])
+  return <div ref={disclosure} className={styles.disclosure} data-activity-kind={kind}>
     <button type="button" className={styles.trigger} aria-expanded={open} aria-controls={id} data-running={active}
-      onClick={() => setChoice({ open: !open, active })}>
+      onClick={() => {
+        // Manual expansion is a reading action, not new streamed output.
+        // Suspend bottom-follow before the disclosure changes layout.
+        if (!open) disclosure.current?.dispatchEvent(new Event('tidecode:chat-disclosure-opening', { bubbles: true }))
+        setChoice({ open: !open, active })
+      }}>
       {rejected ? <span className={styles.rejectedLabel} data-rejected-label>
         <span className={styles.toolName}>{label}</span><span className={styles.rejectedStatus}>{' — Rejected by user'}</span>
       </span> : <span className={styles.toolName}>{label}</span>}
@@ -41,7 +53,7 @@ function Disclosure({ label, active = false, kind, rejected = false, children }:
 
 function ReasoningMarkdown({ content }: { content: string }) {
   return <DiagramGallery>
-    <Markdown content={content} size="md" variant="compact" className={`${compactMarkdown.prose} ${styles.reasoningProse}`} codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
+    <Markdown content={content} size="md" variant="compact" className={`${compactMarkdown.prose} ${compactMarkdown.chatBoundary} ${styles.reasoningProse}`} codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
   </DiagramGallery>
 }
 
@@ -66,7 +78,7 @@ export function LiveChatActivity({ reasoning, running, hasText, startedAt, reaso
   const steps = <div className={styles.workBody} data-worked-steps>
     {reasoning.trim() ? <Disclosure label={label} active={thinking}>
       <ReasoningMarkdown content={reasoning} />
-    </Disclosure> : reasoningStartedAt !== undefined ? <p className={styles.waiting} role="status">Thinking</p> : <WaitingSplash />}
+    </Disclosure> : <WaitingSplash />}
   </div>
   return <div className={styles.activity} aria-label="Agent activity">
     {running || reasoningStartedAt === undefined || finishedAt === undefined ? steps :

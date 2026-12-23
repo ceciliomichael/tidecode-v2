@@ -34,8 +34,14 @@
   overflow: hidden;
 }
 .chatLayout[data-chat-side-open="true"] { grid-template-columns: minmax(0, 1fr) 0px clamp(min(260px, 50%), var(--chat-side-width, min(37%, 340px)), 50%); }
-.chatDiffTabs { --ss-icon-button-radius: 10px; min-width: 0; flex: none; background: var(--ss-panel-2); padding-inline-end: 8px; }
-.chatSideActions { display: flex; align-items: center; gap: 2px; flex: none; margin-inline-start: auto; padding-block-end: 1px; --ss-control-height-sm: 26px; --ss-icon-size-sm: 16px; --ss-icon-button-radius: 10px; }
+.chatDiffTabs {
+  --ss-icon-button-radius: 10px;
+  min-width: 0; flex: none; background: var(--ss-panel-2);
+  box-sizing: border-box; padding-inline-end: 8px;
+  /* The main Chat header reserves this same physical divider pixel. */
+  border-block-end: 1px solid transparent;
+}
+.chatSideActions { display: flex; align-items: center; gap: 2px; flex: none; margin-inline-start: auto; --ss-control-height-sm: 26px; --ss-icon-size-sm: 16px; --ss-icon-button-radius: 10px; }
 .chatDiffPath { display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: var(--ss-panel); font-size: 12px; color: var(--ss-muted); }
 .chatDiffPath > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chatLayout[data-terminal-open="true"] { grid-template-rows: auto minmax(0, 1fr) var(--terminal-height); }
@@ -43,6 +49,8 @@
 .chatWorkspaceHeader { grid-column: 1; grid-row: 1; min-width: 0; }
 .chatContent { grid-column: 1; grid-row: 2; overflow: hidden; }
 .chatLayout > [aria-label="Resize Chat side panel"] { grid-column: 2; grid-row: 1 / -1; }
+/* A retained panel must not create an implicit 12px grid column when closed. */
+.chatLayout[data-chat-side-open="false"] > [aria-label="Resize Chat side panel"] { display: none; }
 .chatSidePane { grid-column: 3; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .chatSidePane[hidden] { display: none; }
 .chatSidePane > [data-chat-workspace-panel] { flex: 1; }

@@ -38,3 +38,5 @@
 
 - Replaced the Changes header's bulk discard glyph with plain text 'Discard all', reusing the exact Stage all style and no tooltip. Kept guarded confirmation and per-file discard icons intact.
   Production build and targeted Windows Source Control regression passed; committed locally.
+
+- Evening local checkpoint: OpenAI-compatible custom providers, unified model discovery and editor, reasoning request mapping and model context defaults, persistent active chat/deck and composer choices, archive/branch and shared compact UI, robust native scroll boundaries, transient list hover, aligned Source Control panel controls and seamless chat tab bottom. See [AI provider foundation](ai-provider-foundation.md), [chat history](chat-history.md), and [tab cache retention](editor-tab-cache.md). All 19 provider/history unit checks passed at checkpoint, along with earlier targeted Windows/native regressions and nine canonical SoftSurfaceUI tests. Michael requested committing all TideCode changes locally at 21:15; no push. Real Code Mode orchestration and system prompts remain next-phase design.

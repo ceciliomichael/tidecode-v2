@@ -7,6 +7,7 @@ import { ButtonGroup } from '../ui/components/button-group/ButtonGroup'
 import { EmptyState } from '../ui/components/empty-state/EmptyState'
 import { Tooltip } from '../ui/components/tooltip/Tooltip'
 import chatSidebar from '../sidebar/ChatSidebar.module.css'
+import compactField from '../../shared/CompactField.module.css'
 import { Toggle } from '../ui/components/toggle/Toggle'
 import { VscCaseSensitive, VscWholeWord, VscRegex, VscReplace, VscReplaceAll, VscPreserveCase } from '../ui/components/find-replace/internal/findReplaceIcons'
 import find from '../ui/components/find-replace/FindReplace.module.css'
@@ -148,7 +149,7 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
   return <section className={styles.panel} aria-label="Workspace search">
     <header className={chatSidebar.header + ' ' + styles.searchForm} data-search-toolbar>
       <div className={styles.searchField}>
-        <Input ref={input} variant="outline" className={chatSidebar.search + ' ' + styles.query} type="text" placeholder="Search files"
+        <Input ref={input} variant="outline" className={compactField.field + ' ' + styles.query} type="text" placeholder="Search files"
           leadingIcon={<Search size={16} />} aria-label="Search project files"
           value={query} onValueChange={changeQuery} disabled={!projectId || busy}
           autoFocus autoComplete="off" spellCheck={false} maxLength={256} onKeyDown={event => {
@@ -167,7 +168,7 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
         <div className={styles.toolbarRow}>
           <ButtonGroup className={find.actions} label="Replace options">
             <Toggle size="sm" pressed={replaceOpen} aria-controls={instance + '-replace'} aria-expanded={replaceOpen}
-              onPressedChange={setReplaceOpen} disabled={busy} label={replaceOpen ? 'Hide replace' : 'Show replace'} className={styles.replaceToggle}
+              onPressedChange={setReplaceOpen} disabled={busy} label={replaceOpen ? 'Hide replace' : 'Show replace'} className={styles.replaceToggle + ' ' + compactField.disclosure}
               leadingIcon={replaceOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}>Replace</Toggle>
           </ButtonGroup>
           <ButtonGroup className={find.actions} label="Search options">
@@ -180,7 +181,7 @@ export function WorkspaceSearchPanel({ projectId, onOpen, onReplace }: SearchPro
           </ButtonGroup>
         </div>
         <div id={instance + '-replace'} className={styles.replaceArea} hidden={!replaceOpen}>
-          <Input variant="outline" className={chatSidebar.search} aria-label="Replace" placeholder="Replace"
+          <Input variant="outline" className={compactField.field} aria-label="Replace" placeholder="Replace"
             leadingIcon={<VscReplace />} value={replaceText} onValueChange={setReplaceText} autoComplete="off" spellCheck={false}
             maxLength={4096} disabled={!projectId || busy} onKeyDown={event => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing && current) {

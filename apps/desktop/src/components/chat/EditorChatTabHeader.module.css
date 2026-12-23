@@ -1,6 +1,10 @@
 .header {
-  composes: editorHeader chatDiffTabs from "../layout/EditorWorkspace.module.css";
+  composes: editorHeader from "../layout/EditorWorkspace.module.css";
   min-width: 0;
+  box-sizing: border-box;
+  padding-inline-end: 8px;
+  background: var(--ss-panel-2);
+  /* Match file tabs: the active tab paints to the header’s actual bottom. */
   --ss-icon-button-radius: 8px;
 }
 .strip {

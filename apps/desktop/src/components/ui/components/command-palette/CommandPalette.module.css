@@ -71,7 +71,7 @@
   font-size: var(--ss-font-size-control);
   line-height: 1.4;
 }
-.option[data-active="true"] {
+.option:where([data-keyboard-active="true"], [data-navigation="pointer"] *:hover:not([aria-disabled="true"])) {
   background: var(--ss-selected);
 }
 .option[aria-disabled="true"] {

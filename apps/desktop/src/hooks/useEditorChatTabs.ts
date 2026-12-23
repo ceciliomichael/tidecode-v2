@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState } from 'react'
 import { blankComposer, prependRecoveredDraft, type ComposerDraft } from '../shared/composerMentions'
 import type { ChatApprovalState } from '../components/chat/ChatMessages'
+import type { EditorChatTabSnapshot } from '../shared/workspaceState'
 import type { ChatScrollState } from '../components/chat/useChatFollowScroll'
 
-interface EditorChatDeck {
+export interface EditorChatDeck {
   tabs: string[]
   active: string
 }
@@ -22,12 +23,44 @@ function activate(deck: EditorChatDeck | undefined, id: string): EditorChatDeck 
   }
 }
 
-/** Session-only project decks. Blank tab IDs become conversation IDs on first send. */
+export function restoreEditorChatDecks(snapshots: EditorChatTabSnapshot[], threads: {id: string; projectId: string}[]) {
+  const known = new Map(threads.map(thread => [thread.id, thread.projectId]))
+  const decks: Record<string, EditorChatDeck> = {}
+  for (const snapshot of snapshots) {
+    const tabs = snapshot.tabs.filter(tab => known.has(tab.id) ? known.get(tab.id) === snapshot.projectId : tab.draft).map(tab => tab.id)
+    if (tabs.length) decks[snapshot.projectId] = { tabs, active: tabs.includes(snapshot.active) ? snapshot.active : tabs[0] }
+  }
+  return decks
+}
+/** Persist deck identities; draft text, scroll and approvals remain session-only. */
 export function useEditorChatTabs() {
   const [decks, setDecks] = useState<Record<string, EditorChatDeck>>({})
   const [drafts, setDrafts] = useState<Record<string, EditorChatDraft>>({})
   const scroll = useRef(new Map<string, ChatScrollState>())
   const approvals = useRef(new Map<string, ChatApprovalState>())
+
+  const restore = useCallback((saved: Record<string, EditorChatDeck>) => {
+    setDecks(current => {
+      const next = { ...saved }
+      for (const [project, deck] of Object.entries(current)) {
+        next[project] = { tabs: [...new Set([...(saved[project]?.tabs ?? []), ...deck.tabs])], active: deck.active }
+      }
+      return next
+    })
+  }, [])
+
+  const forget = useCallback((id: string) => {
+    setDecks(current => {
+      const next = { ...current }
+      for (const [project, deck] of Object.entries(current)) {
+        if (!deck.tabs.includes(id)) continue
+        const tabs = deck.tabs.filter(tab => tab !== id)
+        if (tabs.length) next[project] = { tabs, active: deck.active === id ? tabs[0] : deck.active }
+        else delete next[project]
+      }
+      return next
+    })
+  }, [])
 
   const open = useCallback((project: string, id: string) => {
     setDecks(previous => {
@@ -36,17 +69,24 @@ export function useEditorChatTabs() {
     })
   }, [])
 
+  // Bootstrap exactly once per project, even when StrictMode replays effects.
+  const ensure = useCallback((project: string) => {
+    const id = crypto.randomUUID()
+    setDecks(previous => previous[project] ? previous : { ...previous, [project]: { tabs: [id], active: id } })
+  }, [])
+
   function close(project: string, id: string) {
     const deck = decks[project]
     if (!deck?.tabs.includes(id)) return deck?.active
     const index = deck.tabs.indexOf(id)
     const tabs = deck.tabs.filter(tab => tab !== id)
-    const active = deck.active !== id ? deck.active : tabs[index] ?? tabs[index - 1] ?? crypto.randomUUID()
-    const next = {
-      tabs: tabs.length ? tabs : [active],
-      active,
-    }
-    setDecks(previous => ({ ...previous, [project]: next }))
+    const active = deck.active !== id ? deck.active : tabs[index] ?? tabs[index - 1]
+    setDecks(previous => {
+      const next = { ...previous }
+      if (active) next[project] = { tabs, active }
+      else delete next[project]
+      return next
+    })
     setDrafts(previous => {
       if (!previous[id]) return previous
       const rest = { ...previous }; delete rest[id]
@@ -95,5 +135,5 @@ export function useEditorChatTabs() {
     return saved
   }
 
-  return { decks, open, close, draftFor: (id: string) => drafts[id] ?? emptyDraft, updateDraft, recoverDraft, scrollFor, approvalFor }
+  return { decks, restore, forget, open, ensure, close, draftFor: (id: string) => drafts[id] ?? emptyDraft, updateDraft, recoverDraft, scrollFor, approvalFor }
 }

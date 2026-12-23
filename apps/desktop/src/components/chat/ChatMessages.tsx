@@ -7,9 +7,10 @@ import { FileDiffPreview, type PreviewFileDiff } from './FileDiffPreview'
 import { ChatDiffTabHost, ChatFolderRevealHost } from './ChatDiffTab'
 import { Markdown } from '../ui/components/markdown/Markdown'
 import { ChatActivity, LiveChatActivity, mockTimeline, requiresMockApproval, useMockClock, type MockActivity } from './ChatActivity'
-import { ChatApprovalDock, type ApprovalChange, type ApprovalDecision, type ApprovalMode, type ChatApprovalPresentation, type ChatApprovalHandle } from './ChatApproval'
+import { ChatApprovalDock, type ApprovalChange, type ApprovalDecision, type ChatApprovalPresentation, type ChatApprovalHandle } from './ChatApproval'
 import { useChatFollowScroll, type ChatScrollState } from './useChatFollowScroll'
 import type { ComposerDraft } from '../../shared/composerMentions'
+import type { ApprovalMode } from '../../shared/ai'
 import { ChatUserMessage } from './ChatUserMessage'
 import compactMarkdown from '../../shared/CompactMarkdown.module.css'
 import styles from './ChatMessages.module.css'
@@ -89,7 +90,7 @@ function ResponseCopy({ text, onBranch, finishedAt }: { text: string; onBranch?:
 function AssistantBody({ message, compact }: { message: ChatMessage; compact: boolean }) {
   return <div className={styles.responseBody} data-response-body><DiagramGallery>
     <Markdown content={message.text} size="md" variant={compact ? 'compact' : 'default'}
-      className={compactMarkdown.prose}
+      className={`${compactMarkdown.prose} ${compactMarkdown.chatBoundary}`}
       codeOptions={{ lineNumbers: true }} showDiagramSource={false} />
     {message.fileDiffs && <FileDiffPreview files={message.fileDiffs} />}
   </DiagramGallery></div>
@@ -124,8 +125,19 @@ export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onD
   const approvalDock = useRef<ChatApprovalHandle>(null)
   const collapseOnScroll = useCallback(() => approvalDock.current?.collapse(), [])
   const streaming = messages.some(message => message.live?.status === 'running' || (message.demo && mockRunEndAt(message.demo) > Date.now()))
-  const { scrollArea, content, following, jumpToLatest, pauseFollow } = useChatFollowScroll(messages.length > 0, scrollState, collapseOnScroll, visible, streaming, messages)
+  const { scrollArea, content, following, atLatest, jumpToLatest, pauseFollow } = useChatFollowScroll(messages.length > 0, scrollState, collapseOnScroll, visible, streaming, messages, !!editComposer)
   useImperativeHandle(ref, () => ({ pauseFollow }))
+  useLayoutEffect(() => {
+    if (!visible || !editingTurnId) return
+    const area = scrollArea.current
+    const form = area?.querySelector('textarea[aria-label="Edit message"]')?.closest('form')
+    if (!area || !form) return
+    const bounds = area.getBoundingClientRect(), field = form.getBoundingClientRect()
+    // Keep the editor accessible when replacing a small bubble with a taller form.
+    if (field.top < bounds.top + 8) area.scrollTop += field.top - bounds.top - 8
+    else if (field.bottom > bounds.bottom - 8 && field.height < bounds.height - 16) area.scrollTop += field.bottom - bounds.bottom + 8
+  }, [editingTurnId, visible, scrollArea])
+
   const compact = emptyStateFolderName !== undefined
   const openDiff = useContext(ChatDiffTabHost)
   const revealFolder = useContext(ChatFolderRevealHost)
@@ -205,7 +217,7 @@ export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onD
         <div ref={content} className={styles.messages} role="log" aria-label={visible ? "Messages" : undefined}>
           {messages.map((message, index) => {
             const lastInTurn = message.role === 'assistant' && messages[index + 1]?.role !== 'assistant'
-            const editing = message.role === 'user' && !!message.turnId && message.turnId === editingTurnId
+            const editing = visible && !!editComposer && message.role === 'user' && !!message.turnId && message.turnId === editingTurnId
             const edit = message.role === 'user' && !editing && visible && message.turnId && onEditMessage
               ? () => onEditMessage(message) : undefined
             return (
@@ -243,7 +255,7 @@ export function ChatMessages({ ref, messages, loading, emptyStateFolderName, onD
     </section>
     {activeReview?.demo ? <ChatApprovalDock ref={approvalDock} key={activeReview.demo.id} changes={reviewFiles} composerMenuOpen={composerMenuOpen} presentation={approvalState?.presentation} initialOpen={restoringReview}
       onDecision={decision => onDecision(activeReview.demo!.id, decision)} /> :
-    visible && !following && messages.length > 0 && <Button size="sm" variant="secondary" className={styles.jump} onClick={jumpToLatest}>
+    visible && !following && !atLatest && messages.length > 0 && <Button size="sm" variant="secondary" className={styles.jump} onClick={jumpToLatest}>
       <ArrowDown size={14} aria-hidden="true" /> Jump to latest
     </Button>}
     </div>

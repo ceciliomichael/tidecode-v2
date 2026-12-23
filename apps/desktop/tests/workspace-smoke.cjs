@@ -137,6 +137,8 @@ let sidebarGitCompleted = 0
 let sidebarSearchReads = 0
 let sidebarSnapshotHold
 let directoryHold
+let historyListHold
+let modelRefreshHold
 let documentReads = 0
 let holdImage
 let delayPreview = false
@@ -158,6 +160,7 @@ dialog.showOpenDialog = async (owner, options) => {
 }
 const register = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, listener) => register(channel, async (event, ...args) => {
+  if (channel === 'tidecode:chat:list' && historyListHold) await historyListHold
   if (channel === 'tidecode:projects:directory') {
     directoryRequests.push(args)
     if (args[1] === 'src' && directoryHold) await directoryHold
@@ -199,7 +202,12 @@ ipcMain.handle = (channel, listener) => register(channel, async (event, ...args)
 })
 app.whenReady().then(async () => {
   const editingSmoke = process.argv.includes('--chat-edit-smoke-only')
-  if (process.argv.includes('--chatgpt-integration-only') || editingSmoke) {
+  const customProviderDesignSmoke = process.argv.includes('--custom-provider-design-only')
+  const customProviderIntegrationSmoke = process.argv.includes('--custom-provider-integration-only')
+  const providerComposerSmoke = process.argv.includes('--provider-composer-only') || customProviderDesignSmoke || customProviderIntegrationSmoke
+  const customRequests = []
+  let customCatalogReads = 0, customCatalogHold
+  if (process.argv.includes('--chatgpt-integration-only') || editingSmoke || providerComposerSmoke) {
     const { generateKeyPair, exportJWK, SignJWT } = await import('jose')
     const { publicKey, privateKey } = await generateKeyPair('RS256')
     const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256' }
@@ -217,6 +225,38 @@ app.whenReady().then(async () => {
     }
     global.fetch = async (input, init) => {
       const href = String(input)
+      if (href === 'https://custom-fixture.invalid/v1/models') {
+        customCatalogReads++
+        if (customCatalogHold) await customCatalogHold
+        assert.equal(new Headers(init.headers).get('authorization'),'Bearer custom-fixture-key')
+        assert.equal(init.redirect,'error')
+        return json({data:[{id:'fixture/model',display_name:'Fixture model'}, ...Array.from({length:8},(_,i)=>({id:'fixture/long-model-'+i,display_name:'Very long model name for checking the capped picker width '+i}))]})
+      }
+      if (href === 'https://custom-fixture.invalid/v1/chat/completions' || href === 'http://127.0.0.1:5555/v1/chat/completions') {
+        const body=JSON.parse(init.body), remote=href.startsWith('https:')
+        assert.equal(new Headers(init.headers).get('authorization'), remote?'Bearer custom-fixture-key':null)
+        assert.equal(init.redirect,'error')
+        assert.equal(body.model,'fixture/model')
+        assert.equal(body.stream,true)
+        assert.ok(Array.isArray(body.messages))
+        if (remote) assert.equal(body.think,true,'Selected toggle maps to a boolean request field')
+        else assert.equal(body.reasoning_effort,'high','Selected effort maps to provider wire value')
+        customRequests.push({href,body})
+        const chunk = (delta,finish_reason=null) => ({id:'fixture-chat',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})
+        const thought = body.messages.at(-1)?.content === 'Switch provider in this chat'
+          ? Array.from({length:24},(_,index)=>index<2?'**Reasoning heading '+index+'**':'Reasoning paragraph '+index+' with enough text to require a scrollable conversation.').join('\n\n') : 'Fixture thought'
+        const markdownEdges = {
+          'Verify Markdown heading edge':'# Heading boundary\n\nA normal paragraph follows.',
+          'Verify Markdown list edge':'- List boundary\n- Second item',
+          'Verify Markdown code edge':'```ts\nconst boundary = true;\n```',
+          'Verify Markdown table edge':'| Name | Value |\n| --- | --- |\n| Boundary | 1 |',
+          'Verify Markdown quote edge':'> Quote boundary',
+        }
+        const reply=markdownEdges[body.messages.at(-1)?.content] ?? 'Custom provider reply.'
+        const events=[chunk({role:'assistant',reasoning_content:thought}),chunk({content:reply}),chunk({},'stop'),
+          {id:'fixture-chat',object:'chat.completion.chunk',created:1,model:body.model,choices:[],usage:{prompt_tokens:8,completion_tokens:5,total_tokens:13}}]
+        return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}})
+      }
       if (href === 'https://auth.openai.com/.well-known/jwks.json') return json({ keys: [jwk] })
       if (href === 'https://auth.openai.com/api/accounts/oauth/token') {
         const form = new URLSearchParams(init.body)
@@ -227,11 +267,12 @@ app.whenReady().then(async () => {
       }
       if (href === 'https://api.openai.com/v1/models') {
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-access-token')
+        if (modelRefreshHold) await modelRefreshHold
         return json({ models: [{slug:'gpt-6.1-sol',display_name:'GPT-6.1 Sol',visibility:'list'},{slug:'gpt-6.2-astra',display_name:'GPT-6.2 Astra',visibility:'list'},{slug:'fixture-hidden',display_name:'Hidden',visibility:'hide'}] })
       }
       if (href === 'https://api.openai.com/v1/responses') {
         const body=JSON.parse(init.body)
-        assert.equal(body.model,'gpt-6.1-sol'); assert.equal(body.reasoning.effort,'medium'); assert.equal(body.reasoning.summary,'auto'); assert.equal(body.store,false); assert.equal(body.stream,true)
+        assert.equal(body.model,editingSmoke?'gpt-6.1-sol':'gpt-6.2-astra'); assert.equal(body.reasoning.effort,editingSmoke?'medium':'xhigh'); assert.equal(body.reasoning.summary,'auto'); assert.equal(body.store,false); assert.equal(body.stream,true)
         const latest = JSON.stringify(body.input.filter(message => message.role === 'user').at(-1))
         const boundFile = JSON.stringify('@' + path.join(alpha,'src','main.ts')).slice(1,-1)
         const boundFolder = JSON.stringify('@' + path.join(alpha,'src')).slice(1,-1)
@@ -265,7 +306,9 @@ app.whenReady().then(async () => {
             return
           }
           await new Promise(resolve => setTimeout(resolve, 700))
-          events.slice(0,3).forEach(emit)
+          events.slice(0,2).forEach(emit)
+          await new Promise(resolve => setTimeout(resolve, 500))
+          emit(events[2])
           await new Promise(resolve => setTimeout(resolve, 700))
           if (JSON.stringify(body.input).includes('Stop scroll test')) {
             events.slice(3, -1).forEach(emit)
@@ -320,7 +363,7 @@ app.whenReady().then(async () => {
   const clickText = async (selector, label) => {
     await js(`(() => {
       const item = [...document.querySelectorAll(${JSON.stringify(selector)})].find(el =>
-        el.textContent.trim() === ${JSON.stringify(label)} && el.getClientRects().length)
+        (el.textContent.trim() === ${JSON.stringify(label)} || el.querySelector("[data-model-name]")?.textContent.trim() === ${JSON.stringify(label)}) && el.getClientRects().length)
       if (!item) throw new Error('Missing item: ' + ${JSON.stringify(label)})
       item.click()
     })()`)
@@ -333,6 +376,14 @@ app.whenReady().then(async () => {
       button: pressed || type === 'mouseReleased' ? 'left' : 'none',
       ...(type === 'mouseMoved' ? {} : { clickCount: 1 }),
     })
+  }
+  const checkTransientHover = async (selector, name) => {
+    const bounds=await js(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`)
+    const fill=`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).backgroundColor`
+    await mouse('mouseMoved',bounds.left+bounds.width/2,bounds.top+bounds.height/2)
+    await until(`document.querySelector(${JSON.stringify(selector)}).matches(':hover') && ${fill}!=='rgba(0, 0, 0, 0)'`,name+' paints actual hover')
+    await mouse('mouseMoved',1,1)
+    await until(`!document.querySelector(${JSON.stringify(selector)}).matches(':hover') && ${fill}==='rgba(0, 0, 0, 0)'`,name+' clears pointer hover after leaving')
   }
   const dragMouse = async (x, y, dx, dy) => {
     await mouse('mouseMoved', x, y)
@@ -846,18 +897,128 @@ app.whenReady().then(async () => {
   try {
     await loaded
     await wait(500)
+    if (process.argv.includes('--chat-launch-only')) {
+      const strip = '[aria-label="Open chats"] button[data-tab-id]'
+      const count = () => js(`document.querySelectorAll('${strip}').length`)
+      await selectView('Editor View','editor')
+      await until(`document.querySelectorAll('${strip}').length === 1`, 'First Editor entry has exactly one chat')
+      await click('Projects'); await pick(alpha)
+      await until(hasExplorerText('src'),'Selected project loaded before checking tabs')
+      await until(`document.querySelectorAll('${strip}').length === 1`, 'New project has exactly one chat')
+      await until("(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.view === 'editor' && !!(await window.tidecodeProjects.readWorkspaceState()).value?.projectId)()", 'Editor project workspace saved')
+      await win.webContents.reload()
+      await until(`document.querySelectorAll('${strip}').length === 1`, 'Cold Editor launch has exactly one default chat')
+      await wait(300); assert.equal(await count(),1)
+      await click('New chat')
+      assert.ok(await js(`!document.querySelector('dialog[open]')`),'New chat creates a tab without the palette')
+      assert.equal(await count(),2,'Explicit new chat still creates a separate tab')
+      const originalChatTabTheme=await js('document.documentElement.dataset.theme')
+      for(const theme of ['dark','light']) for(const zoom of [1,1.2]) {
+        await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`)
+        win.webContents.setZoomFactor(zoom)
+        await wait(150)
+        const seam=await js(`(()=>{
+          const strip=document.querySelector('[aria-label="Open chats"]'),tab=strip.querySelector('[data-active="true"]')
+          const outer=strip.closest('header'),a=tab.getBoundingClientRect(),b=outer.getBoundingClientRect(),c=strip.getBoundingClientRect()
+          return {x:(Math.max(a.left,c.left)+Math.min(a.right,c.right))/2,tabBottom:a.bottom,headerBottom:b.bottom,viewport:innerWidth,scale:devicePixelRatio}
+        })()`)
+        let shot
+        for(let attempt=0;attempt<4;attempt++){
+          try {shot=await win.webContents.capturePage(undefined,{stayHidden:true});break}
+          catch(error){if(attempt===3)throw error;await wait(200)}
+        }
+        const {width,height}=shot.getSize(), pixels=shot.toBitmap()
+        const scale=width/seam.viewport, x=Math.round(seam.x*scale), y=Math.round(seam.headerBottom*scale)
+        assert.ok(y>3 && y+3<height && x>=0 && x<width)
+        const colors=[-3,-2,-1,0,1,2,3].map(offset=>Array.from(pixels.subarray(4*((y+offset)*width+x),4*((y+offset)*width+x)+3)).join(','))
+        console.log('Active chat tab bottom seam:',JSON.stringify({theme,seam,colors}))
+        assert.ok(Math.abs(seam.tabBottom-seam.headerBottom)<.06 && colors.every(color=>color===colors[0]),'Active chat tab must touch its panel with no painted bottom seam')
+      }
+      await js(`document.documentElement.dataset.theme=${JSON.stringify(originalChatTabTheme)}`)
+      win.webContents.setZoomFactor(1)
+      await wait(100)
+      assert.ok(await js(`[...document.querySelectorAll('[aria-label="Open chats"] > [data-active]')].every(tab=>getComputedStyle(tab).borderInlineEndColor!=='rgba(0, 0, 0, 0)')`),'The original vertical tab separators remain intact')
+      await selectView('Chat View','chat'); await selectView('Editor View','editor')
+      assert.equal(await count(),2,'Switching views retains explicit session tabs')
+      const tabIds=await js(`[...document.querySelectorAll('${strip}')].map(button=>button.dataset.tabId)`)
+      const selectedTab=await js(`document.querySelector('${strip}[aria-pressed=true]').dataset.tabId`)
+      await until(`(async()=>{const state=(await window.tidecodeProjects.readWorkspaceState()).value;return state?.view==='editor' && state?.editorChatTabs?.some(deck=>deck.active===${JSON.stringify(selectedTab)} && deck.tabs.length===2)})()`,'Tab deck is durably saved')
+      await win.webContents.reload()
+      await wait(650)
+      await until(`document.querySelectorAll('${strip}').length===2`,'Relaunch restores all blank chat tabs')
+      assert.deepEqual(await js(`[...document.querySelectorAll('${strip}')].map(button=>button.dataset.tabId)`),tabIds)
+      assert.equal(await js(`document.querySelector('${strip}[aria-pressed=true]').dataset.tabId`),selectedTab,'Previously selected tab restored')
+
+      const staleId = require('node:crypto').randomUUID()
+      await js(`(async()=> {const saved=await window.tidecodeProjects.readWorkspaceState(); return window.tidecodeProjects.saveWorkspaceState({...saved.value,view:'editor',activeChatId:${JSON.stringify(staleId)},editorChatTabs:[{projectId:saved.value.projectId??'chats',tabs:[{id:${JSON.stringify(staleId)},draft:false}],active:${JSON.stringify(staleId)}}]})})()`)
+      await until(`(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.activeChatId === ${JSON.stringify(staleId)})()`, 'Stale chat reference saved as fixture')
+      await win.webContents.reload()
+      await until(`document.querySelectorAll('${strip}').length === 1 && document.querySelector('${strip}').dataset.tabId !== ${JSON.stringify(staleId)}`, 'Missing chat falls back to one blank tab')
+      await until("(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.activeChatId === null)()", 'Missing chat reference is cleared')
+      const last = await js(`document.querySelector('${strip}').dataset.tabId`)
+      await js(`document.querySelector('[data-tab-id="${last}"]').parentElement.closest('[data-active]').querySelector('button[aria-label^="Close"]').click()`)
+      await until(`!!document.querySelector('button[aria-label="Open AI chat"]') && document.querySelectorAll('${strip}').length===0`,'Closing last chat collapses the side panel without an extra tab')
+      await until(`(async()=>{const state=(await window.tidecodeProjects.readWorkspaceState()).value;return state.layout.editorChatOpen===false && !state.editorChatTabs?.some(deck=>deck.tabs.some(tab=>tab.id===${JSON.stringify(last)}))})()`,'Closed panel and empty deck are saved')
+      await win.webContents.reload()
+      await until(`!!document.querySelector('button[aria-label="Open AI chat"]') && document.querySelectorAll('${strip}').length===0`,'Relaunch retains closed side panel')
+      await click('Open AI chat')
+      await until(`document.querySelectorAll('${strip}').length===1`,'Reopening panel creates one fresh tab')
+      assert.deepEqual(errors,[])
+      console.log('PASS: one default chat on Editor launch; explicit tabs retained')
+      app.exit(0); return
+    }
     if (process.argv.includes('--cross-view-retention-only')) {
       const repo = (...args) => require('node:child_process').execFileSync('git',args,{cwd:alpha,windowsHide:true,stdio:'pipe'})
       repo('init','-b','main'); repo('config','user.email','fixture@example.test'); repo('config','user.name','Fixture'); repo('add','src/main.ts'); repo('commit','-m','Initial fixture')
       writeFileSync(path.join(alpha,'src/main.ts'),'const answer = 900;')
       await js(`(() => { const now=Date.now.bind(Date), later=window.setTimeout.bind(window); let offset=0; Date.now=()=>now()+offset; window.advanceRetentionClock=()=>{offset+=300100}; window.setTimeout=(callback,delay,...args)=>later(callback,delay>=290000&&delay<=300000?80:delay,...args) })()`)
       await selectView('Editor View','editor'); await click('Projects'); await pick(alpha)
-      await selectView('Chat View','chat'); await click('Open side panel')
+      await selectView('Chat View','chat')
+      const headerActionCoordinates = panelLabel => js(`(()=>{const labels=['Terminal',${JSON.stringify(panelLabel)}];return labels.map(label=>{const el=document.querySelector('button[aria-label='+JSON.stringify(label)+']');const box=el.getBoundingClientRect(), glyph=el.querySelector('svg').getBoundingClientRect();return {x:box.x,y:box.y,w:box.width,h:box.height,gx:glyph.x,gy:glyph.y,gw:glyph.width,gh:glyph.height}})})()`)
+      assert.ok(await js(`!document.querySelector('button[aria-label="Open Source Control"]')`),'No separate Source Control shortcut in the Chat header')
+      const closedSideActions=await headerActionCoordinates('Open side panel')
+
+      await click('Open side panel')
       await until(`!!document.querySelector('[aria-label="Source Control panel"] button[aria-label="Preview src/main.ts"]')`,'Git change available in Chat')
+      assert.ok(await js(`(()=>{const tab=document.querySelector('button[aria-label="Source Control tab"]');const label=[...tab.querySelectorAll('span')].find(item=>item.textContent==='Source Control');const icon=tab.querySelector('svg');const close=tab.closest('[data-active]').querySelector('button[aria-label="Close Source Control tab"]');return label && getComputedStyle(label).display!=='none' && label.getBoundingClientRect().width>0 && icon.getBoundingClientRect().width>0 && close.getBoundingClientRect().width>0 && document.getElementById(tab.getAttribute('aria-describedby'))?.textContent==='Source Control'})()`),'Source Control tab restores its visible icon, label, close control and tooltip')
+
+      await click('Collapse side panel')
+      await until('!!document.querySelector(\'button[aria-label="Open side panel"]\')','Close warmed Source Control panel')
+      const retainedClosedActions=await headerActionCoordinates('Open side panel')
+      assert.ok(closedSideActions.every((button,i)=>Object.keys(button).every(key=>Math.abs(button[key]-retainedClosedActions[i][key])<.06)),'Closing a retained side panel must not shift the toolbar: '+JSON.stringify({closedSideActions,retainedClosedActions}))
+      await click('Open side panel')
+      await until(`!!document.querySelector('[aria-label="Source Control panel"] button[aria-label="Preview src/main.ts"]')`,'Reopen retained Source Control panel')
+
       await type('Commit message','Retain draft across expiry')
       await js(`void(window.savedSourcePanel=document.querySelector('[aria-label="Source Control panel"] [aria-label="Source Control"]'))`)
       await click('Preview src/main.ts')
       await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`,'Chat diff opens')
+      assert.ok(await js(`!document.querySelector('button[aria-label="Open Source Control"]')`),'No separate Source Control shortcut in the open panel header')
+      const openSideActions=await headerActionCoordinates('Collapse side panel')
+      const sameHeaderPositions=(before,after)=>before.every((button,index)=>Object.keys(button).every(key=>Math.abs(button[key]-after[index][key])<.06))
+      assert.ok(sameHeaderPositions(closedSideActions,openSideActions),'Open and closed toolbar controls and glyphs remain at the same coordinates: '+JSON.stringify({closedSideActions,openSideActions}))
+      const sideDivider=await dividerGeometry('Resize Chat side panel')
+      await dragMouse(sideDivider.x,sideDivider.y,48,0)
+      assert.ok(sameHeaderPositions(closedSideActions,await headerActionCoordinates('Collapse side panel')),'Resizing the open panel does not move the right-hand controls')
+
+      await click('Source Control tab')
+      await until(`!!document.querySelector('[aria-label="Source Control panel"]') && document.querySelectorAll('[data-tab-id="chat-source-control"]').length===1`,'Selecting the existing Source Control tab does not duplicate it')
+      await click('Source Control tab')
+      assert.ok(await js(`document.querySelector('[aria-label="Source Control panel"]') && document.querySelectorAll('[data-tab-id="chat-source-control"]').length===1`),'Selecting Source Control again does not collapse or duplicate it')
+      await js(`[...document.querySelectorAll('[aria-label="Source Control panel"] [data-tab-id]')].find(tab=>tab.dataset.tabId!=='chat-source-control').click()`)
+      await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`,'Existing diff remains available after opening Source Control')
+
+      assert.ok(await js(`[...document.querySelectorAll('[aria-label="Diff panel"] [data-tab-id]')].some(tab=>tab.dataset.tabId!=='chat-source-control' && [...tab.querySelectorAll('span')].some(label=>label.textContent.includes('main.ts') && getComputedStyle(label).display!=='none'))`),'Adjacent diff tab still displays its filename')
+
+      await click('Collapse side panel')
+      await until('!!document.querySelector(\'button[aria-label="Open side panel"]\')','Close panel while retaining source and diff')
+      assert.ok(sameHeaderPositions(closedSideActions,await headerActionCoordinates('Open side panel')),'Closing after viewing and resizing a retained diff does not shift the controls')
+      await click('Open side panel')
+      await until('!!document.querySelector(\'button[aria-label="Collapse side panel"]\')','Reopen the retained side panel')
+      await js(`[...document.querySelectorAll('[aria-label="Source Control panel"] [data-tab-id]')].find(tab=>tab.dataset.tabId!=='chat-source-control').click()`)
+      await until(`!!document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')`,'Retained diff reopens without dropping the toolbar alignment')
+      assert.ok(sameHeaderPositions(closedSideActions,await headerActionCoordinates('Collapse side panel')),'Reopened toolbar stays aligned')
+
       await js(`void(window.savedModeDiff=document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor'))`)
       await selectView('Editor View','editor')
       await until(`document.querySelector('main [data-editor-git-diff] .monaco-diff-editor')===window.savedModeDiff`,'Editor rehosts exact viewer')
@@ -869,6 +1030,9 @@ app.whenReady().then(async () => {
       assert.ok(await js(`document.querySelector('[aria-label="Diff panel"] .monaco-diff-editor')===window.savedModeDiff`),'Selected diff remains warm')
       await click('Source Control tab')
       await until(`document.querySelector('[aria-label="Commit message"]')?.value==='Retain draft across expiry'`,'Expired Source Control restores draft')
+      await click('Close Source Control tab')
+      await until(`!document.querySelector('[data-tab-id="chat-source-control"]') && !!document.querySelector('[aria-label="Diff panel"]')`,'Close Source Control without affecting the diff')
+
       assert.deepEqual(errors,[])
       console.log('PASS: exact Git viewer identity across Chat/Editor mode changes; Source Control expiry retains draft')
       app.exit(0); return
@@ -895,7 +1059,7 @@ app.whenReady().then(async () => {
       const tabs = () => js(`[...document.querySelectorAll('${strip} button[data-tab-id]')].map(button => ({id: button.dataset.tabId, active: button.getAttribute('aria-pressed') === 'true', label: button.textContent.trim()}))`)
       const openNew = async () => {
         await click('New chat')
-        await clickText('[data-command-id]', 'New thread')
+        assert.ok(await js(`!document.querySelector('dialog[open]')`),'New chat bypasses the command menu')
       }
       const selectTab = async id => {
         await js(`document.querySelector('${strip} button[data-tab-id="${id}"]').click()`)
@@ -1315,9 +1479,15 @@ app.whenReady().then(async () => {
       await js(`(() => {${contextTip}.style.removeProperty('padding-block-end');${contextTrigger}.style.removeProperty('transform')})()`)
       async function checkPalette(selector) {
         assert.deepEqual(await rowSize(selector), [36, '10px'])
+        await checkTransientHover(selector,'Command palette '+selector)
         assert.ok(await js(`(() => { const panel = document.querySelector('dialog[open]'); const row = panel.querySelector(${JSON.stringify(selector)}); const search = panel.querySelector('[data-command-search] input'); return panel.getBoundingClientRect().width <= 640.5 && Math.abs(search.getBoundingClientRect().height - 40) < 1 && getComputedStyle(row).fontSize === '14px' })()`), 'Shared compact command palette geometry')
         assert.ok(await js(`(() => { const row=document.querySelector(${JSON.stringify(selector)}); const css=getComputedStyle(row); return css.paddingInlineStart==='14px' && css.paddingInlineEnd==='14px' })()`), 'Entire clickable row has equal larger inner padding')
       }
+      await click('Filter threads')
+      await checkTransientHover('[role=menu][aria-label="Filter threads"] [role=menuitem]','Thread filter menu')
+      await js(`document.querySelector('[role=menu][aria-label="Filter threads"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))`)
+      await until(`document.querySelector('[role=menu][aria-label="Filter threads"]').dataset.navigation==='keyboard'`,'Action menu retains keyboard focus navigation')
+      await click('Filter threads')
       await click('Projects (All threads)')
       await checkPalette('[data-command-id="add-project"]')
       await pick(alpha)
@@ -1333,8 +1503,7 @@ app.whenReady().then(async () => {
       await checkPalette('[data-command-id="history-view"],[data-command-id="history-project"]')
       await closeDialog()
       await click('New chat')
-      await checkPalette('[data-command-id="new-thread"]')
-      await closeDialog()
+      assert.ok(await js(`!document.querySelector('dialog[open]')`),'Editor New chat bypasses the menu')
       assert.deepEqual(errors, [])
       console.log('PASS: Compact shared command menus for Chat, Editor, Projects and History')
       app.exit(0)
@@ -1346,12 +1515,497 @@ app.whenReady().then(async () => {
       app.exit(0)
       return
     }
-    if (process.argv.includes('--chatgpt-integration-only')) {
+    if (process.argv.includes('--chatgpt-integration-only') || providerComposerSmoke) {
+      const compactAppearance = selector => js(`(() => {const field=document.querySelector(${JSON.stringify(selector)}), style=getComputedStyle(field); return [field.getBoundingClientRect().height,style.borderRadius,style.backgroundColor,style.boxShadow,style.fontSize,style.lineHeight,style.borderTopWidth,style.borderTopColor]})()`)
+      await until(`getComputedStyle(document.querySelector('[aria-label="Search threads and projects"]')).backgroundColor !== 'rgba(0, 0, 0, 0)'`,'Sidebar search has its painted theme surface')
+      const sidebarField = await compactAppearance('[aria-label="Search threads and projects"]')
+      const searchPadding = await js(`(()=>{const style=getComputedStyle(document.querySelector('[aria-label="Search threads and projects"]'));return {inline:style.paddingRight,top:style.paddingTop,bottom:style.paddingBottom}})()`)
+      const textFieldPadding = selector => js(`(()=>{const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));return {inline:style.paddingLeft,top:style.paddingTop,bottom:style.paddingBottom}})()`)
+
       await click('Settings')
       const nav = name => js(`[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')].find(item => item.textContent.startsWith(${JSON.stringify(name)})).click()`)
+      const rememberedTheme = await js('document.documentElement.dataset.theme')
+      await js("document.documentElement.dataset.theme='light'")
+      for (const name of ['General','Providers','Models']) {
+        await nav(name)
+        await until(`(()=>{const items=[...document.querySelectorAll('[aria-label="Settings navigation"] [data-sidebar-item]')];const active=items.find(item=>item.dataset.active==='true');return active?.textContent.startsWith(${JSON.stringify(name)}) && getComputedStyle(active).boxShadow.includes('inset') && items.filter(item=>item!==active).every(item=>getComputedStyle(item).boxShadow==='none')})()`,name+' has a selected-only light-mode inset border')
+      }
+      assert.ok(await js(`(()=>{const selected=document.querySelector('[aria-label="Settings navigation"] [data-sidebar-item][data-active="true"]');const probe=document.createElement('div');probe.style.borderColor='var(--workspace-active-border)';selected.append(probe);const color=getComputedStyle(probe).borderTopColor;probe.remove();return getComputedStyle(selected).boxShadow.includes(color)})()`),'Settings border uses the same workspace active color as Chat threads')
+      await js("document.documentElement.dataset.theme='dark'")
+      await until(`getComputedStyle(document.querySelector('[aria-label="Settings navigation"] [data-sidebar-item][data-active="true"]')).boxShadow==='none'`,'Dark mode selected Settings item remains borderless')
+      await js(`document.documentElement.dataset.theme=${JSON.stringify(rememberedTheme)}`)
+      const selectHoverAppearance = async label => {
+        const selector = '[role=combobox][aria-label='+JSON.stringify(label)+']'
+        await mouse('mouseMoved', 5, 5)
+        await wait(180)
+        const base = await compactAppearance(selector)
+        const rect = await js(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`)
+        await mouse('mouseMoved',rect.left+rect.width/2,rect.top+rect.height/2)
+        await wait(220)
+        const hover=await compactAppearance(selector)
+        assert.notEqual(hover[2],base[2],label+' has a visible hover fill')
+        return {base:base[2],hover:hover[2],radius:base[1],border:base[7]}
+      }
+      await nav('General')
+      await until(`!!document.querySelector('[role=combobox][aria-label="Language"]')`,'General language select visible')
+      const languageSelectAppearance=await selectHoverAppearance('Language')
+      await click('Language')
+      await until(`document.querySelector('[role=listbox][aria-label="Language"]')?.matches(':popover-open')`,'Language dropdown opens')
+      assert.ok(await js(`[...document.querySelectorAll('[role=listbox][aria-label="Language"] [role=option]')].every(row=>Math.abs(row.getBoundingClientRect().height-28)<1 && getComputedStyle(row).fontSize==='13px')`),'Language uses the same compact 28px menu rows as the dialogs')
+      await click('Language')
+
       await nav('Providers')
       const panel = '[aria-label="Settings content"]'
       await until(`document.querySelector('${panel}')?.innerText.includes('Not connected')`, 'Providers shows disconnected state')
+      assert.deepEqual(await js(`[...document.querySelectorAll('${panel} [data-provider]')].map(card=>[card.dataset.provider, card.querySelector('h2').textContent, !!card.querySelector('svg'), getComputedStyle(card).boxShadow])`), [
+        ['openai','OpenAI',true,'none'], ['anthropic','Anthropic',true,'none'], ['google','Google Gemini',true,'none'], ['deepseek','DeepSeek',true,'none']
+      ],'Providers uses consistent, flat branded cards')
+      assert.ok(await js(`[...document.querySelectorAll('${panel} [data-provider]')].every(card=>{
+        const logo=card.querySelector('svg').parentElement.getBoundingClientRect(), title=card.querySelector('h2').getBoundingClientRect(), subtitle=card.querySelector('p').getBoundingClientRect();
+        return Math.abs(logo.top-title.top)<1 && Math.abs(logo.bottom-subtitle.bottom)<1 && Math.abs(title.bottom-subtitle.top)<1;
+      })`),'Provider logo box exactly spans the two text rows')
+      assert.equal(await js(`[...document.querySelectorAll('${panel} [data-provider]:not([data-provider=openai])')].filter(card=>card.textContent.includes('Not available yet')&&!card.querySelector('button')).length`),3,'Future integrations have no misleading Connect action')
+      assert.ok(await js(`!document.querySelector('${panel}').innerText.includes('Credentials stay encrypted on this device')`),'Removed standalone disclosure text')
+      await clickText('${panel} button'.replace('${panel}',panel),'Add custom provider')
+      await until(`document.querySelector('dialog[open]')?.textContent.includes('Add custom provider')`, 'Custom provider design opens in shared dialog')
+      assert.ok(await js(`(() => {const dialog=document.querySelector('dialog[open]');return dialog.querySelector('input[placeholder="My provider"]') && dialog.querySelector('input[type=url]') && !dialog.querySelector('input[type=password]').disabled && [...dialog.querySelectorAll('button')].some(b=>b.textContent.trim()==='Add provider'&&b.disabled)})()`),'Custom provider cannot submit before required fields are entered')
+      await until(`document.querySelector('dialog[open] input[placeholder="My provider"]')?.getBoundingClientRect().height===36`, 'Custom provider dialog settles at compact dimensions')
+      assert.deepEqual(await compactAppearance('dialog[open] input[placeholder="My provider"]'),sidebarField,'Custom provider field reuses exact sidebar search styling')
+      for(const label of ['Provider name','Base URL','API key']) assert.deepEqual(await textFieldPadding('dialog[open] input[aria-label='+JSON.stringify(label)+']'),searchPadding,'Provider text inset matches search padding')
+      assert.equal(await js(`getComputedStyle(document.querySelector('[role=combobox][aria-label="Model discovery"]')).paddingLeft`),searchPadding.inline,'Dialog dropdown aligns with text inputs')
+
+      assert.deepEqual(await selectHoverAppearance('Model discovery'),languageSelectAppearance,'Provider dropdown matches General language hover and outline')
+      await click('Model discovery')
+      await until(`document.querySelector('[role=listbox][aria-label="Model discovery"]')?.matches(':popover-open')`, 'Dropdown opens')
+      const menuGeometry = await js(`(() => {const menu=document.querySelector('[role=listbox][aria-label="Model discovery"]');return {width:menu.getBoundingClientRect().width, anchor:document.querySelector('[role=combobox][aria-label="Model discovery"]').getBoundingClientRect().width, rows:[...menu.querySelectorAll('[role=option]')].map(row=>row.getBoundingClientRect().height)}})()`)
+      assert.ok(Math.abs(menuGeometry.width-menuGeometry.anchor)<1 && menuGeometry.rows.every(height=>Math.abs(height-28)<1),'Custom dropdown stays compact: '+JSON.stringify(menuGeometry))
+      const optionBounds=await js(`document.querySelector('[role=listbox][aria-label="Model discovery"] [role=option][aria-selected="false"]').getBoundingClientRect().toJSON()`)
+      await mouse('mouseMoved',optionBounds.left+optionBounds.width/2,optionBounds.top+optionBounds.height/2)
+      await wait(220)
+      assert.equal(await js(`getComputedStyle(document.querySelector('[role=listbox][aria-label="Model discovery"] [role=option][aria-selected="false"]')).backgroundColor`),languageSelectAppearance.hover,'Menu row visibly highlights on pointer hover')
+      await checkTransientHover('[role=listbox][aria-label="Model discovery"] [role=option][aria-selected="false"]','Custom provider dropdown')
+      assert.ok(await js(`getComputedStyle(document.querySelector('[role=listbox][aria-label="Model discovery"] [role=option][aria-selected="true"]')).backgroundColor!=='rgba(0, 0, 0, 0)'`),'Actual selected dropdown value remains highlighted')
+      await js(`document.querySelector('[role=listbox][aria-label="Model discovery"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))`)
+      await until(`document.querySelector('[role=listbox][aria-label="Model discovery"]').dataset.navigation==='keyboard'`,'Keyboard navigation still has distinct active feedback')
+
+      await clickText('[role=option]','Enter model IDs manually')
+      await until(`!!document.querySelector('dialog[open] textarea[placeholder="One model ID per line"]')`, 'Manual model IDs layout can be previewed')
+      await type('Model IDs','custom/model-one\ncustom/model-two')
+      assert.ok(await js(`!document.querySelector('dialog[open] [data-custom-reasoning]') && ![...document.querySelectorAll('dialog[open] button')].some(button=>button.textContent.includes('Configure'))`),'Provider setup stays separate from reasoning configuration')
+      await clickText('dialog[open] button','Cancel')
+      await until(`!document.querySelector('dialog[open]')`, 'Preview closes without adding a provider')
+      assert.deepEqual((await js('window.tidecodeAi.state()')).value.profiles,[],'Preview does not add fake connections')
+      if (customProviderDesignSmoke) {
+        assert.deepEqual(errors, [])
+        console.log('PASS: compact custom provider setup keeps model configuration separate')
+        app.exit(0); return
+      }
+      if (customProviderIntegrationSmoke) {
+        const providerState = async () => (await js('window.tidecodeAi.state()')).value
+        async function openCustom(name, url, key, manual=false) {
+          await clickText(`${panel} button`,'Add custom provider')
+          await type('Provider name',name); await type('Base URL',url); await type('API key',key)
+          if (manual) {
+            await click('Model discovery'); await clickText('[role=option]','Enter model IDs manually')
+            await type('Model IDs','fixture/model')
+          }
+        }
+        await openCustom('Custom gateway','https://custom-fixture.invalid/v1','custom-fixture-key')
+        await clickText('dialog[open] button','Add provider')
+        await until(`!document.querySelector('dialog[open]') && document.querySelector('${panel}').innerText.includes('Custom gateway')`,'Automatic catalog discovery saves the provider')
+        let state = await providerState()
+        const remote = state.customProviders[0]
+        assert.equal(remote.models[0].id,'fixture/model')
+        assert.ok(remote.models.every(model=>!model.enabled),'New automatically discovered models are unchecked')
+        assert.ok(remote.models.every(model=>model.contextWindowTokens===4096),'Discovered custom models default to a 4096-token context')
+        assert.ok(!JSON.stringify(state).includes('custom-fixture-key'),'Renderer never receives stored API key')
+        const tokenFile=path.join(home,'.tidecode','v2','ai','chatgpt.enc')
+        assert.ok(existsSync(tokenFile) && !readFileSync(tokenFile).includes(Buffer.from('custom-fixture-key')),'Custom key is encrypted on disk')
+        await clickText(`[data-provider="${remote.id}"] button`,'Edit')
+        assert.ok(await js(`document.querySelector('dialog[open] input[aria-label="Base URL"]').readOnly && !document.querySelector('dialog[open] [data-custom-reasoning]')`),'Provider editing remains compact and endpoint identity immutable')
+        await clickText('dialog[open] button','Cancel')
+        await nav('Models')
+        await click('Configure Fixture model from Custom gateway')
+        assert.deepEqual(await selectHoverAppearance('Reasoning control'),languageSelectAppearance,'Model dialog dropdown matches General language hover and outline')
+        await click('Reasoning control'); await clickText('[role=option]','On / Off')
+        await click('Thinking request format'); await clickText('[role=option]','Reasoning effort (high / none)')
+        await clickText('[data-custom-reasoning] button','Request mapping')
+        assert.deepEqual(await js(`[...document.querySelectorAll('[data-custom-reasoning] input')].map(input=>input.value)`),['reasoning_effort','"high"','"none"'],'Reasoning effort preset supplies exact LM Studio on/off string values')
+        await click('Default thinking'); assert.deepEqual(await js(`[...document.querySelectorAll('[role=listbox][aria-label="Default thinking"] [role=option]')].map(option=>option.textContent.trim().replace(/\u2713$/, ""))`),['Off','On']); await click('Default thinking')
+        assert.equal(await js(`document.querySelector('input[aria-label="Max context window"]').value`),'4096','Custom model editor starts at 4096 tokens')
+        await type('Max context window','32768')
+        assert.deepEqual(await textFieldPadding('input[aria-label="Max context window"]'),searchPadding,'Numeric field text matches the search field padding')
+        assert.equal(await js(`getComputedStyle(document.querySelector('[role=combobox][aria-label="Reasoning control"]')).paddingLeft`),searchPadding.inline,'Model dropdown aligns with numeric input text')
+
+        await js(`(()=>{const field=document.querySelector('input[aria-label="Max context window"]');field.focus();field.setSelectionRange(field.value.length,field.value.length)})()`)
+        await win.webContents.insertText('e')
+        await wait(50)
+        assert.equal(await js(`document.querySelector('input[aria-label="Max context window"]').value`),'32768','Exponent text cannot enter a token-count field')
+        await win.webContents.insertText('1.5')
+        await wait(50)
+        assert.equal(await js(`document.querySelector('input[aria-label="Max context window"]').value`),'32768','Invalid pasted decimal is rejected rather than silently reinterpreted')
+        await win.webContents.sendInputEvent({type:'keyDown',keyCode:'Up'})
+        await win.webContents.sendInputEvent({type:'keyUp',keyCode:'Up'})
+        await until(`document.querySelector('input[aria-label="Max context window"]').value==='32769'`,'Keyboard increases numeric field')
+        await win.webContents.sendInputEvent({type:'keyDown',keyCode:'Down'})
+        await win.webContents.sendInputEvent({type:'keyUp',keyCode:'Down'})
+        await until(`document.querySelector('input[aria-label="Max context window"]').value==='32768'`,'Keyboard decreases numeric field')
+
+        const spinGeometry=await js(`(()=>{const field=document.querySelector('input[aria-label="Max context window"]');const stepper=field.parentElement.querySelector('[data-number-stepper]');const a=field.getBoundingClientRect(), b=stepper.getBoundingClientRect();return {radius:getComputedStyle(stepper).borderRadius,width:b.width,buttonRadii:[...stepper.querySelectorAll('button')].map(button=>getComputedStyle(button).borderRadius),right:a.right-b.right,left:parseFloat(getComputedStyle(field).paddingLeft)+parseFloat(getComputedStyle(field).borderLeftWidth),top:b.top-a.top,bottom:a.bottom-b.bottom,appearance:getComputedStyle(field).appearance,spinAppearance:getComputedStyle(field,'::-webkit-inner-spin-button').webkitAppearance}})()`)
+        assert.ok(spinGeometry.radius==='5px' && spinGeometry.width===16 && spinGeometry.buttonRadii.join(',')==='5px 5px 0px 0px,0px 0px 5px 5px' && Math.abs(spinGeometry.left-(parseFloat(searchPadding.inline)+1))<1 && Math.abs(spinGeometry.right-spinGeometry.left)<1 && Math.abs(spinGeometry.top-7)<1 && Math.abs(spinGeometry.bottom-spinGeometry.top)<1,'Rounded stepper matches text inline inset and has balanced vertical insets: '+JSON.stringify(spinGeometry))
+        assert.ok(await js(`(()=>{const field=document.querySelector('input[aria-label="Max context window"]');const stepper=field.parentElement.querySelector('[data-number-stepper]');const original=stepper.getBoundingClientRect();field.parentElement.style.setProperty('--compact-field-height','44px');const larger=stepper.getBoundingClientRect();field.parentElement.style.removeProperty('--compact-field-height');return larger.height>original.height && larger.width>original.width && Math.abs(larger.width/larger.height-8/11)<.05})()`),'Stepper scales proportionally with the input height')
+        await click('Increase max context window')
+        assert.equal(await js(`document.querySelector('input[aria-label="Max context window"]').value`),'32769')
+        await click('Decrease max context window')
+        assert.equal(await js(`document.querySelector('input[aria-label="Max context window"]').value`),'32768')
+
+        await clickText('dialog[open] button','Save changes')
+        await until(`!document.querySelector('dialog[open]')`,'High/none preset saves')
+        const effortToggle= (await providerState()).customProviders.find(p=>p.id===remote.id).models[0].reasoning
+        assert.equal(effortToggle.format,'reasoning_effort'); assert.equal(effortToggle.defaultValue,'off')
+        assert.equal(effortToggle.enabled,'"high"'); assert.equal(effortToggle.disabled,'"none"')
+        assert.equal((await providerState()).customProviders.find(p=>p.id===remote.id).models[0].contextWindowTokens,32768)
+        await click('Configure Fixture model from Custom gateway')
+        await click('Thinking request format'); await clickText('[role=option]','Boolean (think)')
+        const mappingButton = `[...document.querySelectorAll('[data-custom-reasoning] button')].find(button=>button.textContent.trim()==='Request mapping')`
+        assert.ok(await js(`(()=>{const button=${mappingButton}; const group=document.querySelector('[data-custom-reasoning]');return button.getAttribute('aria-expanded')==='false' && Math.abs(button.getBoundingClientRect().width-group.getBoundingClientRect().width)<1 && document.getElementById(button.getAttribute('aria-controls')).hidden})()`),'Mapping uses a collapsed full-width shared toggle')
+        await clickText('[data-custom-reasoning] button','Request mapping')
+        assert.ok(await js(`(()=>{const button=${mappingButton};return button.getAttribute('aria-expanded')==='true' && !document.getElementById(button.getAttribute('aria-controls')).hidden})()`),'Request mapping opens from its button')
+        const originalTheme = await js('document.documentElement.dataset.theme')
+        for (const [theme,fill] of [['dark','rgb(59, 59, 59)'],['light','rgb(222, 222, 222)']]) {
+          await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`)
+          await until(`getComputedStyle(${mappingButton}).backgroundColor===${JSON.stringify(fill)}`,'Mapping uses exact Replace selected fill in '+theme)
+        }
+        await js(`document.documentElement.dataset.theme=${JSON.stringify(originalTheme)}`)
+
+        await clickText('[data-custom-reasoning] button','Request mapping')
+        assert.ok(await js(`(()=>{const button=${mappingButton};return button.getAttribute('aria-expanded')==='false' && document.getElementById(button.getAttribute('aria-controls')).hidden})()`),'Request mapping can collapse again')
+        await click('Default thinking'); await clickText('[role=option]','On')
+        await clickText('dialog[open] button','Save changes')
+        await until('!document.querySelector(\'dialog[open]\')','Saved automatic model reasoning')
+        const rejected = await js(`window.tidecodeAi.saveCustomProvider({id:${JSON.stringify(remote.id)},name:'Custom gateway',baseURL:'https://different.invalid/v1',apiKey:'different-key',discovery:'manual',models:['fixture/model']})`)
+        assert.ok(!rejected.ok && rejected.message.includes('original connection'),'Editing cannot redirect a saved provider identity to a different endpoint')
+        await nav('Providers')
+        assert.ok(await js(`![...document.querySelectorAll('[data-provider="${remote.id}"] button')].some(button=>button.textContent.includes('Refresh models'))`),'No manual model refresh button')
+        const beforeRefresh=customCatalogReads
+        let releaseRefresh
+        customCatalogHold=new Promise(resolve=>{releaseRefresh=resolve})
+        const refreshing=js(`window.tidecodeAi.refreshCustomProvider(${JSON.stringify(remote.id)})`)
+        try {
+          for(let i=0;i<40&&customCatalogReads===beforeRefresh;i++) await wait(50)
+          assert.ok(customCatalogReads>beforeRefresh,'Background discovery started')
+          const toggled=await js(`window.tidecodeAi.setModelEnabled("fixture/model",false,${JSON.stringify(remote.id)})`)
+          assert.ok(toggled.ok,'Slow discovery does not block a model toggle')
+          const reenabled=await js(`window.tidecodeAi.setModelEnabled("fixture/model",true,${JSON.stringify(remote.id)})`)
+          assert.ok(reenabled.ok)
+        } finally { customCatalogHold=undefined; releaseRefresh() }
+        assert.ok((await refreshing).ok)
+        assert.equal((await providerState()).customProviders[0].models[0].reasoning.type,'toggle','Refresh preserves configured reasoning')
+        assert.equal((await providerState()).customProviders[0].models[0].contextWindowTokens,32768,'Refresh preserves context window')
+        assert.ok((await js(`window.tidecodeAi.setModelEnabled("fixture/model",false,${JSON.stringify(remote.id)})`)).ok)
+        await openCustom('Local gateway','http://127.0.0.1:5555/v1','',true)
+        await clickText('dialog[open] button','Add provider')
+        await until(`!document.querySelector('dialog[open]') && document.querySelector('${panel}').innerText.includes('Local gateway')`,'Manual provider saves independently')
+        state=await providerState()
+        const local=state.customProviders.find(p=>p.name==='Local gateway')
+        assert.ok(local.models.every(model=>!model.enabled),'Manually added models are unchecked too')
+        assert.ok(local.models.every(model=>model.contextWindowTokens===4096),'Manually added models also default to 4096 tokens')
+        assert.equal(state.models.filter(m=>m.id==='fixture/model').length,2,'Duplicate raw model IDs across providers remain distinct')
+        await nav('Models')
+        await click('Configure fixture/model from Local gateway')
+        await click('Reasoning control'); await clickText('[role=option]','Token budget')
+        assert.equal(await js(`document.querySelectorAll('[data-custom-reasoning] input[role=spinbutton]').length`),3,'Budget configuration is isolated in model editor')
+        await click('Reasoning control'); await clickText('[role=option]','Effort levels')
+        await click('Default effort'); assert.deepEqual(await js(`[...document.querySelectorAll('[role=listbox][aria-label="Default effort"] [role=option]')].map(option=>option.textContent.trim().replace(/\u2713$/, ""))`),['low','medium','high']); await clickText('[role=option]','high')
+        await type('Max context window','65536')
+        await clickText('dialog[open] button','Save changes')
+        await until(`!document.querySelector('dialog[open]')`,'Manual model reasoning is saved independently from provider')
+        const row = name => `[...document.querySelectorAll('[data-model-row]')].find(row=>row.textContent.includes(${JSON.stringify(name)}))`
+        await until(`!!(${row('Custom gateway')}) && !!(${row('Local gateway')})`,'Unified catalog renders both providers')
+        await js(`(${row('Custom gateway')}).querySelector('h3').click()`)
+        await until(`(${row('Custom gateway')}).querySelector('input').checked && !(${row('Local gateway')}).querySelector('input').checked`,'Whole row enables only its own provider model')
+        await js(`(${row('Local gateway')}).querySelector('input').click()`)
+        await until(`(${row('Local gateway')}).querySelector('input').checked`,'Checkbox itself toggles exactly once')
+        for (const model of remote.models.slice(1)) {
+          const catalogRow = `[...document.querySelectorAll('[data-model-row]')].find(row=>row.textContent.includes(${JSON.stringify(model.name)}))`
+          await js(`(${catalogRow}).querySelector('input').click()`)
+          await until(`(${catalogRow}).querySelector('input').checked`,'Explicitly enable a long model for geometry testing')
+        }
+
+        await click('Back to app')
+        await click('Model')
+        await checkTransientHover('[role=listbox][aria-label="Model"] [role=option][aria-selected="false"]','Searchable model picker')
+        assert.ok(await js(`getComputedStyle(document.querySelector('[role=listbox][aria-label="Model"] [role=option][aria-selected="true"]')).backgroundColor!=='rgba(0, 0, 0, 0)'`),'Model picker retains the real selected value')
+
+        assert.ok(await js(`(()=>{const list=document.querySelector('[role=listbox][aria-label="Model"]');const panel=list.closest('[popover]');const rect=list.getBoundingClientRect();const wall=panel.getBoundingClientRect();const label=[...list.querySelectorAll('[data-model-name]')].find(el=>el.textContent.startsWith('Very long'));return list.scrollHeight>list.clientHeight && Math.abs(rect.right-wall.right)<1 && Math.abs(rect.bottom-wall.bottom)<1 && label.scrollWidth>label.clientWidth && getComputedStyle(label).textOverflow==='ellipsis'})()`),'Scrollable model rows are truncated and the scroll viewport reaches the right and bottom walls')
+        await js(`[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Custom gateway')).click()`)
+        await until(`document.querySelector('[data-context-indicator]')?.dataset.contextMax==='32768'`,'Custom model context indicator uses configured maximum')
+        await click('Thinking'); assert.deepEqual(await js(`[...document.querySelectorAll('[role=listbox][aria-label="Thinking"] [role=option]')].map(option=>option.textContent.trim().replace(/\u2713$/, ""))`),['Off','On']); await js(`[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.trim().replace(/\u2713$/, "").startsWith('On')).click()`)
+        await click('Settings'); await nav('Models')
+        await click('Configure Fixture model from Custom gateway')
+        await type('Max context window','49152')
+        await clickText('dialog[open] button','Save changes')
+        await until(`!document.querySelector('dialog[open]')`,'Context-only model edit saves')
+        await click('Back to app')
+        await until(`document.querySelector('[data-context-indicator]')?.dataset.contextMax==='49152'`,'Selected model context window updates in composer without restart')
+        await type('Message','Test the custom toggle')
+        await click('Send message')
+        await until(`document.querySelector('[aria-label="Assistant"]')?.textContent.includes('Custom provider reply.') && !!document.querySelector('button[aria-label="Send message"]')`,'Custom streamed answer completed')
+        assert.ok(await js(`(()=>{const message=document.querySelector('[aria-label="Assistant"]');const action=message.querySelector('button[aria-label="Copy response"]');const text=[...message.querySelectorAll('p')].find(p=>p.textContent==='Custom provider reply.');return action && text && action.getBoundingClientRect().top-text.getBoundingClientRect().bottom>=4})()`),'Assistant reply has breathing room above Copy and Branch')
+        assert.ok(await js(`(()=>{const message=document.querySelector('[aria-label="Assistant"]');const body=message.querySelector('[data-response-body]');const branch=message.querySelector('button[aria-label="Branch in new chat"] svg');return Math.abs(body.getBoundingClientRect().right-branch.getBoundingClientRect().right)<1})()`),'Visible Branch glyph aligns to the response body right edge')
+        const saved=(await js('window.tidecodeChatHistory.list()')).value[0]
+        assert.equal(saved.providerProfileId,remote.id)
+        const messages=(await js(`window.tidecodeChatHistory.read(${JSON.stringify(saved.id)})`)).value
+        assert.equal(messages[1].live.reasoning,'Fixture thought')
+        assert.equal(messages[1].live.usage.inputTokens,8)
+        await click('Model')
+        assert.ok(await js(`[...document.querySelectorAll('[role=option]')].some(option=>option.querySelector('small')?.textContent==='Local gateway')`),'Existing thread shows enabled models from other providers')
+        await type('Search models','Local gateway')
+        assert.equal(await js(`document.querySelectorAll('[role=listbox][aria-label="Model"] [role=option]').length`),1,'Search matches provider subtitle')
+        assert.ok(await js(`document.querySelector('[role=listbox][aria-label="Model"]').getBoundingClientRect().width<=240 && document.querySelector('button[aria-label="Model"]').getBoundingClientRect().width<=160`),'Model dropdown and trigger widths are capped')
+        await js(`document.querySelector('[role=listbox][aria-label="Model"] [role=option]').click()`)
+        await type('Message','Switch provider in this chat')
+        await click('Send message')
+        await until(`document.querySelector('dialog[open]')?.textContent.includes('Switch provider?')`,'Cross-provider transfer requires confirmation')
+        await clickText('dialog[open] button','Cancel')
+        assert.equal(customRequests.length,1,'Cancelled transfer sends nothing')
+        assert.equal(await js(`document.querySelector('textarea[aria-label="Message"]').value`),'Switch provider in this chat')
+        await click('Send message'); await clickText('dialog[open] button','Switch and send')
+        await until(`document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Switch provider in this chat') && !!document.querySelector('button[aria-label="Send message"]')`,'Confirmed provider switch finishes in same thread')
+        const bubbleGeometry = () => js(`(()=>{const bubble=[...document.querySelectorAll('[aria-label="Conversation"] article[aria-label="You"]')].at(-1);const style=getComputedStyle(bubble);const prompt=document.querySelector('textarea[aria-label="Message"]');return {height:Math.round(bubble.getBoundingClientRect().height),padding:style.padding,font:style.fontSize,lineHeight:style.lineHeight,composer:getComputedStyle(prompt.closest('form')).padding}})()`)
+        const chatBubbleGeometry=await bubbleGeometry()
+        assert.deepEqual(chatBubbleGeometry,{height:39,padding:'8px 11px',font:'14px',lineHeight:'21px',composer:'8px 11px'},'Chat View uses the compact single-line message and composer dimensions')
+        const equalTurnSpacing = `(()=>{const area=document.querySelector('[aria-label="Conversation"]');const turns=[...area.querySelectorAll('[role=log] > article')];const [first,reply,second,nextReply]=turns.slice(-4);if(!nextReply)return false;const top=element=>element.getBoundingClientRect().top;const bottom=element=>element.getBoundingClientRect().bottom;const activity=reply.querySelector('[aria-label="Agent activity"]');const body=reply.querySelector('[data-response-body]');const actions=reply.querySelector('[class*="responseActions"]');if(!activity||!body||!actions)return false;const gaps=[top(activity)-bottom(first),top(body)-bottom(activity),top(actions)-bottom(body),top(second)-bottom(actions),top(nextReply.firstElementChild)-bottom(second)];return gaps.every((gap,index)=>Math.abs(gap-([6,6,6,11,6][index]))<1)})()`
+        await until(equalTurnSpacing,'Chat View uses compact optical spacing and preserves the hover action region')
+        assert.equal(customRequests.length,2)
+        assert.ok(customRequests[1].href.includes('127.0.0.1') && customRequests[1].body.messages.some(message=>message.content==='Test the custom toggle'),'Confirmed transfer includes prior history at new endpoint')
+        const switched=(await js('window.tidecodeChatHistory.list()')).value
+        assert.equal(switched.length,1); assert.equal(switched[0].providerProfileId,local.id); assert.equal(switched[0].id,saved.id)
+        const scroll = `document.querySelector('[aria-label="Conversation"]')`
+        const latestActivity = `[...document.querySelector('[aria-label="Conversation"]').querySelectorAll('[aria-label="Agent activity"]')].at(-1)`
+        const thoughtButton = `[...(${latestActivity}).querySelectorAll('button')].find(button=>button.textContent.trim().startsWith('Thought'))`
+        const atBottom = `(()=>{const area=${scroll};return area.dataset.chatFollowing==='true' && area.scrollHeight-area.clientHeight-area.scrollTop<2 && ![...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Jump to latest')})()`
+        const hasJump = `[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Jump to latest')`
+        const openWithoutScrolling = async (button, description) => {
+          const before = await js(`${scroll}.scrollTop`)
+          await js(`(${button}).click()`)
+          await until(`(${button}).getAttribute('aria-expanded')==='true'`,description)
+          await wait(100)
+          assert.ok(Math.abs(await js(`${scroll}.scrollTop`)-before)<1,description+' preserves the reading position')
+        }
+
+        await js(`(${latestActivity}).querySelector('button').click()`)
+        await until(`!!(${thoughtButton})`,'Worked for opens its thinking disclosure')
+        assert.ok(await js(`(()=>{const steps=(${latestActivity}).querySelector('[data-worked-steps]');const assistant=steps.closest('article');return [steps,assistant,assistant.parentElement].every(el=>getComputedStyle(el).rowGap==='6px')})()`),'Expanded work, assistant blocks, and message list share the same gap')
+        // Compare native glyph ink, not merely the CSS boxes: text has leading
+        // on both sides, whereas the user bubble has a visible border.
+        await until(atBottom,'Expanded work settles before the native screenshot')
+        await wait(100)
+        const measureActivityGaps = async (selector, surface = false) => {
+          const visual = await js(`(()=>{const activity=${latestActivity};const assistant=activity.closest('article');const worked=activity.querySelector('button span');const thought=(${thoughtButton}).querySelector('span');const answer=assistant.querySelector(${JSON.stringify(selector)});const box=el=>el.getBoundingClientRect().toJSON();return {bubble:box(assistant.previousElementSibling),lines:[worked,thought,answer].map(box),viewport:innerWidth}})()`)
+          let shot
+          for(let attempt=0;attempt<3;attempt++){
+            try { shot=await win.webContents.capturePage(undefined,{stayHidden:true}); break }
+            catch(error){ if(attempt===2)throw error; await wait(150) }
+          }
+          const {width,height}=shot.getSize(), bitmap=shot.toBitmap(), scale=width/visual.viewport
+          const lineInk = rect => {
+            const x0=Math.max(0,Math.ceil(rect.left*scale)), x1=Math.min(width,Math.floor(rect.right*scale))
+            const y0=Math.max(0,Math.floor(rect.top*scale)), y1=Math.min(height,Math.ceil(rect.bottom*scale))
+            const palette=new Map()
+            for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+              const i=4*(y*width+x), color=bitmap[i]+256*bitmap[i+1]+65536*bitmap[i+2]
+              palette.set(color,(palette.get(color)||0)+1)
+            }
+            const dominant=[...palette].sort((a,b)=>b[1]-a[1])[0]?.[0]??0
+            const bg=[dominant&255,(dominant>>8)&255,(dominant>>16)&255]
+            let top=y1,bottom=-1
+            for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+              const i=4*(y*width+x)
+              if(bg.reduce((sum,c,j)=>sum+Math.abs(c-bitmap[i+j]),0)>110){top=Math.min(top,y);bottom=Math.max(bottom,y)}
+            }
+            assert.ok(bottom>=top,'Native screenshot contains the activity label or reply text')
+            return {top:top/scale,bottom:(bottom+1)/scale}
+          }
+          const glyphs=visual.lines.map((rect,index)=>surface&&index===2?{top:rect.top,bottom:rect.bottom}:lineInk(rect))
+          const opticalGaps=[glyphs[0].top-visual.bubble.bottom,glyphs[1].top-glyphs[0].bottom,glyphs[2].top-glyphs[1].bottom]
+          console.log('Painted chat gaps:', opticalGaps.map(gap=>gap.toFixed(1)).join(', '))
+          return opticalGaps
+        }
+        const opticalGaps=await measureActivityGaps('[data-response-body] p')
+        assert.ok(opticalGaps[0]<=Math.min(...opticalGaps.slice(1)) && Math.abs(opticalGaps[1]-opticalGaps[2])<=4,'Worked for starts closer to the user bubble; internal spacing stays unified: '+JSON.stringify(opticalGaps))
+        await openWithoutScrolling(thoughtButton,'Expanding long thinking at the bottom')
+        await until(`${scroll}.scrollHeight-${scroll}.clientHeight-${scroll}.scrollTop>80 && ${scroll}.dataset.chatFollowing==='false' && (${hasJump})`,'Long thinking opens in place and offers Jump only because content is now below')
+        assert.ok(await js(`(()=>{const activity=${latestActivity};const [a,b]=[...activity.querySelectorAll('p')].filter(p=>p.querySelector('strong'));const gap=b.getBoundingClientRect().top-a.getBoundingClientRect().bottom;return Math.abs(gap-6)<1&&Math.abs((${thoughtButton}).getBoundingClientRect().top-activity.querySelector('button').getBoundingClientRect().bottom-gap)<1})()`),'Worked and Thought use the same vertical gap as consecutive bold reasoning headings')
+
+        await js(`(${thoughtButton}).click()`)
+        await until(atBottom,'Closing thinking keeps bottom follow despite scrollTop clamping')
+        await openWithoutScrolling(thoughtButton,'Reopening thinking')
+        await until(hasJump,'Reopening leaves the reasoning readable')
+        await clickText('button','Jump to latest')
+        await until(atBottom,'Jump to latest resumes after manual expansion')
+        await js(`(()=>{const area=${scroll};area.dispatchEvent(new WheelEvent('wheel',{deltaY:-30,bubbles:true}));area.scrollTop-=30})()`)
+        await until(`${scroll}.dataset.chatFollowing==='false'`,'Deliberate upward scroll still detaches follow')
+        await js(`(${thoughtButton}).click()`)
+        await until(`${scroll}.scrollHeight-${scroll}.clientHeight-${scroll}.scrollTop<2`,'Collapsing the long thought clamps the detached viewport back to the actual bottom')
+        await until(atBottom,'Closing a long thought after scrolling up hides Jump and restores follow at the real bottom')
+        await openWithoutScrolling(thoughtButton,'Reopening after natural bottom recovery')
+        await until(hasJump,'Reopened reasoning stays at the original reading position')
+        await clickText('button','Jump to latest')
+        await until(atBottom,'Jump resumes the expanded conversation')
+        await js(`(()=>{const area=${scroll};area.dispatchEvent(new WheelEvent('wheel',{deltaY:-30,bubbles:true}));area.scrollTop-=30})()`)
+        await until(`${scroll}.dataset.chatFollowing==='false'`,'A new deliberate upward scroll still detaches follow')
+        await until(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Jump to latest')`,'The measured viewport is away from the edge and Jump is visible')
+        await clickText('button','Jump to latest')
+        await until(atBottom,'Jump intentionally resumes follow')
+        // Native wheel input at the real, fractional bottom must never cause
+        // the follow engine to write an earlier, rounded CSS pixel position.
+        let fractionalEdgeCases=0
+        for (const zoom of [1,1.2]) {
+          win.webContents.setZoomFactor(zoom)
+          await wait(100)
+          const probe=await js(`(()=>{
+            const area=${scroll},list=area.querySelector('[role=log]'),base=parseFloat(getComputedStyle(list).paddingBottom)
+            const prior=list.style.paddingBottom
+            let chosen=null
+            for(let offset=0;offset<=4;offset+=.125){
+              list.style.paddingBottom=(base+offset)+'px'
+              area.scrollTop=area.scrollHeight
+              const nominal=area.scrollHeight-area.clientHeight
+              const real=area.scrollTop
+              if(real-nominal>=.5){chosen={real,nominal,offset};break}
+            }
+            if(!chosen){list.style.paddingBottom=prior;return null}
+            const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop')
+            const writes=[]
+            Object.defineProperty(area,'scrollTop',{configurable:true,get(){return descriptor.get.call(this)},set(value){
+              const before=descriptor.get.call(this);descriptor.set.call(this,value);const after=descriptor.get.call(this)
+              if(after<before-.05)writes.push({before,after,value})
+            }})
+            window.bottomWheelProbe={writes,prior,area,list}
+            const bounds=area.getBoundingClientRect()
+            return {...chosen,x:bounds.left+10,y:bounds.top+10,dpr:devicePixelRatio}
+          })()`)
+          if (!probe) continue
+          fractionalEdgeCases++
+          if(!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+          const samples=[]
+          for(let i=0;i<5;i++){
+            await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x:Math.round(probe.x),y:Math.round(probe.y),deltaX:0,deltaY:80})
+            await wait(60)
+            samples.push(await js(`${scroll}.scrollTop`))
+          }
+          const writes=await js(`(()=>{const {writes,prior,area,list}=window.bottomWheelProbe;delete area.scrollTop;list.style.paddingBottom=prior;delete window.bottomWheelProbe;return writes})()`)
+          console.log('Fractional wheel edge:',JSON.stringify({probe,writes,samples}))
+          assert.deepEqual(writes,[],'Downward wheel input must never programmatically scroll backward at the bottom')
+          assert.ok(samples.every(top=>Math.abs(top-probe.real)<.05),'The native scroll position stays exactly at the clamped edge during downward wheel input')
+        }
+        win.webContents.setZoomFactor(1)
+        await wait(100)
+        assert.ok(fractionalEdgeCases>0,'Fixture exercised a fractional native scroll boundary')
+        await until(atBottom,'Bottom remains followed after the wheel and scaling regression')
+        // Geometry and scroll intent can differ briefly (e.g. wheel event
+        // before the native scroll, or dragging a thumb without moving it).
+        await js(`${scroll}.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}))`)
+        await until(`${scroll}.dataset.chatFollowing==='false' && !(${hasJump})`,'No false Jump at the actual edge before a native scroll')
+        await js(`${scroll}.scrollTop-=40`)
+        await until(hasJump,'Moving away from the bottom shows Jump')
+        await js(`${scroll}.scrollTop=${scroll}.scrollHeight`)
+        await until(atBottom,'Scrolling back to the exact previous bottom reattaches without a Jump click')
+
+        win.setSize(1280,650)
+        await until(atBottom,'A shorter window retains the followed bottom')
+        await js(`(()=>{const area=${scroll};area.dispatchEvent(new WheelEvent('wheel',{deltaY:-30,bubbles:true}));area.scrollTop-=30})()`)
+        await until(hasJump,'Detached viewport before growing the window')
+        win.setSize(1280,800)
+        await until(atBottom,'Growing the window clamps to the bottom and restores follow')
+
+        const olderActivity = `document.querySelector('[aria-label="Conversation"] [aria-label="Agent activity"]')`
+        await openWithoutScrolling(`(${olderActivity}).querySelector('button')`,'Open an older work disclosure')
+        await js(`(()=>{const area=${scroll};area.dispatchEvent(new WheelEvent('wheel',{deltaY:-200,bubbles:true}));area.scrollTop=0})()`)
+        await until(hasJump,'Reading older content detaches follow')
+        await js(`(${olderActivity}).querySelector('button').click()`)
+        await until(`${scroll}.scrollHeight-${scroll}.clientHeight-${scroll}.scrollTop>80 && ${scroll}.dataset.chatFollowing==='false' && (${hasJump})`,'Collapsing an older block away from the bottom does not steal scroll position')
+        await clickText('button','Jump to latest')
+        try { await until(atBottom,'Jump still resumes after an unrelated collapse') } catch (error) {
+          console.log('Jump state:',await js(`(()=>{const area=${scroll};return {top:area.scrollTop,client:area.clientHeight,height:area.scrollHeight,follow:area.dataset.chatFollowing,jump:${hasJump}}})()`)); throw error
+        }
+
+        await click('New chat'); await clickText('[data-command-id]','New thread')
+        await until(`!document.querySelector('[aria-label="Assistant"]')`,'New thread not bound to original provider')
+        await click('Model'); await js(`[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Local gateway')).click()`)
+        await click('Reasoning effort'); await js(`[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.trim().startsWith('High')).click()`)
+        await type('Message','Test the custom effort')
+        await click('Send message')
+        await until(`document.querySelector('[aria-label="Assistant"]')?.textContent.includes('Custom provider reply.') && !!document.querySelector('button[aria-label="Send message"]')`,'Second custom provider streams without a key')
+        assert.equal(customRequests.length,3)
+        const savedLocal=(await js('window.tidecodeChatHistory.list()')).value.find(thread=>thread.id!==saved.id)
+        assert.equal(savedLocal.providerProfileId,local.id)
+        await until(`(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.activeChatId === ${JSON.stringify(savedLocal.id)})()`,'Custom thread selection is persisted')
+        const beforeStartupRefresh=customCatalogReads
+        let releaseStartup
+        customCatalogHold=new Promise(resolve=>{releaseStartup=resolve})
+        try {
+          await win.webContents.reload()
+          await until(`document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Custom provider reply.')`,'Cached custom conversation restores before network discovery completes')
+          for(let i=0;i<40&&customCatalogReads===beforeStartupRefresh;i++) await wait(50)
+          assert.ok(customCatalogReads>beforeStartupRefresh,'Automatic provider refreshes quietly on startup')
+          assert.ok(await js(`!!document.querySelector('button[aria-label="Send message"]')`),'Composer is available during background custom refresh')
+        } finally { customCatalogHold=undefined; releaseStartup() }
+        state=await providerState()
+        assert.equal(state.customProviders.find(p=>p.id===remote.id).models[0].reasoning.type,'toggle')
+        assert.equal(state.customProviders.find(p=>p.id===local.id).models[0].reasoning.type,'effort')
+        assert.ok((await js(`window.tidecodeChatHistory.update(${JSON.stringify(savedLocal.id)},{archived:true})`)).ok)
+        await win.webContents.reload()
+        await until(`!!document.querySelector('[data-archived-thread]') && document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Custom provider reply.')`,'Archived conversation reopens read-only after relaunch')
+        assert.ok(await js(`!!document.querySelector('button[aria-label="Projects (Archived)"]')`),'Archive filter and footer are restored')
+        assert.ok(await js(`!document.querySelector('textarea[aria-label="Message"]')`),'Archived thread does not show a writable composer')
+        assert.ok(await js(`(()=>{const card=document.querySelector('[data-archived-thread]');const box=card.querySelector('[role=status] span');const title=card.querySelector('strong');const subtitle=title.nextElementSibling;return card.dataset.variant==='outline' && Math.abs(box.getBoundingClientRect().height-32)<1 && Math.abs(box.getBoundingClientRect().top-title.getBoundingClientRect().top)<1 && Math.abs(box.getBoundingClientRect().bottom-subtitle.getBoundingClientRect().bottom)<1 && getComputedStyle(card).boxShadow==='none'})()`),'Archived card matches provider icon and two-line identity geometry')
+        await clickText('[data-archived-thread] button','Restore thread')
+        await until(`!document.querySelector('[data-archived-thread]') && !!document.querySelector('textarea[aria-label="Message"]')`,'Restore returns to the same writable thread')
+        await selectView('Editor View','editor')
+        await until(`document.querySelector('[aria-label="Open chats"] [data-tab-id="${savedLocal.id}"]')?.getAttribute('aria-pressed')==='true'`,'Saved thread opens as Editor tab')
+        await click('New chat')
+        const blank=await js(`document.querySelector('[aria-label="Open chats"] [aria-pressed=true][data-tab-id]').dataset.tabId`)
+        await js(`document.querySelector('[data-tab-id="${savedLocal.id}"]').click()`)
+        await until(`(async()=>{const state=(await window.tidecodeProjects.readWorkspaceState()).value;return state?.activeChatId===${JSON.stringify(savedLocal.id)} && state.editorChatTabs?.some(deck=>deck.tabs.some(tab=>tab.id===${JSON.stringify(blank)} && tab.draft) && deck.tabs.some(tab=>tab.id===${JSON.stringify(savedLocal.id)} && !tab.draft))})()`,'Mixed saved and blank tab deck persists')
+        assert.ok((await js(`window.tidecodeChatHistory.update(${JSON.stringify(savedLocal.id)},{archived:true})`)).ok)
+        await win.webContents.reload()
+        await until(`!!document.querySelector('[data-archived-thread]') && !!document.querySelector('[data-tab-id="${blank}"]')`,'Editor restart restores archived tab and its blank neighbor')
+        assert.ok(await js(`document.querySelector('[data-tab-id="${savedLocal.id}"]').getAttribute('aria-pressed')==='true'`),'Archived Editor tab remains selected')
+        await clickText('[data-archived-thread] button','Restore thread')
+        await until(`!document.querySelector('[data-archived-thread]') && !!document.querySelector('textarea[aria-label="Message"]')`,'Editor restoration keeps same selected thread')
+        await type('Message','Verify compact turn spacing')
+        await click('Send message')
+        await until(`document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Custom provider reply.') && !!document.querySelector('button[aria-label="Send message"]') && document.querySelector('[aria-label="Conversation"]').querySelectorAll('article[aria-label="Assistant"]').length===2`,'Second Editor reply completed')
+        await until(equalTurnSpacing,'Editor View uses the same compact boundary rule')
+        assert.deepEqual(await bubbleGeometry(),chatBubbleGeometry,'Editor and Chat View single-line user bubbles and composers match')
+        await until(`document.querySelector('[data-context-indicator]')?.dataset.contextMax==='65536'`,'Custom model limit restored after restart in Editor')
+        const markdownVariants = [
+          ['heading','h1 > span:first-child',false],
+          ['list','ul > li:first-child',false],
+          ['code','[data-code-block]',true],
+          ['table','[data-variant] > div[data-variant]:has(> div > table[data-density])',true],
+          ['quote','blockquote',true],
+        ]
+        for(const [kind,selector,surface] of markdownVariants){
+          console.log('Verify Markdown boundary:',kind)
+          const count=await js(`${scroll}.querySelectorAll('article[aria-label="Assistant"]').length`)
+          await type('Message','Verify Markdown '+kind+' edge')
+          await click('Send message')
+          await until(`${scroll}.querySelectorAll('article[aria-label="Assistant"]').length===${count+1} && !!document.querySelector('button[aria-label="Send message"]')`,'Markdown '+kind+' response completed')
+          await openWithoutScrolling(`(${latestActivity}).querySelector('button')`,'Expanded Markdown '+kind+' work disclosure')
+          await until(`!!(${thoughtButton}) && (${atBottom} || (${hasJump}))`,'Expanded Markdown '+kind+' boundary')
+          if(await js(hasJump)) await clickText('button','Jump to latest')
+          await until(atBottom,'Bring the Markdown boundary into the screenshot viewport')
+          await wait(100)
+          const gaps=await measureActivityGaps('[data-response-body] '+selector,surface)
+          assert.ok(gaps[0]<=Math.min(...gaps.slice(1)) && Math.abs(gaps[1]-gaps[2])<=4,'Unified internal painted spacing for '+kind+': '+JSON.stringify(gaps))
+        }
+        assert.deepEqual(errors,[])
+        console.log('PASS: real automatic/manual custom provider setup, encrypted keys, independent same-ID models, row toggles, mapped reasoning, stream/history, and restart restoration')
+        app.exit(0); return
+      }
       assert.ok(await js(`!document.querySelector('${panel}').parentElement.querySelector('header h1')`))
       assert.equal(await js(`getComputedStyle(document.querySelector('${panel} button')).boxShadow`), 'none')
       await clickText(`${panel} button`, 'Continue with ChatGPT')
@@ -1364,13 +2018,23 @@ app.whenReady().then(async () => {
       assert.equal(afterFailure.models[0].id,'gpt-6.1-sol','Previous connected account and models preserved')
       await nav('Models')
       await until(`document.querySelector('${panel}')?.innerText.includes('GPT-6.1 Sol')`, 'Live account models populate Models page')
+      assert.deepEqual(await compactAppearance('[aria-label="Search models"]'),sidebarField,'Models search exactly matches Chat sidebar search')
       assert.ok(await js(`!document.querySelector('${panel}').innerText.includes('Hidden')`))
       await js(`window.retainedModelCheckbox = document.querySelector('[aria-label="Show GPT-6.2 Astra in picker"]'); document.querySelector('[aria-label="Show GPT-6.1 Sol in picker"]').click()`)
       await until(`document.querySelector('[aria-label="Show GPT-6.1 Sol in picker"]').checked === false`, 'Model checkbox updates optimistically')
       assert.ok(await js(`window.retainedModelCheckbox === document.querySelector('[aria-label="Show GPT-6.2 Astra in picker"]') && !window.retainedModelCheckbox.disabled`), 'Untouched model row retains DOM and remains interactive')
       await js(`document.querySelector('[aria-label="Show GPT-6.1 Sol in picker"]').click()`)
       await until(`document.querySelector('[aria-label="Show GPT-6.1 Sol in picker"]').checked`, 'Rapid recheck updates in place')
-      assert.ok(await js(`document.querySelector('${panel}').innerText.includes('Low, Medium, High, Extra High, Max')`), 'Reasoning efforts from installed SDK')
+      assert.ok(await js(`(() => {const panel=document.querySelector('${panel}'); return [...panel.querySelectorAll('h3')].filter(h=>h.textContent.startsWith('GPT-')).every(h=>h.nextElementSibling.textContent.includes('OpenAI (ChatGPT)')) && !panel.innerText.includes('Low, Medium, High') && !panel.querySelector('h2');})()`), 'Unified Models list shows provider metadata and omits reasoning efforts')
+      const libraryGeometry = await js(`(() => {
+        const catalog=document.querySelector('[aria-label="Model catalog"]');
+        const rows=[...catalog.querySelectorAll('[data-model-row]')];
+        return {height:rows.map(row=>row.getBoundingClientRect().height), icons:rows.every(row=>!!row.querySelector('svg')), labels:rows.map(row=>row.querySelector('label').textContent.trim()), header:catalog.firstElementChild.textContent};
+      })()`)
+      assert.ok(libraryGeometry.height.every(height=>Math.abs(height-48)<1) && libraryGeometry.icons && libraryGeometry.labels.every(label=>label==='') && libraryGeometry.header.includes('In picker'), 'Compact model catalog: '+JSON.stringify(libraryGeometry))
+      await type('Search models','OpenAI')
+      await until(`document.querySelector('${panel}').innerText.includes('GPT-6.1 Sol') && document.querySelector('${panel}').innerText.includes('GPT-6.2 Astra')`, 'Search matches provider name')
+      await type('Search models','')
       assert.equal(await js(`getComputedStyle(document.querySelector('${panel}')).paddingTop`), '64px')
       assert.ok(await js(`Array.from(document.querySelectorAll('${panel} input[type=checkbox]')).every(input => getComputedStyle(input.nextElementSibling).boxShadow === 'none')`))
       const tokenFile = path.join(home,'.tidecode','v2','ai','chatgpt.enc')
@@ -1381,6 +2045,25 @@ app.whenReady().then(async () => {
       const rendererState=await js(`window.tidecodeAi.state().then(JSON.stringify)`)
       assert.ok(!rendererState.includes('fixture-access-token') && !rendererState.includes('fixture-refresh-token'), 'No secrets exposed to renderer')
       await click('Back to app')
+      await click('Model'); await clickText('[role=option]','GPT-6.2 Astra')
+      await click('Reasoning effort'); await clickText('[role=option]','Extra High')
+      await click('Approval mode'); await clickText('[role=option]','Approve for me')
+      const savedComposer = `(() => {
+        const label = name => [...document.querySelectorAll('[role=combobox][aria-label="'+name+'"]')].find(button=>button.getClientRects().length)?.textContent.trim();
+        return label('Model')==='GPT-6.2 Astra' && label('Reasoning effort')==='Extra High' && label('Approval mode')==='Approve for me';
+      })()`
+      await until(savedComposer,'Non-default composer choices selected')
+      await until(`(() => {const saved=JSON.parse(localStorage.getItem('tidecode.app-settings.v1'));return saved.chatModelSelection.model==='gpt-6.2-astra'&&saved.chatModelSelection.effort==='xhigh'&&saved.chatApprovalMode==='Approve for me'})()`,'Composer preferences persisted')
+      let releaseModels
+      modelRefreshHold = new Promise(resolve => { releaseModels=resolve })
+      try {
+        const loading = new Promise(resolve => win.webContents.once('did-finish-load',resolve))
+        win.webContents.reload(); await loading
+        // The background model refresh is intentionally blocked; the cached
+        // model, effort and approval must already be correct on first render.
+        await until("!!document.querySelector('[aria-label=Message]')",'Composer mounts without model refresh')
+        assert.ok(await js(savedComposer),'Cached model, reasoning and approval restore without waiting for refresh')
+      } finally { modelRefreshHold=undefined; releaseModels() }
       assert.ok(await js(`!!document.querySelector('[data-context-indicator]') && !document.body.innerText.includes('Using ChatGPT plan') && !document.body.innerText.includes('Manage usage')`), 'Context ring without plan notice')
       const contextRect = await js(`document.querySelector('[data-context-indicator]').getBoundingClientRect().toJSON()`)
       await mouse('mouseMoved', contextRect.x + contextRect.width / 2, contextRect.y + contextRect.height / 2)
@@ -1395,6 +2078,8 @@ app.whenReady().then(async () => {
       const splashBox = await js(`document.querySelector('[aria-label="Assistant is working"]').getBoundingClientRect().toJSON()`)
       await until(`Number(document.querySelector('[data-context-indicator]')?.dataset.contextUsed) > 100 && !!document.querySelector('button[aria-label="Stop response"]') && !document.querySelector('[data-response-body]')`, 'Local tokenizer counts the sent prompt before the response arrives')
       const promptTokens = await js(`Number(document.querySelector('[data-context-indicator]').dataset.contextUsed)`)
+      await wait(800)
+      assert.ok(await js(`!!document.querySelector('[aria-label="Assistant is working"]') && !document.querySelector('[aria-label="Agent activity"] button[data-running=true]')`),'Reasoning without summary text retains the same splash')
       await until(`(() => { const button = document.querySelector('[aria-label="Agent activity"] button[data-running=true]'); return button?.textContent.trim() === 'Thinking' && document.querySelector('[aria-label="Agent activity"] strong')?.textContent === 'Reviewing the request' && document.querySelector('[aria-label="Agent activity"] code')?.textContent === 'context' })()`, 'Real streamed reasoning uses original Thinking disclosure')
       const thinkBox = await js(`document.querySelector('[aria-label="Agent activity"] button[data-running=true]').getBoundingClientRect().toJSON()`)
       assert.ok(Math.abs(splashBox.x-thinkBox.x)<1 && Math.abs(splashBox.y-thinkBox.y)<1 && Math.abs(splashBox.height-thinkBox.height)<1, 'Same waiting/Thinking alignment')
@@ -1404,8 +2089,19 @@ app.whenReady().then(async () => {
       await until(`Number(document.querySelector('[data-context-indicator]')?.dataset.contextUsed) > ${promptTokens} && !!document.querySelector('button[aria-label="Stop response"]')`, 'Local estimate grows while output is streaming')
       await until(`document.querySelector('[aria-label="Assistant"]')?.textContent.includes('END OF RESPONSE')`, 'Actual AI SDK streams the entire reply into Chat')
       await until(`!!document.querySelector('button[aria-label="Send message"]')`, 'Successful terminal event releases running state')
+      if (providerComposerSmoke) {
+        await selectView('Editor View','editor')
+        await until(`!!document.querySelector('[aria-label="Open chats"] [data-active=true]') && !!document.querySelector('[aria-label="Conversation"] [aria-label="Assistant"]')`, 'Editor shares the selected saved chat')
+        await type('Message','Verify saved composer choices in Editor')
+        await click('Send message')
+        await until(`!!document.querySelector('button[aria-label="Stop response"]')`, 'Editor sends using saved selection')
+        await until(`!!document.querySelector('button[aria-label="Send message"]') && [...document.querySelectorAll('[aria-label="Conversation"] [aria-label="Assistant"]')].length===2 && [...document.querySelectorAll('[aria-label="Conversation"] [aria-label="Assistant"]')].at(-1).textContent.includes('END OF RESPONSE')`, 'Restored non-default model and reasoning actually complete inference in Editor')
+        assert.deepEqual(errors,[])
+        console.log('PASS: multi-provider card UI, restored composer preferences before network refresh, and actual selected model/effort in both views')
+        app.exit(0); return
+      }
       await until(`document.querySelectorAll('button[aria-label="Copy response"]').length === 1`, 'One copy action follows the final reply')
-      assert.ok(await js(`(() => {const button=document.querySelector('button[aria-label="Copy response"]'), row=button.closest('[class*="responseActions"]'), article=button.closest('article'), a=article.getBoundingClientRect(), r=row.getBoundingClientRect();return Math.abs(a.right-r.right)<1 && Math.abs(a.bottom-r.bottom-6)<1 && getComputedStyle(article).paddingBottom === '24px' })()`), 'V1 action row is positioned at the right edge with matching bottom spacing')
+      assert.ok(await js(`(() => {const button=document.querySelector('button[aria-label="Copy response"]'), row=button.closest('[class*="responseActions"]'), article=button.closest('article'), a=article.getBoundingClientRect(), r=row.getBoundingClientRect();return Math.abs(article.querySelector('[data-response-body]').getBoundingClientRect().right-[...row.querySelectorAll('button svg')].at(-1).getBoundingClientRect().right)<5 && Math.abs(a.bottom-r.bottom)<1 && getComputedStyle(article).paddingBottom === '30px' })()`), 'V1 action row is positioned at the right edge with matching bottom spacing')
       assert.ok(await js(`(() => { const b=document.querySelector('button[aria-label="Copy response"]'), t=b.closest('[class*="responseActions"]').querySelector('time'); return !!t && Number.isFinite(Date.parse(t.dateTime)) && t.getBoundingClientRect().right < b.getBoundingClientRect().left })()`), 'Local completion time precedes the Copy action')
       await mouse('mouseMoved', 1, 1)
       assert.equal(await js(`getComputedStyle(document.querySelector('button[aria-label="Copy response"]').closest('[class*="responseActions"]')).opacity`), '0', 'Response copy is hidden until hover or focus')
@@ -1451,10 +2147,44 @@ app.whenReady().then(async () => {
       const savedThread = persisted.value[0]
       const savedMessages = await js(`window.tidecodeChatHistory.read(${JSON.stringify(savedThread.id)})`)
       assert.equal(savedMessages.value.length,6); assert.equal(savedMessages.value.at(-1).live.status,'cancelled')
-      await win.webContents.reload(); await until(`!!document.querySelector('[aria-label="Conversation history"]') && document.querySelector('[aria-label="Conversation history"]').textContent.includes('Hello from TideCode')`, 'Saved thread appears after renderer reload')
-      assert.equal(await js(`document.querySelectorAll('[aria-label="Assistant"]').length`),0,'Metadata loads without message bodies')
-      await js(`Array.from(document.querySelectorAll('[data-sidebar-item]')).find(el => el.textContent.startsWith('Hello from TideCode')).click()`)
-      await until(`document.querySelectorAll('[aria-label="Assistant"]').length === 3 && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Opening saved thread loads all message bodies')
+      await until(`(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.activeChatId === ${JSON.stringify(savedThread.id)})()`, 'Last selected chat saved')
+      // Hold startup metadata so the loading layout can be measured before
+      // the saved messages mount. Observe the first history DOM commit.
+      const openSavedHistory = async (label, ready) => {
+        let release
+        historyListHold = new Promise(resolve => { release = resolve })
+        const loaded = new Promise(resolve => win.webContents.once('did-finish-load',resolve))
+        win.webContents.reload()
+        await loaded
+        const footerAtBottom = `(() => {
+          const main = document.querySelector('[aria-label="AI conversation"] main');
+          const footer = main?.querySelector(':scope > footer');
+          return footer && main.clientHeight > 0 &&
+            Math.abs(main.getBoundingClientRect().bottom-footer.getBoundingClientRect().bottom)<=1;
+        })()`
+        try {
+          await until('!!document.querySelector(\'textarea[aria-label="Message"]\')', label+' composer mounts before history')
+          assert.ok(await js(footerAtBottom), label+' main composer remains at the bottom during history loading')
+          await js(`(() => {
+            window.historyFrames=[];
+            const record=()=>{
+              const users=[...document.querySelectorAll('[aria-label="Conversation"] [aria-label="You"]')];
+              if(users.length) window.historyFrames.push(users.map(user=>({
+                bubble: !!user.querySelector('[data-message-body]'),
+                editor: !!user.querySelector('textarea,form')
+              })));
+            };
+            window.historyObserver=new MutationObserver(record);
+            window.historyObserver.observe(document.body,{childList:true,subtree:true});
+          })()`)
+        } finally { historyListHold=undefined; release() }
+        await until(ready, label+' selected history restores automatically')
+        await until('window.historyFrames?.length > 0', label+' first committed history layout captured')
+        const frames = await js('window.historyObserver.disconnect();window.historyFrames')
+        assert.ok(frames.every(frame=>frame.every(user=>user.bubble&&!user.editor)), label+' history never mounts an inline edit form')
+        assert.ok(await js(footerAtBottom), label+' main composer remains at the bottom after history loads')
+      }
+      await openSavedHistory('Chat View',`document.querySelectorAll('[aria-label="Assistant"]').length === 3 && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`)
       await js(`document.querySelector('button[aria-label="Branch in new chat"]').click()`)
       await until(`document.querySelectorAll('[aria-label="Assistant"]').length === 1 && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Branch opens only the selected conversation prefix')
       const branchedThreads=await js('window.tidecodeChatHistory.list()')
@@ -1482,6 +2212,7 @@ app.whenReady().then(async () => {
       await until(`!document.querySelector('[aria-label="Conversation history"]').textContent.includes('Hello from TideCode')`, 'Permanent deletion removes archived thread')
       assert.deepEqual((await js(`window.tidecodeChatHistory.list()`)).value,[])
       await selectView('Editor View','editor'); await click('Projects'); await pick(alpha)
+      await until(`document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Start a conversation in Alpha') && !document.querySelector('dialog[open]')`, 'Project chat is fully activated before typing')
       await js("document.querySelector('textarea[aria-label=Message]').focus()")
       await type('Message','Hello from TideCode editor history @src/main')
       await until("!!document.querySelector('[role=option][aria-label=\"File: src/main.ts\"]')", 'Find fixture file by path')
@@ -1493,6 +2224,9 @@ app.whenReady().then(async () => {
       await until(`!!document.querySelector('button[aria-label="Stop response"]')`, 'Editor sends persisted chat')
       await until(`!!document.querySelector('button[aria-label="Send message"]') && document.querySelector('[aria-label="Conversation"]').textContent.includes('END OF RESPONSE')`, 'Editor chat completes')
       const editorOriginal=(await js('window.tidecodeChatHistory.list()')).value[0]
+      await until(`(async()=> (await window.tidecodeProjects.readWorkspaceState()).value?.activeChatId === ${JSON.stringify(editorOriginal.id)})()`, 'Last Editor chat saved')
+      await openSavedHistory('Editor',`document.querySelector('[aria-label="Open chats"] [data-active=true] button[data-tab-id="${editorOriginal.id}"]') && document.querySelector('[aria-label="Conversation"]')?.textContent.includes('END OF RESPONSE')`)
+      assert.equal(await js(`document.querySelectorAll('[aria-label="Open chats"] button[data-tab-id]').length`),1,'No additional blank chat on restored Editor launch')
       await js(`document.querySelector('[aria-label="Conversation"] button[aria-label="Branch in new chat"]').click()`)
       await until(`document.querySelector('[aria-label="Open chats"] [data-active=true]')?.textContent.includes('Branch of') && document.querySelector('[aria-label="Conversation"]')?.textContent.includes('END OF RESPONSE')`, 'Editor branch opens a separate active tab')
       const editorBranched=(await js('window.tidecodeChatHistory.list()')).value.find(thread=>thread.id!==editorOriginal.id)
@@ -2143,9 +2877,9 @@ app.whenReady().then(async () => {
       await checkOutsideApprovalClick('Chat settings')
       await click('Chat settings')
       assert.ok(await js(`!!document.querySelector('[aria-label="Model options"]') && !!document.querySelector('[aria-label="Reasoning options"]') && !document.querySelector('[aria-label="Approval options"]')`), 'Only hidden settings are directly selectable inside the popover')
-      await clickText('[aria-label="Model options"] button', 'Claude Haiku 4.5')
+      await clickText('[aria-label="Model options"] [role=option]', 'Claude Haiku 4.5')
       assert.ok(await js(`!document.querySelector('[aria-label="Reasoning options"]')`), 'Unsupported models hide reasoning in the grouped settings')
-      await clickText('[aria-label="Model options"] button', 'gpt-6.1-sol')
+      await clickText('[aria-label="Model options"] [role=option]', 'gpt-6.1-sol')
       await clickText('[aria-label="Reasoning options"] button', 'High')
       assert.ok(await js(`[...document.querySelectorAll('[aria-label="Reasoning options"] button')].some(button => button.textContent.trim() === 'High' && button.getAttribute('aria-pressed') === 'true')`), 'Reasoning selection is highlighted')
       await click('Chat settings')
@@ -3573,6 +4307,7 @@ app.whenReady().then(async () => {
       writeFileSync(path.join(alpha, 'node_modules/ignored.txt'), 'Find[Me]')
       writeFileSync(path.join(beta, 'outside.txt'), 'Find[Me]')
       symlinkSync(beta, path.join(alpha, 'outside-link'), 'junction')
+      const sidebarSearchGeometry = await js(`(() => {const field=document.querySelector('[aria-label="Search threads and projects"]');return [field.getBoundingClientRect().height,getComputedStyle(field).borderTopLeftRadius]})()`)
       await selectView('Editor View', 'editor')
       await click('Projects')
       await pick(alpha)
@@ -3586,8 +4321,8 @@ app.whenReady().then(async () => {
         const content = empty.querySelector('h3').parentElement.getBoundingClientRect()
         const body = empty.getBoundingClientRect()
         const options = toolbar.querySelector('[aria-label="Search options"]').getBoundingClientRect()
-        return !!toolbar.querySelector('.lucide-search') && getComputedStyle(field).borderTopLeftRadius === '12px' &&
-          field.getBoundingClientRect().height === 44 && options.top > field.getBoundingClientRect().bottom &&
+        return !!toolbar.querySelector('.lucide-search') && getComputedStyle(field).borderTopLeftRadius === ${JSON.stringify(sidebarSearchGeometry[1])} &&
+          Math.abs(field.getBoundingClientRect().height - ${sidebarSearchGeometry[0]}) < 1 && options.top > field.getBoundingClientRect().bottom &&
           Math.abs(content.top + content.bottom - body.top - body.bottom) < 1 &&
           !toolbar.querySelector('[aria-label="Replace"]').getClientRects().length
       })()`), 'Workspace Search matches the Chat View field, with options beneath it and a centered empty state')
